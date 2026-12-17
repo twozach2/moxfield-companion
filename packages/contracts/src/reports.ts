@@ -253,6 +253,10 @@ export const catalogImportReportSchema = z.strictObject({
   cardCount: z.number().int().nonnegative(),
   nameCount: z.number().int().nonnegative(),
   printingCount: z.number().int().nonnegative(),
+  /** Distinct display names claimed by more than one oracle card. */
+  ambiguousNameCount: z.number().int().nonnegative(),
+  /** Printings of cards excluded as non-deck-content (e.g. tokens). */
+  excludedPrintingCount: z.number().int().nonnegative(),
   /** False when this exact version was already active (no rewrite). */
   promoted: z.boolean(),
   warnings: z.array(z.string()),

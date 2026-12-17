@@ -35,11 +35,16 @@ export const scryfallOracleCardSchema = z.object({
 
 export const scryfallPrintingSchema = z.object({
   id: z.string().regex(ORACLE_ID_PATTERN),
-  oracle_id: z.string().regex(ORACLE_ID_PATTERN),
+  // Reversible-card printings carry their oracle id only on the card faces
+  // (observed in the 2026-12-17 bulk distribution); the importer derives it
+  // and fails closed when neither level has one.
+  oracle_id: z.string().regex(ORACLE_ID_PATTERN).nullish(),
+  card_faces: z.array(scryfallCardFaceSchema).nullish(),
   name: z.string().min(1),
   set: z.string().min(1),
   collector_number: z.string().min(1),
   lang: z.string().min(1),
+  layout: z.string().nullish(),
   released_at: z.string().nullish(),
   digital: z.boolean().nullish(),
 });

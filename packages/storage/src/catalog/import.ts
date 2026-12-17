@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
+import { gunzipSync } from 'node:zlib';
 import { and, eq } from 'drizzle-orm';
 import {
   scryfallOracleCardSchema,
@@ -8,7 +9,7 @@ import {
   type ScryfallOracleCard,
   type ScryfallPrinting,
 } from '@moxfield-companion/contracts';
-import { nameKey } from '@moxfield-companion/domain';
+import { compareStrings, nameKey } from '@moxfield-companion/domain';
 import type { DbExecutor } from '../db.js';
 import { catalogCards, catalogNames, catalogPrintings, catalogVersions } from '../schema.js';
 
@@ -32,8 +33,35 @@ export interface CatalogImportSummary {
   cardCount: number;
   nameCount: number;
   printingCount: number;
+  /** Distinct display names claimed by more than one oracle card. */
+  ambiguousNameCount: number;
+  /** Printings of cards excluded as non-deck-content (e.g. tokens). */
+  outsideContentCount: number;
   /** False when this exact version was already active (no rewrite). */
   promoted: boolean;
+}
+
+/**
+ * Layouts that never appear in a deck's card boards (PLAN.md: token boards
+ * are not deck content). Their records also collide with real cards' names
+ * — a Storm Crow token shares its name with the Storm Crow card — so they
+ * are excluded from the catalog entirely (observed in the 2026-12-17 bulk
+ * distribution).
+ */
+const NON_DECK_LAYOUTS = new Set([
+  'token',
+  'double_faced_token',
+  'emblem',
+  'art_series',
+  'scheme',
+  'planar',
+  'vanguard',
+  'augment',
+  'host',
+]);
+
+function isDeckContentLayout(layout: string | null | undefined): boolean {
+  return layout === null || layout === undefined || !NON_DECK_LAYOUTS.has(layout);
 }
 
 interface ParsedBulk<T> {
@@ -42,31 +70,74 @@ interface ParsedBulk<T> {
   count: number;
 }
 
-/** Read a Scryfall bulk JSON file, hash it, and validate every record. */
+/** Read a Scryfall bulk file, hash it, and validate every record. */
 function parseBulkFile<T>(
   filePath: string,
   parseRecord: (value: unknown) => ParseResult<T>,
   label: string,
 ): ParsedBulk<T> {
   const bytes = fs.readFileSync(filePath);
+  // The digest identifies the exact downloaded file, compressed or not.
   const digest = createHash('sha256').update(bytes).digest('hex');
-  let parsed: unknown;
+  // Scryfall distributes bulk data as gzipped JSONL (one record per line,
+  // observed 2026-12-17); legacy JSON arrays remain supported for fixtures.
+  // The decompressed printings file exceeds V8's maximum string length, so
+  // JSONL content stays a Buffer and lines are parsed individually.
+  let content: Buffer;
   try {
-    parsed = JSON.parse(bytes.toString('utf8'));
+    content = bytes[0] === 0x1f && bytes[1] === 0x8b ? gunzipSync(bytes) : bytes;
   } catch (cause) {
-    throw new Error(`${label} bulk file is not valid JSON: ${(cause as Error).message}`);
+    throw new Error(`${label} bulk file could not be read: ${(cause as Error).message}`);
   }
-  if (!Array.isArray(parsed) || parsed.length === 0) {
-    throw new Error(`${label} bulk file must contain a non-empty JSON array`);
+  const recordsRaw: Array<{ line: number; value: unknown }> = [];
+  const firstByte = content[0];
+  if (firstByte === 0x5b /* '[' */) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(content.toString('utf8'));
+    } catch (cause) {
+      throw new Error(`${label} bulk file is not valid JSON: ${(cause as Error).message}`);
+    }
+    if (!Array.isArray(parsed) || parsed.length === 0) {
+      throw new Error(`${label} bulk file must contain a non-empty JSON array`);
+    }
+    recordsRaw.push(...(parsed as unknown[]).map((value, index) => ({ line: index, value })));
+  } else if (firstByte === 0x7b /* '{' */) {
+    let lineStart = 0;
+    let lineNumber = 0;
+    while (lineStart < content.length) {
+      const newline = content.indexOf(10, lineStart);
+      const lineEnd = newline === -1 ? content.length : newline;
+      const line = content.subarray(lineStart, lineEnd).toString('utf8').trim();
+      lineStart = newline === -1 ? content.length : newline + 1;
+      lineNumber += 1;
+      if (line === '') {
+        continue;
+      }
+      let value: unknown;
+      try {
+        value = JSON.parse(line);
+      } catch (cause) {
+        throw new Error(
+          `${label} bulk file line ${lineNumber} is not valid JSON: ${(cause as Error).message}`,
+        );
+      }
+      recordsRaw.push({ line: lineNumber - 1, value });
+    }
+    if (recordsRaw.length === 0) {
+      throw new Error(`${label} bulk file must contain at least one record`);
+    }
+  } else {
+    throw new Error(`${label} bulk file is neither a JSON array nor JSONL`);
   }
   const records: T[] = [];
   const problems: string[] = [];
-  for (let i = 0; i < parsed.length; i += 1) {
-    const result = parseRecord(parsed[i]);
+  for (const { line, value } of recordsRaw) {
+    const result = parseRecord(value);
     if (result.ok) {
       records.push(result.value);
     } else {
-      problems.push(`record ${i}: ${result.error}`);
+      problems.push(`record ${line}: ${result.error}`);
       if (problems.length >= 5) break;
     }
   }
@@ -81,7 +152,9 @@ type ParseResult<T> = { ok: true; value: T } | { ok: false; error: string };
 interface SafeParser<T> {
   safeParse(
     value: unknown,
-  ): { success: true; data: T } | { success: false; error: { issues: { message: string }[] } };
+  ):
+    | { success: true; data: T }
+    | { success: false; error: { issues: Array<{ path: PropertyKey[]; message: string }> } };
 }
 
 function safeParse<T>(parser: SafeParser<T>, value: unknown): ParseResult<T> {
@@ -91,7 +164,14 @@ function safeParse<T>(parser: SafeParser<T>, value: unknown): ParseResult<T> {
   }
   return {
     ok: false,
-    error: result.error?.issues.map((i) => i.message).join(', ') ?? 'invalid record',
+    error:
+      result.error?.issues
+        .map((issue) =>
+          issue.path.length > 0
+            ? `${issue.path.map(String).join('.')}: ${issue.message}`
+            : issue.message,
+        )
+        .join(', ') ?? 'invalid record',
   };
 }
 
@@ -141,66 +221,121 @@ function faceRecords(card: ScryfallOracleCard): ScryfallCardFace[] {
   return card.card_faces ?? [];
 }
 
+function earlierRelease(a: ScryfallOracleCard, b: ScryfallOracleCard): boolean {
+  const aReleased = a.released_at ?? '9999-99-99';
+  const bReleased = b.released_at ?? '9999-99-99';
+  if (aReleased !== bReleased) {
+    return aReleased < bReleased;
+  }
+  return compareStrings(a.oracle_id, b.oracle_id) < 0;
+}
+
 function prepareOracleCards(records: ScryfallOracleCard[]): {
   cards: PreparedCard[];
   names: PreparedName[];
+  ambiguousNameCount: number;
 } {
-  const cards: PreparedCard[] = [];
-  const names = new Map<string, PreparedName>();
+  // Group by display name first: distinct oracle cards can share a name
+  // (Mystery Booster playtest cards such as Everythingamajig ship six
+  // different oracle ids under one name). Keep a deterministic winner per
+  // name — earlier release, then lower oracle id in code-unit order — and
+  // report the ambiguity instead of silently picking; printing-id
+  // resolution still reaches every card.
+  const byKey = new Map<string, ScryfallOracleCard[]>();
   for (const card of records) {
     const key = nameKey(card.name);
+    const bucket = byKey.get(key);
+    if (bucket === undefined) {
+      byKey.set(key, [card]);
+    } else {
+      bucket.push(card);
+    }
+  }
+  const cards: PreparedCard[] = [];
+  const names = new Map<string, PreparedName>();
+  let ambiguousNameCount = 0;
+  for (const [key, bucket] of byKey) {
+    let winner = bucket[0]!;
+    for (const challenger of bucket.slice(1)) {
+      if (earlierRelease(challenger, winner)) {
+        winner = challenger;
+      }
+    }
+    if (bucket.length > 1) {
+      ambiguousNameCount += 1;
+    }
     const canonical: PreparedName = {
       nameKey: key,
-      oracleId: card.oracle_id,
+      oracleId: winner.oracle_id,
       kind: 'canonical',
       printingId: null,
     };
     if (!names.has(key)) names.set(key, canonical);
-    for (const face of faceRecords(card)) {
+    for (const face of faceRecords(winner)) {
       const faceKey = nameKey(face.name);
       if (faceKey === key || names.has(faceKey)) continue;
       names.set(faceKey, {
         nameKey: faceKey,
-        oracleId: card.oracle_id,
+        oracleId: winner.oracle_id,
         kind: 'face',
         printingId: null,
       });
     }
-    const faces = faceRecords(card).map((face) => ({
+    const faces = faceRecords(winner).map((face) => ({
       name: face.name,
       oracleId: face.oracle_id ?? null,
       colorIdentity: face.color_identity ?? null,
       typeLine: face.type_line ?? null,
     }));
     cards.push({
-      oracleId: card.oracle_id,
-      name: card.name,
+      oracleId: winner.oracle_id,
+      name: winner.name,
       nameKey: key,
-      manaValue: card.cmc === null || card.cmc === undefined ? null : String(card.cmc),
-      colorIdentityJson: JSON.stringify(card.color_identity),
-      typeLine: card.type_line ?? null,
-      layout: card.layout ?? null,
-      oracleText: card.oracle_text ?? null,
+      manaValue: winner.cmc === null || winner.cmc === undefined ? null : String(winner.cmc),
+      colorIdentityJson: JSON.stringify(winner.color_identity),
+      typeLine: winner.type_line ?? null,
+      layout: winner.layout ?? null,
+      oracleText: winner.oracle_text ?? null,
       facesJson: JSON.stringify(faces),
-      commanderLegality: card.legalities?.commander ?? null,
-      scryfallGameChanger: card.game_changer ?? null,
-      scryfallGameChangerCategory: card.game_changer_category ?? null,
-      releasedAt: card.released_at ?? null,
+      commanderLegality: winner.legalities?.commander ?? null,
+      scryfallGameChanger: winner.game_changer ?? null,
+      scryfallGameChangerCategory: winner.game_changer_category ?? null,
+      releasedAt: winner.released_at ?? null,
     });
   }
-  return { cards, names: [...names.values()] };
+  return { cards, names: [...names.values()], ambiguousNameCount };
 }
 
 function preparePrintings(
   records: ScryfallPrinting[],
   knownNames: Map<string, PreparedName>,
-): PreparedPrinting[] {
+  allowedOracleIds: Set<string> | null,
+): { printings: PreparedPrinting[]; outsideContentCount: number } {
   const printings: PreparedPrinting[] = [];
+  const problems: string[] = [];
+  let outsideContentCount = 0;
   for (const printing of records) {
+    // Reversible-card printings carry their oracle id only on the card faces
+    // (observed 2026-12-17); both faces of such a card share the same id.
+    const oracleId = printing.oracle_id ?? printing.card_faces?.[0]?.oracle_id ?? null;
+    if (oracleId === null) {
+      problems.push(
+        `printing ${printing.id} (${printing.name}) has no oracle id at the top level or on its first face`,
+      );
+      if (problems.length >= 5) break;
+      continue;
+    }
+    // In a combined import the oracle side defines the content universe: a
+    // printing whose oracle card was excluded (tokens and friends) is
+    // excluded with it — e.g. the reversible Secret Lair token printings.
+    if (allowedOracleIds !== null && !allowedOracleIds.has(oracleId)) {
+      outsideContentCount += 1;
+      continue;
+    }
     const key = nameKey(printing.name);
     printings.push({
       id: printing.id,
-      oracleId: printing.oracle_id,
+      oracleId,
       name: printing.name,
       nameKey: key,
       setCode: printing.set,
@@ -212,13 +347,16 @@ function preparePrintings(
     if (!knownNames.has(key)) {
       knownNames.set(key, {
         nameKey: key,
-        oracleId: printing.oracle_id,
+        oracleId,
         kind: 'alias',
         printingId: printing.id,
       });
     }
   }
-  return printings;
+  if (problems.length > 0) {
+    throw new Error(`printings bulk records failed preparation (${problems.join('; ')})`);
+  }
+  return { printings, outsideContentCount };
 }
 
 function insertBatched<T>(rows: T[], size: number, insert: (batch: T[]) => void): void {
@@ -248,6 +386,8 @@ export function importCatalog(
   }
   const prepared: PreparedCatalog = { cards: [], names: [], printings: [], digest: '' };
   const digests: string[] = [];
+  let ambiguousNameCount = 0;
+  let outsideContentCount = 0;
   if (inputs.oracleFile) {
     const parsed = parseBulkFile(
       inputs.oracleFile,
@@ -255,7 +395,9 @@ export function importCatalog(
       'oracle cards',
     );
     digests.push(`oracle:${parsed.digest}`);
-    const { cards, names } = prepareOracleCards(parsed.records);
+    const deckRecords = parsed.records.filter((record) => isDeckContentLayout(record.layout));
+    const { cards, names, ambiguousNameCount: ambiguous } = prepareOracleCards(deckRecords);
+    ambiguousNameCount = ambiguous;
     prepared.cards = cards;
     const nameMap = new Map(names.map((n) => [n.nameKey, n]));
     prepared.names = names;
@@ -266,7 +408,13 @@ export function importCatalog(
         'printings',
       );
       digests.push(`printings:${printings.digest}`);
-      prepared.printings = preparePrintings(printings.records, nameMap);
+      const deckPrintingRecords = printings.records.filter((record) =>
+        isDeckContentLayout(record.layout),
+      );
+      const oracleUniverse = new Set(cards.map((card) => card.oracleId));
+      const preparedPrintings = preparePrintings(deckPrintingRecords, nameMap, oracleUniverse);
+      prepared.printings = preparedPrintings.printings;
+      outsideContentCount = preparedPrintings.outsideContentCount;
       prepared.names = [...nameMap.values()];
     }
   } else if (inputs.printingsFile) {
@@ -294,15 +442,21 @@ export function importCatalog(
         .all()
         .map((c) => c.oracleId),
     );
-    for (const printing of printings.records) {
-      if (!cardExists.has(printing.oracle_id)) {
+    const preparedPrintings = preparePrintings(
+      printings.records.filter((record) => isDeckContentLayout(record.layout)),
+      known,
+      null,
+    );
+    prepared.printings = preparedPrintings.printings;
+    outsideContentCount = preparedPrintings.outsideContentCount;
+    prepared.names = [...known.values()];
+    for (const printing of prepared.printings) {
+      if (!cardExists.has(printing.oracleId)) {
         throw new Error(
-          `printings bulk file references unknown oracle id ${printing.oracle_id}; import the oracle cards bulk first`,
+          `printings bulk file references unknown oracle id ${printing.oracleId}; import the oracle cards bulk first`,
         );
       }
     }
-    prepared.printings = preparePrintings(printings.records, known);
-    prepared.names = [...known.values()];
   }
   const digest = createHash('sha256').update(digests.join('\n')).digest('hex');
   const versionId = versionIdFor(source, digest);
@@ -321,6 +475,8 @@ export function importCatalog(
       cardCount: current.cardCount,
       nameCount: current.nameCount,
       printingCount: current.printingCount,
+      ambiguousNameCount,
+      outsideContentCount,
       promoted: false,
     };
   }
@@ -379,7 +535,17 @@ export function importCatalog(
       })
       .run();
   });
-  return { versionId, source, digest, cardCount, nameCount, printingCount, promoted: true };
+  return {
+    versionId,
+    source,
+    digest,
+    cardCount,
+    nameCount,
+    printingCount,
+    ambiguousNameCount,
+    outsideContentCount,
+    promoted: true,
+  };
 }
 
 export interface CatalogStatusSummary {

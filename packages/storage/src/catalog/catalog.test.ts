@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { fileURLToPath } from 'node:url';
+import { gzipSync } from 'node:zlib';
 import {
   openDatabase,
   importCatalog,
@@ -20,7 +21,7 @@ afterEach(() => {
   for (const dir of tempDirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
 });
 
-function tempFile(name: string, content: string): string {
+function tempFile(name: string, content: string | Buffer): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mfc-catalog-'));
   tempDirs.push(dir);
   const file = path.join(dir, name);
@@ -29,6 +30,28 @@ function tempFile(name: string, content: string): string {
 }
 
 describe('catalog import (PLAN.md §8.1)', () => {
+  it('imports gzipped JSONL bulk files, the current Scryfall distribution', () => {
+    const { db, sqlite } = openDatabase(':memory:');
+    try {
+      const array = JSON.parse(fs.readFileSync(ORACLE_FIXTURE, 'utf8')) as unknown[];
+      const jsonl = array
+        .slice(0, 3)
+        .map((record) => JSON.stringify(record))
+        .join('\n');
+      const gz = tempFile('oracle.jsonl.gz', Buffer.from(gzipSync(Buffer.from(jsonl, 'utf8'))));
+      const summary = importCatalog(db, { oracleFile: gz });
+      expect(summary.promoted).toBe(true);
+      expect(summary.cardCount).toBe(3);
+      // The same downloaded bytes re-import as a no-op through the digest.
+      const again = importCatalog(db, { oracleFile: gz });
+      expect(again.promoted).toBe(false);
+      expect(again.versionId).toBe(summary.versionId);
+      expect(catalogStatus(db).historyCount).toBe(1);
+    } finally {
+      sqlite.close();
+    }
+  });
+
   it('imports the synthetic Scryfall bulk fixtures and promotes one active version', () => {
     const { db, sqlite } = openDatabase(':memory:');
     try {
@@ -46,6 +69,21 @@ describe('catalog import (PLAN.md §8.1)', () => {
       expect(status.activeVersion?.kind).toBe('combined');
       expect(status.historyCount).toBe(1);
       expect(catalogCounts(db).cards).toBe(summary.cardCount);
+      // A reversible-card printing carries its oracle id only on the faces;
+      // the importer derives it and registers the display name as an alias.
+      expect(resolveCatalogCard(db, { rawName: 'Sol Ring // Sol Ring' }).oracleId).toBe(
+        '0a0a0a0a-0000-4000-8000-000000000005',
+      );
+      // Token-layout records are excluded (never deck content); colliding
+      // display names keep a deterministic winner and are counted.
+      expect(summary.ambiguousNameCount).toBe(1);
+      expect(catalogCounts(db).cards).toBe(summary.cardCount);
+      expect(resolveCatalogCard(db, { rawName: 'Synthetic Amajig' }).oracleId).toBe(
+        '0a0a0a0a-0000-4000-8000-000000000070',
+      );
+      expect(resolveCatalogCard(db, { rawName: 'Synthetic Storm Crow' }).oracleId).toBeNull();
+      // A printing of an excluded (token) oracle card is excluded with it.
+      expect(summary.outsideContentCount).toBe(1);
     } finally {
       sqlite.close();
     }
@@ -136,8 +174,14 @@ describe('catalog import (PLAN.md §8.1)', () => {
     try {
       const broken = tempFile('broken.json', '{"not": "an array"');
       expect(() => importCatalog(db, { oracleFile: broken })).toThrow(/not valid JSON/);
+      // A valid JSON object reads as one JSONL record; the record itself then
+      // fails card validation.
       const notArray = tempFile('notarray.json', '{"hello": 1}');
-      expect(() => importCatalog(db, { oracleFile: notArray })).toThrow(/non-empty JSON array/);
+      expect(() => importCatalog(db, { oracleFile: notArray })).toThrow(/failed validation/);
+      const brokenLine = tempFile('broken-line.jsonl', '{"oracle_id": "x"}\n{"truncated":');
+      expect(() => importCatalog(db, { oracleFile: brokenLine })).toThrow(
+        /line 2 is not valid JSON/,
+      );
       expect(catalogStatus(db).activeVersion).toBeNull();
     } finally {
       sqlite.close();

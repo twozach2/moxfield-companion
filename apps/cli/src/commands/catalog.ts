@@ -45,10 +45,24 @@ export function registerCatalog(program: Command): void {
             cardCount: summary.cardCount,
             nameCount: summary.nameCount,
             printingCount: summary.printingCount,
+            ambiguousNameCount: summary.ambiguousNameCount,
+            excludedPrintingCount: summary.outsideContentCount,
             promoted: summary.promoted,
-            warnings: summary.promoted
-              ? []
-              : ['this catalog version was already active; nothing was rewritten'],
+            warnings: [
+              ...(summary.promoted
+                ? []
+                : ['this catalog version was already active; nothing was rewritten']),
+              ...(summary.ambiguousNameCount > 0
+                ? [
+                    `${summary.ambiguousNameCount} display name(s) belong to more than one oracle card; name resolution keeps the earliest printing deterministically (printing-id resolution is unaffected)`,
+                  ]
+                : []),
+              ...(summary.outsideContentCount > 0
+                ? [
+                    `${summary.outsideContentCount} printing(s) of non-deck-content cards (tokens and similar) were excluded with their oracle cards`,
+                  ]
+                : []),
+            ],
           };
           if (opts.json) {
             printJson(report);
@@ -58,6 +72,14 @@ export function registerCatalog(program: Command): void {
             `Catalog version: ${report.versionId}`,
             `Source: ${report.source}`,
             `Oracle cards: ${report.cardCount} · names: ${report.nameCount} · printings: ${report.printingCount}`,
+            ...(report.ambiguousNameCount > 0
+              ? [
+                  `Ambiguous display names: ${report.ambiguousNameCount} (earliest printing wins; see the JSON report)`,
+                ]
+              : []),
+            ...(report.excludedPrintingCount > 0
+              ? [`Excluded non-deck-content printings: ${report.excludedPrintingCount}`]
+              : []),
             report.promoted
               ? 'Promoted (previous version superseded).'
               : 'Already active; nothing changed.',
