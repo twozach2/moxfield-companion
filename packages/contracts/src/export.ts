@@ -39,7 +39,7 @@ export const deckExportSchema = z.strictObject({
   format: z.string().min(1).nullable(),
   visibility: visibilitySchema,
   sourceUrl: z.string().min(1).nullable(),
-  status: z.enum(['active', 'placeholder', 'archived']),
+  status: z.enum(['active', 'placeholder', 'archived', 'not_seen']),
   metadata: deckMetadataExportSchema,
   revisions: z.array(deckRevisionExportSchema),
   observations: z.array(deckObservationExportSchema),

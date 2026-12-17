@@ -228,16 +228,41 @@ describe('companion CLI (end-to-end, in-process)', () => {
     await expect(run(dbPath, ['deck', 'show'])).rejects.toThrow(); // commander: missing required option
   });
 
-  it('fails closed when a provider flag is enabled in M1', async () => {
+  it('fails closed when a provider is enabled without approval metadata', async () => {
     const dir = makeTempDir('mfc-cli-flag-');
     const dbPath = path.join(dir, 'library.sqlite');
     vi.stubEnv('MOXFIELD_ENABLED', 'true');
     try {
       const flagged = await run(dbPath, ['decks', 'list', '--json']);
       expect(flagged.exitCode).toBe(2);
-      expect(flagged.err).toContain('MOXFIELD_ENABLED=true is not supported in M1');
+      expect(flagged.err).toContain('Moxfield live sync is blocked');
+      expect(flagged.err).toContain('MOXFIELD_ACCESS_APPROVED=true is not set');
     } finally {
       vi.unstubAllEnvs();
     }
+  });
+
+  it('refuses live sync and live doctor while unapproved, and dry-runs offline', async () => {
+    const dir = makeTempDir('mfc-cli-sync-');
+    const dbPath = path.join(dir, 'library.sqlite');
+
+    const liveSync = await run(dbPath, ['sync', '--source', 'moxfield']);
+    expect(liveSync.exitCode).toBe(4);
+    expect(liveSync.err).toContain('live sync requires');
+
+    const liveDoctor = await run(dbPath, [
+      'doctor',
+      '--live',
+      '--deck-id',
+      'deck-aaaaaaaa-1',
+      '--json',
+    ]);
+    expect(liveDoctor.exitCode).toBe(4);
+    const doctorReport = JSON.parse(liveDoctor.out) as { live: { outcome: string } | null };
+    expect(doctorReport.live?.outcome).toBe('blocked');
+
+    const unknownSource = await run(dbPath, ['sync', '--source', 'scryfall']);
+    expect(unknownSource.exitCode).toBe(2);
+    expect(unknownSource.err).toContain('unsupported sync source');
   });
 });

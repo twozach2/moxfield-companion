@@ -1,0 +1,11 @@
+{
+  "data": [
+    {
+      "deckId": "deck-cccccccc-3",
+      "name": "Deck Gamma",
+      "format": "commander",
+      "privacyType": "unlisted"
+    }
+  ],
+  "pagination": { "total": 3, "hasNextPage": false, "page": 2, "pageSize": 2 }
+}

@@ -4,6 +4,7 @@ import { registerImport } from './commands/import.js';
 import { registerDecks } from './commands/decks.js';
 import { registerDeck } from './commands/deck.js';
 import { registerExport } from './commands/export.js';
+import { registerSync } from './commands/sync.js';
 import { registerDb } from './commands/db.js';
 import { registerDoctor } from './commands/doctor.js';
 
@@ -31,6 +32,7 @@ export function buildProgram(): Command {
   registerDecks(program);
   registerDeck(program);
   registerExport(program);
+  registerSync(program);
   registerDb(program);
   registerDoctor(program);
   return program;

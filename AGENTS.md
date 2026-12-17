@@ -1,16 +1,20 @@
 # AGENTS.md — moxfield-companion
 
 Constraints and commands for coding agents working in this repository.
-The authoritative plan is [PLAN.md](./PLAN.md); current scope is **M1
-(local import/export)** unless an issue says otherwise.
+The authoritative plan is [PLAN.md](./PLAN.md). Shipped: **M1 (local
+import/export)** and the **M3-ready Moxfield sync skeleton behind fail-closed
+approval gates** ([ADR-0003](docs/adr/0003-moxfield-sync-skeleton-behind-approval-gate.md));
+live use still requires the access gates in PLAN.md §2.
 
 ## Hard constraints
 
-- **No network access anywhere.** Library code and tests must not perform
-  HTTP I/O. Provider flags (`MOXFIELD_ENABLED`, `SCRYFALL_ENABLED`,
-  `SPELLBOOK_ENABLED`, `MCP_ENABLED`) must remain `false`; the config loader
-  fails closed if they are not. Live-provider work belongs to later
-  milestones and requires the access gates in PLAN.md §2 — see
+- **No network access in library code or tests.** Tests run fully offline on
+  synthetic fixtures; network is injectable (transports, providers, clocks).
+  Default configuration (`MOXFIELD_ENABLED=false` and the other provider
+  flags `SCRYFALL_ENABLED`, `SPELLBOOK_ENABLED`, `MCP_ENABLED`) must stay
+  `false`; the config loader fails closed otherwise. Live Moxfield sync
+  additionally requires `MOXFIELD_ACCESS_APPROVED=true`,
+  `MOXFIELD_APPROVED_USER_AGENT`, and `MOXFIELD_USERNAME` — see
   [docs/access-policy.md](docs/access-policy.md).
 - **Never commit** `.env`, `data/`, `exports/`, raw provider payloads, or any
   real deck lists beyond `fixtures/synthetic`.

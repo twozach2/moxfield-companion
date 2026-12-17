@@ -92,7 +92,9 @@ export function getRevisionCards(db: DbExecutor, revisionId: string): DeckCardRo
 /**
  * Revisions of a deck ordered chronologically by their first observation.
  * A revision that was reverted away from and later re-observed keeps its
- * original first-seen position (PLAN.md §6.3).
+ * original first-seen position (PLAN.md §6.3). When two revisions were first
+ * observed within the same instant, the source's own version timestamp breaks
+ * the tie so ordering never depends on generated ids.
  */
 export function listRevisionsChronologically(
   db: DbExecutor,
@@ -118,7 +120,7 @@ export function listRevisionsChronologically(
                       r.observed_at) AS first_seen_at
       FROM deck_revisions r
       WHERE r.deck_id = ${deckId}
-      ORDER BY first_seen_at ASC, r.observed_at ASC, r.id ASC
+      ORDER BY first_seen_at ASC, r.source_updated_at ASC NULLS LAST, r.observed_at ASC, r.id ASC
     `,
     )
     .map((row) => ({

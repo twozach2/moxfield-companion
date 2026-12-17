@@ -1,6 +1,10 @@
 # Access policy
 
-Status: M1. This repository currently contains **no network code at all**.
+Status: M1 shipped; M3-ready sync skeleton exists **behind fail-closed
+approval gates** (see [ADR-0003](adr/0003-moxfield-sync-skeleton-behind-approval-gate.md)).
+No network code runs unless `MOXFIELD_ENABLED=true` **and** written provider
+permission is recorded via `MOXFIELD_ACCESS_APPROVED=true` plus an approved
+User-Agent and account username.
 
 ## Principles (from PLAN.md §2 and §15)
 
@@ -23,19 +27,28 @@ Status: M1. This repository currently contains **no network code at all**.
    never in code, logs, exports, fixtures, or git. Diagnostics and reports
    are redacted.
 
-## Current enforcement in code (M1)
+## Current enforcement in code
 
-- `apps/cli/src/config.ts` fails closed (exit 2) if any provider flag is
-  truthy, with a message naming the milestone that implements it.
-- `packages/providers` contains only local file parsers; the
-  `DeckProvider` interface exists for M3 but has no network implementation.
+- `apps/cli/src/config.ts` fails closed (exit 2) if `SCRYFALL_ENABLED`,
+  `SPELLBOOK_ENABLED`, or `MCP_ENABLED` is truthy, or if the Moxfield
+  runtime is enabled but not fully approved.
+- `sync --source moxfield` (live) and `doctor --live` refuse with exit 4
+  unless the runtime state is `approved`; `sync --dry-run` plans locally
+  without any request.
+- The HTTP transport enforces timeouts, refuses cross-origin redirects,
+  validates content types, and maps 403/429/HTML challenges to stop-or-back-
+  off errors (`policy_blocked`), never retries against a challenge.
+- Every network call is injectable; the test suite runs fully offline on
+  synthetic fixtures.
 - CI has no credentials and cannot reach the network through the test suite.
 
-## Before M3 (library sync) can start
+## Before the first live sync
 
-- Record the provider's written response in a local access decision record
-  (no credentials in it).
-- Validate one approved request with the approved identification string from
-  your own environment; capture sanitized fixture shapes only.
-- Enable `MOXFIELD_ENABLED` only afterward; keep quotas at or below
-  configured conservative defaults and provider policy.
+- Record Moxfield's written response in a local access decision record (no
+  credentials in it); confirm permitted endpoints and identification.
+- Confirm the approved User-Agent works from your own environment with
+  `doctor --live` (one smoke request; the response is discarded).
+- Then set `MOXFIELD_ENABLED=true` with the approval variables; keep quotas
+  at or below configured conservative defaults and provider policy.
+- If private decks remain inaccessible programmatically (Cloudflare, see
+  moxfield-public issue #143), keep using manual exports for those decks.

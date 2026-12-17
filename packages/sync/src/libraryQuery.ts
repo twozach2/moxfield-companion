@@ -41,13 +41,21 @@ export function resolveRevisionRef(
   if (exact !== undefined) {
     return exact;
   }
+  // Integer refs always mean the 1-based ordinal: a short numeric string like
+  // "1" would otherwise accidentally prefix-match a random revision UUID and
+  // silently resolve to the wrong revision.
+  const ordinal = Number.parseInt(ref, 10);
+  if (
+    /^\d+$/.test(ref) &&
+    Number.isInteger(ordinal) &&
+    ordinal >= 1 &&
+    ordinal <= revisions.length
+  ) {
+    return revisions[ordinal - 1]!;
+  }
   const prefixed = revisions.filter((revision) => revision.id.startsWith(ref));
   if (prefixed.length === 1) {
     return prefixed[0]!;
-  }
-  const ordinal = Number.parseInt(ref, 10);
-  if (Number.isInteger(ordinal) && ordinal >= 1 && ordinal <= revisions.length) {
-    return revisions[ordinal - 1]!;
   }
   throw notFound(
     `revision "${ref}" not found for deck ${deckId} (use a revision id, unique id prefix, or 1-based ordinal)`,

@@ -1,6 +1,7 @@
 # Architecture
 
-Status: current for M1. See PLAN.md §3 for the full target architecture.
+Status: current for M1 + the gated Moxfield sync skeleton (ADR-0003). See
+PLAN.md §3 for the full target architecture.
 
 ## Module map
 
@@ -10,13 +11,16 @@ packages/domain     Board/card types, name normalization, SHA-256 content hashin
                     quantity aggregation, error taxonomy. Pure functions only.
 packages/contracts  Zod schemas: import manifest, library export envelope,
                     CLI reports (import/list/show/diff/receipt/doctor)
-packages/providers  Source adapters. M1: text/CSV/manifest/export-file parsers.
-                    Provider interfaces (DeckProvider) defined for M3; no network code.
+packages/providers  Source adapters. Local: text/CSV/manifest/export-file
+                    parsers. Moxfield adapter (fetch transport + candidate
+                    schemas) is complete but reachable only through the
+                    fail-closed approval gate — see ADR-0003.
 packages/storage    Drizzle schema + SQL migrations + repositories on
                     better-sqlite3 (WAL, foreign keys ON, busy timeout)
 packages/sync       Ingest service (revision dedup + observation log),
                     import runners (manifest / file / export re-import),
-                    library read model, export builder
+                    library read model, export builder, gated upstream
+                    sync engine (rate limiter, lease, run/item records)
 packages/analysis   Deterministic revision diff (functional vs printing)
 ```
 
@@ -56,6 +60,28 @@ normalizationVersion)` has never been seen; re-importing known content
   escapes are rejected. Placeholder decks (manifest entry without files) are
   recorded with status `placeholder` and no contents — never an empty
   "successful" deck (PLAN.md §2.4/§5.1).
+
+## Upstream sync (gated, ADR-0003)
+
+```
+MoxfieldProvider (fetch transport, candidate Zod schemas)
+        │  discover pages → deck refs      ── only when runtime.state = approved
+        ▼
+runSync (packages/sync): lease → discovery cursor loop → per-deck ingest
+        │                                   with §7.3 error policy
+        ▼
+ingestDeck (same path as local import; observationSource = sync:moxfield)
+        ▼
+sync_runs / sync_items audit rows; deck status gains not_seen only after
+a complete unblocked scan
+```
+
+- The gate lives in `apps/cli/src/config.ts` (`resolveMoxfieldRuntime`):
+  `disabled` / `blocked` / `approved`; blocked fails closed with exit 2,
+  live commands refuse with exit 4.
+- The adapter never stores unvalidated payloads: schema mismatches
+  quarantine the deck and keep its previous snapshot.
+- `sync --dry-run` and `doctor` (without `--live`) are fully offline.
 
 ## Deliberate constraints
 

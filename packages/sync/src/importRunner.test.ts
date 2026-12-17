@@ -12,6 +12,7 @@ import {
   openDatabase,
 } from '@moxfield-companion/storage';
 import { runFileImport, runManifestImport } from './importRunner.js';
+import { ingestDeck } from './importService.js';
 
 const FIXTURE_DIR = path.resolve(import.meta.dirname, '../../../fixtures/synthetic');
 
@@ -195,5 +196,51 @@ describe('runManifestImport (integration)', () => {
     expect(listRevisionsChronologically(handle.db, firstDeckId)).toHaveLength(2);
     const observations = listObservations(handle.db, firstDeckId);
     expect(observations.at(-1)?.revisionId).toBe(revisions[0]?.id);
+  });
+
+  it('orders same-instant revisions by the source version, not by generated ids', () => {
+    const handle = makeDb();
+    const observedAt = '2026-12-01T10:00:00.000Z'; // both revisions first observed in the same instant
+    const baseDeck = {
+      source: 'import' as const,
+      externalId: 'tie-deck',
+      name: 'Tie Deck',
+      format: 'commander' as const,
+      visibility: 'private' as const,
+      observedAt,
+      declaredBracket: null,
+      sourceBracketEstimate: null,
+      warnings: [],
+    };
+    const slot = (rawName: string): NormalizedCardSlot => ({
+      board: 'mainboard',
+      quantity: 1,
+      rawName,
+      canonicalName: rawName.toLowerCase(),
+      oracleId: null,
+      printingId: null,
+      sourceCardId: null,
+      setCode: null,
+      collectorNumber: null,
+      finish: 'nonfoil' as const,
+      language: 'en',
+      tags: [],
+    });
+    // Deliberately ingest the NEWER source version first: only the source
+    // timestamp can disambiguate the identical first-seen instants.
+    const newer = ingestDeck(
+      handle,
+      { ...baseDeck, sourceUpdatedAt: '2026-12-01T10:00:00Z', slots: [slot('Island')] },
+      { observationSource: 'import:manifest', observationAt: observedAt },
+    );
+    ingestDeck(
+      handle,
+      { ...baseDeck, sourceUpdatedAt: '2026-11-02T10:00:00Z', slots: [slot('Forest')] },
+      { observationSource: 'import:manifest', observationAt: observedAt },
+    );
+    const revisions = listRevisionsChronologically(handle.db, newer.deckId);
+    expect(revisions).toHaveLength(2);
+    expect(revisions[0]?.sourceUpdatedAt).toBe('2026-11-02T10:00:00Z');
+    expect(revisions[1]?.sourceUpdatedAt).toBe('2026-12-01T10:00:00Z');
   });
 });

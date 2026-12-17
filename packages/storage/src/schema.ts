@@ -119,8 +119,50 @@ export const librarySettings = sqliteTable('library_settings', {
   updatedAt: text('updated_at').notNull(),
 });
 
+export const syncRuns = sqliteTable(
+  'sync_runs',
+  {
+    id: text('id').primaryKey(),
+    source: text('source').notNull(),
+    /** running | complete | partial | blocked | failed (PLAN.md §7.2). */
+    status: text('status').notNull(),
+    startedAt: text('started_at').notNull(),
+    finishedAt: text('finished_at'),
+    errorCode: text('error_code'),
+    discoveredCount: integer('discovered_count').notNull().default(0),
+    fetchedCount: integer('fetched_count').notNull().default(0),
+    unchangedCount: integer('unchanged_count').notNull().default(0),
+    skippedCount: integer('skipped_count').notNull().default(0),
+    failedCount: integer('failed_count').notNull().default(0),
+    notSeenCount: integer('not_seen_count').notNull().default(0),
+    warningsJson: text('warnings_json').notNull().default('[]'),
+  },
+  (t) => [index('sync_runs_source_started_idx').on(t.source, t.startedAt)],
+);
+
+export const syncItems = sqliteTable(
+  'sync_items',
+  {
+    id: text('id').primaryKey(),
+    runId: text('run_id')
+      .notNull()
+      .references(() => syncRuns.id, { onDelete: 'cascade' }),
+    deckId: text('deck_id'),
+    externalId: text('external_id').notNull(),
+    /** fetched | unchanged | skipped | failed | not_seen */
+    status: text('status').notNull(),
+    attempts: integer('attempts').notNull().default(1),
+    errorCode: text('error_code'),
+    message: text('message'),
+    observedAt: text('observed_at').notNull(),
+  },
+  (t) => [index('sync_items_run_idx').on(t.runId), index('sync_items_deck_idx').on(t.deckId)],
+);
+
 export type DeckRow = typeof decks.$inferSelect;
 export type DeckMetadataRow = typeof deckMetadata.$inferSelect;
 export type DeckRevisionRow = typeof deckRevisions.$inferSelect;
 export type DeckCardRow = typeof deckCards.$inferSelect;
 export type DeckObservationRow = typeof deckObservations.$inferSelect;
+export type SyncRunRow = typeof syncRuns.$inferSelect;
+export type SyncItemRow = typeof syncItems.$inferSelect;

@@ -1,21 +1,23 @@
 # moxfield-companion
 
 Local-first, **read-only** MTG Commander deck archive and analysis companion.
-Implements [PLAN.md](./PLAN.md); current status: **M1 — local import/export**.
+Implements [PLAN.md](./PLAN.md); current status: **M1 — local import/export
+(shipped)** plus an **M3-ready Moxfield sync skeleton behind fail-closed
+approval gates** (no network unless written provider permission is recorded
+in configuration — see [ADR-0003](docs/adr/0003-moxfield-sync-skeleton-behind-approval-gate.md)).
 
 Moxfield remains the editing experience. This tool stores a local snapshot of
 your deck library, keeps immutable revision history, computes deterministic
-diffs, and exports a portable JSON snapshot. It never writes to Moxfield, and
-M1 performs **no network access at all**.
+diffs, and exports a portable JSON snapshot. It never writes to Moxfield.
 
 ## Status
 
-| Milestone                                               | State                          |
-| ------------------------------------------------------- | ------------------------------ |
-| M1 — workspace, importer, revisions, CLI, export        | **done**                       |
-| M2 — Scryfall catalog, rulesets, legality/bracket audit | next                           |
-| M3 — approved Moxfield sync                             | blocked on provider permission |
-| M5 — MCP read tools                                     | after M2                       |
+| Milestone                                               | State                                                  |
+| ------------------------------------------------------- | ------------------------------------------------------ |
+| M1 — workspace, importer, revisions, CLI, export        | **done**                                               |
+| M3 — approved Moxfield sync                             | skeleton ready, live use blocked on written permission |
+| M2 — Scryfall catalog, rulesets, legality/bracket audit | next                                                   |
+| M5 — MCP read tools                                     | after M2                                               |
 
 See [docs/implementation-report-m1.md](docs/implementation-report-m1.md) for
 what landed and [PLAN.md §17](./PLAN.md) for the full roadmap.
@@ -34,9 +36,31 @@ pnpm test
 ```
 
 Configuration is read from the environment / a local `.env` (see
-[.env.example](.env.example)). In M1 the provider flags
-(`MOXFIELD_ENABLED`, `SCRYFALL_ENABLED`, `SPELLBOOK_ENABLED`, `MCP_ENABLED`)
-must stay `false`; the loader fails closed with exit code 2 otherwise.
+[.env.example](.env.example)). The provider flags (`SCRYFALL_ENABLED`,
+`SPELLBOOK_ENABLED`, `MCP_ENABLED`) must stay `false`; the loader fails
+closed with exit code 2 otherwise.
+
+### Moxfield sync (gated)
+
+`MOXFIELD_ENABLED` defaults to `false` and nothing touches the network. Live
+sync additionally requires all three of:
+
+```bash
+MOXFIELD_ACCESS_APPROVED=true        # only after Moxfield confirms permission in writing
+MOXFIELD_APPROVED_USER_AGENT=...     # the User-Agent Moxfield approved
+MOXFIELD_USERNAME=...                # the account to sync
+```
+
+Enabling `MOXFIELD_ENABLED=true` without those fails closed (exit 2). While
+unapproved you can still plan locally:
+
+```bash
+node apps/cli/dist/index.js sync --source moxfield --dry-run
+```
+
+Quota knobs (conservative defaults, never overrides of provider policy):
+`MOXFIELD_REQUESTS_PER_MINUTE=12`, `MOXFIELD_MAX_PAGES=10`,
+`MOXFIELD_TIMEOUT_MS=15000`.
 
 ## Try it with the synthetic fixtures
 
@@ -81,7 +105,9 @@ by content hash and only the observation chronology grows.
 | `deck show --id <id>`                 | Full normalized list with board sections and revision info                       |
 | `deck diff --id <id> [--from] [--to]` | Quantity and printing diffs between revisions                                    |
 | `export --format json [--out <path>]` | Portable authorized snapshot (PLAN.md §13.3 envelope)                            |
+| `sync --source moxfield`              | Upstream read sync; refused (exit 4) without approval; `--dry-run` plans offline |
 | `doctor`                              | Config/database/ruleset status; never touches the network                        |
+| `doctor --live`                       | One approved smoke request; response validated then discarded; exit 4 if blocked |
 | `db migrate`                          | Apply pending SQL migrations (also automatic on other commands)                  |
 
 `--id` accepts a deck UUID, `import:<localKey>`, or the local key directly.
@@ -99,9 +125,11 @@ Revision refs accept an id, a unique id prefix, or a 1-based ordinal.
 apps/cli            Commander.js CLI (thin; calls services)
 packages/domain     Pure entities, hashing, normalization (no I/O)
 packages/contracts  Zod schemas for manifests, exports, reports
-packages/providers  Source adapters: local import parsers (Moxfield adapter = M3)
+packages/providers  Source adapters: local import parsers + Moxfield adapter
+                    (transport, candidate schemas) behind approval gates
 packages/storage    Drizzle schema, migrations, repositories (SQLite/WAL)
-packages/sync       Ingest service + read model + export builder
+packages/sync       Ingest service + read model + export builder + gated
+                    upstream sync engine (lease, retries, run records)
 packages/analysis   Deterministic comparison engine (audit engine = M2)
 fixtures/synthetic  Safe synthetic decks/manifests used by tests and demos
 ```

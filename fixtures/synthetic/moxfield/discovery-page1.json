@@ -1,0 +1,19 @@
+{
+  "data": [
+    {
+      "deckId": "deck-aaaaaaaa-1",
+      "name": "Deck Alpha",
+      "format": "commander",
+      "privacyType": "public",
+      "updatedAt": "2026-12-01T00:00:00Z",
+      "bracketValue": 4,
+      "someUnknownFutureField": true
+    },
+    {
+      "deckId": "deck-bbbbbbbb-2",
+      "name": "Deck Beta",
+      "privacyType": "private"
+    }
+  ],
+  "pagination": { "total": 3, "hasNextPage": true, "page": 1, "pageSize": 2 }
+}

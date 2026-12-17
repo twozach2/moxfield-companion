@@ -43,7 +43,7 @@ export const deckSummarySchema = z.strictObject({
   name: z.string().min(1),
   format: z.string().min(1).nullable(),
   visibility: visibilitySchema,
-  status: z.enum(['active', 'placeholder', 'archived']),
+  status: z.enum(['active', 'placeholder', 'archived', 'not_seen']),
   buildStatus: z.enum(['planned', 'built', 'archived', 'unknown']),
   targetBracket: z.number().int().min(1).max(5).nullable(),
   familyId: z.string().min(1).nullable(),
@@ -202,11 +202,38 @@ export const doctorReportSchema = z.strictObject({
   expectedDeckCount: z.number().int().positive().nullable(),
   rulesetStatus: z.literal('not-loaded'),
   providers: z.strictObject({
-    moxfield: z.literal('disabled'),
+    moxfield: z.enum(['disabled', 'blocked', 'approved']),
     scryfall: z.literal('disabled'),
     spellbook: z.literal('disabled'),
     mcp: z.literal('disabled'),
   }),
+  /** Populated only for `doctor --live` (one approved smoke request). */
+  live: z
+    .strictObject({
+      attempted: z.boolean(),
+      ok: z.boolean(),
+      outcome: z.string().min(1),
+      message: z.string().min(1),
+    })
+    .nullable(),
+  warnings: z.array(z.string()),
+});
+
+export const syncReportSchema = z.strictObject({
+  schemaVersion: z.literal(REPORT_SCHEMA_VERSION),
+  command: z.literal('sync'),
+  ok: z.boolean(),
+  status: z.enum(['complete', 'partial', 'blocked', 'failed']),
+  dryRun: z.boolean(),
+  source: z.string().min(1),
+  runId: z.string().min(1).nullable(),
+  pagesFetched: z.number().int().nonnegative(),
+  discoveredCount: z.number().int().nonnegative(),
+  fetchedCount: z.number().int().nonnegative(),
+  unchangedCount: z.number().int().nonnegative(),
+  skippedCount: z.number().int().nonnegative(),
+  failedCount: z.number().int().nonnegative(),
+  notSeenCount: z.number().int().nonnegative(),
   warnings: z.array(z.string()),
 });
 
@@ -219,3 +246,4 @@ export type DeckShowReport = z.infer<typeof deckShowReportSchema>;
 export type DeckDiffReport = z.infer<typeof deckDiffReportSchema>;
 export type ExportReceipt = z.infer<typeof exportReceiptSchema>;
 export type DoctorReport = z.infer<typeof doctorReportSchema>;
+export type SyncReport = z.infer<typeof syncReportSchema>;

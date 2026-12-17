@@ -1,0 +1,36 @@
+{
+  "name": "Synthetic Moxfield Deck",
+  "format": "commander",
+  "privacyType": "unlisted",
+  "updatedAt": "2026-12-10T08:00:00Z",
+  "bracketValue": 3,
+  "bracketEstimate": 3,
+  "mainBoard": {
+    "card-entry-1": {
+      "quantity": 1,
+      "card": { "id": "src-1", "name": "Sol Ring", "setCode": "C21", "collectorNumber": "310", "scryfallId": "scryfall-solring", "oracleId": "oracle-solring", "finish": "nonfoil", "language": "EN" }
+    },
+    "card-entry-2": {
+      "quantity": 5,
+      "card": { "id": "src-2", "name": "Forest" }
+    },
+    "card-entry-3": {
+      "quantity": 1,
+      "card": { "id": "src-3", "name": "Ponder", "setCode": "STA", "collectorNumber": "22", "foil": true }
+    }
+  },
+  "commanders": {
+    "card-entry-c1": {
+      "quantity": 1,
+      "card": { "id": "src-c1", "name": "Atraxa, Grand Unifier", "scryfallId": "scryfall-atraxa", "oracleId": "oracle-atraxa" }
+    }
+  },
+  "sideBoard": {
+    "card-entry-s1": {
+      "quantity": 2,
+      "card": { "id": "src-s1", "name": "Pongify" }
+    }
+  },
+  "maybeBoard": {},
+  "companions": {}
+}

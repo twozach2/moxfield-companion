@@ -59,7 +59,11 @@ export interface NormalizedDeck {
   warnings: string[];
 }
 
-export type DeckStatus = 'active' | 'placeholder' | 'archived';
+/**
+ * not_seen = present in the local library but absent from the most recent
+ * complete discovery scan (PLAN.md §7.2; set only after a full scan).
+ */
+export type DeckStatus = 'active' | 'placeholder' | 'archived' | 'not_seen';
 
 export type BuildStatus = 'planned' | 'built' | 'archived' | 'unknown';
 

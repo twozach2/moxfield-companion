@@ -2,6 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Command } from 'commander';
 import type { DoctorReport } from '@moxfield-companion/contracts';
+import { providerBlocked } from '@moxfield-companion/domain';
+import { MoxfieldProvider, fetchTransport } from '@moxfield-companion/providers';
 import {
   getSetting,
   listDecks,
@@ -9,18 +11,27 @@ import {
   migrationsApplied,
   openDatabase,
 } from '@moxfield-companion/storage';
-import { loadConfig } from '../config.js';
+import { loadConfig, resolveMoxfieldRuntime } from '../config.js';
 import { print, printJson, runCommand } from '../io.js';
 
 export function registerDoctor(program: Command): void {
   program
     .command('doctor')
-    .description('Validate local configuration, database and ruleset status; no network access')
+    .description(
+      'Validate local configuration, database and ruleset status; no network unless --live',
+    )
+    .option(
+      '--live',
+      'perform ONE approved smoke request (requires approval metadata; nothing is stored)',
+      false,
+    )
+    .option('--deck-id <id>', 'deck public id for the --live smoke request (PLAN.md §2.5)')
     .option('--json', 'machine-readable output on stdout', false)
     .action((options) =>
-      runCommand(() => {
-        const opts = options as { json: boolean };
+      runCommand(async () => {
+        const opts = options as { live: boolean; deckId?: string; json: boolean };
         const config = loadConfig(program.opts<{ db?: string }>().db);
+        const runtime = resolveMoxfieldRuntime();
         const databasePath = path.resolve(config.databasePath);
         const exists = fs.existsSync(databasePath);
         let migrationsOk = false;
@@ -56,10 +67,11 @@ export function registerDoctor(program: Command): void {
             closeDatabase(handle);
           }
         }
-        const report: DoctorReport = {
+
+        const buildReport = (liveResult: DoctorReport['live']): DoctorReport => ({
           schemaVersion: 1,
           command: 'doctor',
-          ok: exists && migrationsOk,
+          ok: exists && migrationsOk && (liveResult === null || liveResult.ok),
           databasePath,
           databaseReady: exists && migrationsOk,
           migrationsApplied: migrationsOk,
@@ -67,28 +79,85 @@ export function registerDoctor(program: Command): void {
           expectedDeckCount,
           rulesetStatus: 'not-loaded',
           providers: {
-            moxfield: 'disabled',
+            moxfield: runtime.state,
             scryfall: 'disabled',
             spellbook: 'disabled',
             mcp: 'disabled',
           },
+          live: liveResult,
           warnings,
+        });
+
+        const emit = (report: DoctorReport): void => {
+          if (opts.json) {
+            printJson(report);
+          } else {
+            const lines = [
+              `Database: ${report.databasePath}`,
+              `Migrations applied: ${report.migrationsApplied ? 'yes' : 'no'}`,
+              `Decks stored: ${report.deckCount}`,
+              `Expected deck count (reconciliation target): ${report.expectedDeckCount ?? 'not recorded'}`,
+              'Ruleset: not loaded (arrives in M2)',
+              `Providers: moxfield ${report.providers.moxfield} · scryfall/spellbook/mcp disabled`,
+              ...(report.live === null
+                ? []
+                : [`Live smoke: ${report.live.outcome} — ${report.live.message}`]),
+              ...report.warnings.map((warning) => `warning: ${warning}`),
+            ];
+            print(lines.join('\n'));
+          }
         };
-        if (opts.json) {
-          printJson(report);
-        } else {
-          const lines = [
-            `Database: ${databasePath}`,
-            `Migrations applied: ${migrationsOk ? 'yes' : 'no'}`,
-            `Decks stored: ${deckCount}`,
-            `Expected deck count (reconciliation target): ${expectedDeckCount ?? 'not recorded'}`,
-            'Ruleset: not loaded (arrives in M2)',
-            'Providers: moxfield/scryfall/spellbook/mcp all disabled (no network in M1)',
-            ...warnings.map((warning) => `warning: ${warning}`),
-          ];
-          print(lines.join('\n'));
+
+        if (!opts.live) {
+          const report = buildReport(null);
+          emit(report);
+          return report.ok ? 0 : 3;
         }
-        return report.ok ? 0 : 3;
+
+        // --live: exactly one approved smoke request per PLAN.md §2.5; the
+        // response is validated and discarded — never persisted.
+        if (opts.deckId === undefined) {
+          throw providerBlocked(
+            '--live requires --deck-id <publicId> for the single approved smoke request',
+          );
+        }
+        if (runtime.state !== 'approved') {
+          const report = buildReport({
+            attempted: true,
+            ok: false,
+            outcome: 'blocked',
+            message:
+              runtime.reason ??
+              'MOXFIELD_ENABLED=false; enabling requires written provider permission (MOXFIELD_ACCESS_APPROVED), an approved User-Agent, and the account username',
+          });
+          emit(report);
+          return 4;
+        }
+        const adapter = runtime.adapter;
+        if (adapter === null) {
+          throw providerBlocked('approved Moxfield runtime is missing its adapter configuration');
+        }
+        try {
+          const provider = new MoxfieldProvider(adapter, fetchTransport());
+          const normalized = await provider.fetchDeck(opts.deckId);
+          const report = buildReport({
+            attempted: true,
+            ok: true,
+            outcome: 'deck-fetched',
+            message: `validated deck "${normalized.name}" against the candidate schema (${normalized.slots.length} slots); response discarded, nothing stored`,
+          });
+          emit(report);
+          return 0;
+        } catch (cause) {
+          const report = buildReport({
+            attempted: true,
+            ok: false,
+            outcome: 'error',
+            message: cause instanceof Error ? cause.message : String(cause),
+          });
+          emit(report);
+          return 4;
+        }
       }),
     );
 }

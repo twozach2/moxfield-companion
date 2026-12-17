@@ -40,6 +40,10 @@ export function incompleteData(message: string): AppError {
   return new AppError('incomplete_data', message);
 }
 
+export function providerBlocked(message: string): AppError {
+  return new AppError('provider_blocked', message);
+}
+
 export function internalError(message: string, options?: { cause?: unknown }): AppError {
   return new AppError('internal', message, options);
 }

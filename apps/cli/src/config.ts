@@ -1,5 +1,6 @@
 import dotenv from 'dotenv';
 import { invalidInput } from '@moxfield-companion/domain';
+import { validateMoxfieldBaseUrl, type MoxfieldAdapterConfig } from '@moxfield-companion/providers';
 
 export interface CompanionConfig {
   databasePath: string;
@@ -9,27 +10,106 @@ export interface CompanionConfig {
 }
 
 /** Provider flags that must stay false until their milestone is implemented. */
-const DISABLED_PROVIDER_FLAGS: Array<[string, string]> = [
-  ['MOXFIELD_ENABLED', 'M3 (approved library sync)'],
+const STILL_DISABLED_FLAGS: Array<[string, string]> = [
   ['SCRYFALL_ENABLED', 'M2 (card catalog enrichment)'],
   ['SPELLBOOK_ENABLED', 'M7 (external combo analysis)'],
   ['MCP_ENABLED', 'M5 (MCP read tools)'],
 ];
 
+export interface MoxfieldRuntime {
+  state: 'disabled' | 'blocked' | 'approved';
+  reason: string | null;
+  adapter: MoxfieldAdapterConfig | null;
+  requestsPerMinute: number;
+  pageSize: number;
+  maxPages: number;
+}
+
+function envInt(name: string, fallback: number): number {
+  const raw = (process.env[name] ?? '').trim();
+  if (raw === '') {
+    return fallback;
+  }
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+/**
+ * Resolve the Moxfield runtime gate (PLAN.md §4.1): enabling live sync
+ * requires written provider permission recorded as MOXFIELD_ACCESS_APPROVED,
+ * a configured approved User-Agent, and the account username. Anything less
+ * is `blocked` and fails closed.
+ */
+export function resolveMoxfieldRuntime(): MoxfieldRuntime {
+  dotenv.config({ quiet: true });
+  const defaults = { requestsPerMinute: 12, pageSize: 100, maxPages: 10 };
+  const enabled = (process.env.MOXFIELD_ENABLED ?? '').trim().toLowerCase() === 'true';
+  if (!enabled) {
+    return { state: 'disabled', reason: null, adapter: null, ...defaults };
+  }
+  const problems: string[] = [];
+  if ((process.env.MOXFIELD_ACCESS_APPROVED ?? '').trim().toLowerCase() !== 'true') {
+    problems.push(
+      'MOXFIELD_ACCESS_APPROVED=true is not set; set it only after Moxfield confirms permission in writing',
+    );
+  }
+  const userAgent = (process.env.MOXFIELD_APPROVED_USER_AGENT ?? '').trim();
+  if (userAgent === '') {
+    problems.push('MOXFIELD_APPROVED_USER_AGENT is not configured');
+  }
+  const username = (process.env.MOXFIELD_USERNAME ?? '').trim();
+  if (username === '') {
+    problems.push('MOXFIELD_USERNAME is not configured');
+  }
+  const baseUrl = (process.env.MOXFIELD_BASE_URL ?? '').trim() || 'https://api2.moxfield.com';
+  try {
+    validateMoxfieldBaseUrl(baseUrl);
+  } catch (error) {
+    problems.push((error as Error).message);
+  }
+  if (problems.length > 0) {
+    return {
+      state: 'blocked',
+      reason: `Moxfield live sync is blocked: ${problems.join('; ')}`,
+      adapter: null,
+      ...defaults,
+    };
+  }
+  return {
+    state: 'approved',
+    reason: null,
+    adapter: {
+      baseUrl,
+      userAgent,
+      username,
+      timeoutMs: envInt('MOXFIELD_TIMEOUT_MS', 15000),
+    },
+    requestsPerMinute: envInt('MOXFIELD_REQUESTS_PER_MINUTE', 12),
+    pageSize: 100,
+    maxPages: envInt('MOXFIELD_MAX_PAGES', 10),
+  };
+}
+
 /**
  * Load configuration from the environment (and .env when present).
- * Fails closed: enabling a provider that M1 does not implement is an error,
- * never a silent no-op (PLAN.md §4.1).
+ * Fails closed: enabling a provider that is not implemented and approved is
+ * an error, never a silent no-op (PLAN.md §4.1).
  */
 export function loadConfig(dbPathOverride?: string): CompanionConfig {
   dotenv.config({ quiet: true });
-  for (const [flag, milestone] of DISABLED_PROVIDER_FLAGS) {
+  for (const [flag, milestone] of STILL_DISABLED_FLAGS) {
     const value = (process.env[flag] ?? '').trim().toLowerCase();
     if (value === 'true' || value === '1') {
       throw invalidInput(
-        `${flag}=true is not supported in M1 (local import/export only); that capability arrives in ${milestone}. Keep the flag false.`,
+        `${flag}=true is not supported yet; that capability arrives in ${milestone}. Keep the flag false.`,
       );
     }
+  }
+  const moxfield = resolveMoxfieldRuntime();
+  if (moxfield.state === 'blocked') {
+    throw invalidInput(
+      `${moxfield.reason} (keep MOXFIELD_ENABLED=false to run offline-only commands)`,
+    );
   }
   const databasePath =
     dbPathOverride?.trim() || (process.env.DATABASE_PATH ?? '').trim() || 'data/companion.sqlite';
