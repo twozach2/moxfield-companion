@@ -55,11 +55,13 @@ is a secret and lives nowhere in this repository):
 2. **No profit.** Access to the data must remain 100% free for all users.
    No monetization may ever touch Moxfield-derived data, in any milestone.
 3. **Rate limit: 1 request/second, strictly.** Failure to respect it means
-   IP ban by the firewall and revocation of the User-Agent. Required before
-   the first live sync: config refuses any `MOXFIELD_REQUESTS_PER_MINUTE`
-   above 60. The target is zero 429 responses; if one ever arrives, stop
-   the sync scope immediately (do not retry), keep the last good snapshot,
-   and treat it as a policy incident.
+   IP ban by the firewall and revocation of the User-Agent. Enforced in two
+   layers: config load refuses any `MOXFIELD_REQUESTS_PER_MINUTE` above 60,
+   and the sync engine floors request spacing at the ceiling regardless of
+   configuration (`MOXFIELD_MAX_REQUESTS_PER_MINUTE`, ADR-0005). The target
+   is zero 429 responses; if one ever arrives, the sync scope stops
+   immediately (no retry), keeps the last good snapshot, and treats it as a
+   policy incident.
 4. **The approved User-Agent is a secret.** It lives only in the gitignored
    `.env`, never in code, docs, logs, exports, fixtures, or git, and is
    never shared. It must never be distributed to consumers of any tool built

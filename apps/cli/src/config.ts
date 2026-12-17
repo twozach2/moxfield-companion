@@ -1,6 +1,10 @@
 import dotenv from 'dotenv';
 import { invalidInput } from '@moxfield-companion/domain';
-import { validateMoxfieldBaseUrl, type MoxfieldAdapterConfig } from '@moxfield-companion/providers';
+import {
+  MOXFIELD_MAX_REQUESTS_PER_MINUTE,
+  validateMoxfieldBaseUrl,
+  type MoxfieldAdapterConfig,
+} from '@moxfield-companion/providers';
 
 export interface CompanionConfig {
   databasePath: string;
@@ -68,6 +72,12 @@ export function resolveMoxfieldRuntime(): MoxfieldRuntime {
   } catch (error) {
     problems.push((error as Error).message);
   }
+  const requestsPerMinute = envInt('MOXFIELD_REQUESTS_PER_MINUTE', 12);
+  if (requestsPerMinute > MOXFIELD_MAX_REQUESTS_PER_MINUTE) {
+    problems.push(
+      `MOXFIELD_REQUESTS_PER_MINUTE=${requestsPerMinute} exceeds the provider ceiling of ${MOXFIELD_MAX_REQUESTS_PER_MINUTE} (Moxfield allows at most 1 request/second; see docs/access-policy.md)`,
+    );
+  }
   if (problems.length > 0) {
     return {
       state: 'blocked',
@@ -85,7 +95,7 @@ export function resolveMoxfieldRuntime(): MoxfieldRuntime {
       username,
       timeoutMs: envInt('MOXFIELD_TIMEOUT_MS', 15000),
     },
-    requestsPerMinute: envInt('MOXFIELD_REQUESTS_PER_MINUTE', 12),
+    requestsPerMinute,
     pageSize: 100,
     maxPages: envInt('MOXFIELD_MAX_PAGES', 10),
   };

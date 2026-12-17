@@ -242,6 +242,24 @@ describe('companion CLI (end-to-end, in-process)', () => {
     }
   });
 
+  it('refuses a Moxfield rate configuration faster than the provider ceiling', async () => {
+    const dir = makeTempDir('mfc-cli-rpm-');
+    const dbPath = path.join(dir, 'library.sqlite');
+    vi.stubEnv('MOXFIELD_ENABLED', 'true');
+    vi.stubEnv('MOXFIELD_ACCESS_APPROVED', 'true');
+    vi.stubEnv('MOXFIELD_APPROVED_USER_AGENT', 'TestAgent/1.0 (offline fixture)');
+    vi.stubEnv('MOXFIELD_USERNAME', 'tester');
+    vi.stubEnv('MOXFIELD_REQUESTS_PER_MINUTE', '120');
+    try {
+      const flagged = await run(dbPath, ['decks', 'list', '--json']);
+      expect(flagged.exitCode).toBe(2);
+      expect(flagged.err).toContain('Moxfield live sync is blocked');
+      expect(flagged.err).toContain('exceeds the provider ceiling of 60');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('refuses live sync and live doctor while unapproved, and dry-runs offline', async () => {
     const dir = makeTempDir('mfc-cli-sync-');
     const dbPath = path.join(dir, 'library.sqlite');
