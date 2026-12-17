@@ -1,0 +1,37 @@
+import { Command } from 'commander';
+import { APP_VERSION } from '@moxfield-companion/contracts';
+import { registerImport } from './commands/import.js';
+import { registerDecks } from './commands/decks.js';
+import { registerDeck } from './commands/deck.js';
+import { registerExport } from './commands/export.js';
+import { registerDb } from './commands/db.js';
+import { registerDoctor } from './commands/doctor.js';
+
+/**
+ * Build the CLI program. `exitOverride` makes parse-time failures throw
+ * CommanderError instead of process.exit, which keeps automated callers
+ * (tests, embedding tools) in control of the process.
+ */
+export function buildProgram(): Command {
+  const program = new Command();
+  program
+    .name('companion')
+    .description(
+      'Local-first, read-only MTG Commander deck archive and analysis companion.\n' +
+        'M1 scope: local import, immutable revisions, diffs, portable export.',
+    )
+    .version(APP_VERSION)
+    .exitOverride()
+    .option(
+      '--db <path>',
+      'override the database path (defaults to DATABASE_PATH or ./data/companion.sqlite)',
+    );
+
+  registerImport(program);
+  registerDecks(program);
+  registerDeck(program);
+  registerExport(program);
+  registerDb(program);
+  registerDoctor(program);
+  return program;
+}

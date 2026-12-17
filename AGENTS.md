@@ -1,0 +1,73 @@
+# AGENTS.md — moxfield-companion
+
+Constraints and commands for coding agents working in this repository.
+The authoritative plan is [PLAN.md](./PLAN.md); current scope is **M1
+(local import/export)** unless an issue says otherwise.
+
+## Hard constraints
+
+- **No network access anywhere.** Library code and tests must not perform
+  HTTP I/O. Provider flags (`MOXFIELD_ENABLED`, `SCRYFALL_ENABLED`,
+  `SPELLBOOK_ENABLED`, `MCP_ENABLED`) must remain `false`; the config loader
+  fails closed if they are not. Live-provider work belongs to later
+  milestones and requires the access gates in PLAN.md §2 — see
+  [docs/access-policy.md](docs/access-policy.md).
+- **Never commit** `.env`, `data/`, `exports/`, raw provider payloads, or any
+  real deck lists beyond `fixtures/synthetic`.
+- **Layer purity:** `packages/domain` and `packages/analysis` are pure
+  functions — no I/O, HTTP, or database code. Transport surfaces (CLI now;
+  REST/MCP later) call services, never each other.
+- **Determinism:** identical inputs produce identical hashes and outputs.
+  Use `compareStrings` (code-unit order), never `localeCompare`, in anything
+  hashed or sorted for storage. Timestamps and prices never enter content
+  hashes.
+- **Unresolved is unresolved:** cards without catalog resolution keep
+  `oracleId = null` and are counted, not silently dropped and never treated
+  as verified-legal.
+- Changing canonicalization/hashing semantics requires bumping
+  `NORMALIZATION_VERSION` in `packages/domain` plus an ADR, so historical
+  revisions stay comparable.
+
+## Commands
+
+```bash
+pnpm install
+pnpm build          # tsc -b — project references; this is also the typecheck
+pnpm typecheck      # build + tsconfig.tooling.json
+pnpm test           # vitest run
+pnpm lint           # eslint
+pnpm format         # prettier --write .
+pnpm format:check
+pnpm db:migrate     # tsx apps/cli/src/index.ts db migrate
+pnpm companion …    # run the CLI from source
+```
+
+Generated migration SQL lives in `packages/storage/migrations/`; regenerate
+with `pnpm --filter @moxfield-companion/storage generate:migrations` after
+editing `src/schema.ts`. Commit the generated SQL; never hand-edit it; no
+destructive migrations.
+
+## Conventions
+
+- ESM only (`"type": "module"`); relative imports need explicit `.js`
+  extensions (NodeNext).
+- Zod schemas for every external boundary live in `@moxfield-companion/contracts`.
+- CLI: `--json` prints machine-readable reports on stdout; diagnostics and
+  human summaries distinguish stdout/stderr per PLAN.md §13.1; exit codes
+  come from `@moxfield-companion/domain` `AppError.exitCode`
+  (0/2/3/4/5).
+- Error taxonomy: throw `AppError` subclasses/helpers
+  (`invalidInput`, `notFound`, `incompleteData`, …) instead of bare `Error`
+  in service code.
+- Import manifest deck identity is the `localKey`; deck names are mutable
+  display data.
+
+## Testing expectations
+
+- All tests run on `fixtures/synthetic` or inline temp files/databases; CI
+  has no network and no secrets. Integration tests open temporary SQLite
+  databases via `openDatabase` in `os.tmpdir()` and clean up.
+- When implementing a case from PLAN.md §16.2, reference its regression ID
+  (D01…A06) in the test name.
+- New behavior needs a test that fails without it; keep the suite
+  deterministic (no sleeps, no ordering assumptions beyond documented ones).

@@ -1,0 +1,64 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import Database from 'better-sqlite3';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
+import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
+import { migrate } from 'drizzle-orm/better-sqlite3/migrator';
+import * as schema from './schema.js';
+
+/** SQL migration files live beside the built package (dist/../migrations). */
+const MIGRATIONS_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'migrations');
+
+export type DbExecutor = BetterSQLite3Database<typeof schema>;
+
+/**
+ * Drizzle's transaction handle is structurally the same sync client; this is
+ * the single controlled cast used to run repository code inside transactions.
+ */
+export function asExecutor(tx: unknown): DbExecutor {
+  return tx as DbExecutor;
+}
+
+export interface DatabaseHandle {
+  db: DbExecutor;
+  sqlite: Database.Database;
+}
+
+export interface DatabaseOptions {
+  /** Apply pending SQL migrations on open (default true). */
+  migrate?: boolean;
+}
+
+export function runMigrations(db: DbExecutor): void {
+  migrate(db, { migrationsFolder: MIGRATIONS_DIR });
+}
+
+export function openDatabase(file: string, options: DatabaseOptions = {}): DatabaseHandle {
+  const resolved = path.resolve(file);
+  fs.mkdirSync(path.dirname(resolved), { recursive: true });
+  const sqlite = new Database(resolved);
+  sqlite.pragma('journal_mode = WAL');
+  sqlite.pragma('foreign_keys = ON');
+  sqlite.pragma('busy_timeout = 5000');
+  const db = drizzle(sqlite, { schema });
+  if (options.migrate !== false) {
+    runMigrations(db);
+  }
+  return { db, sqlite };
+}
+
+export function closeDatabase(handle: DatabaseHandle): void {
+  handle.sqlite.close();
+}
+
+export function migrationsApplied(handle: DatabaseHandle): boolean {
+  const row = handle.sqlite
+    .prepare(
+      "SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name = '__drizzle_migrations'",
+    )
+    .get() as { n: number } | undefined;
+  return (row?.n ?? 0) > 0;
+}
+
+export { schema };

@@ -1,0 +1,27 @@
+{
+  "name": "@moxfield-companion/storage",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./dist/index.js"
+  },
+  "files": [
+    "dist",
+    "migrations"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "generate:migrations": "drizzle-kit generate"
+  },
+  "dependencies": {
+    "@moxfield-companion/domain": "workspace:*",
+    "better-sqlite3": "^12.4.0",
+    "drizzle-orm": "^0.44.0"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^7.6.13",
+    "drizzle-kit": "^0.31.0",
+    "typescript": "^5.9.0"
+  }
+}

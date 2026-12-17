@@ -1,0 +1,12 @@
+{
+  "files": [],
+  "references": [
+    { "path": "packages/domain" },
+    { "path": "packages/contracts" },
+    { "path": "packages/storage" },
+    { "path": "packages/providers" },
+    { "path": "packages/sync" },
+    { "path": "packages/analysis" },
+    { "path": "apps/cli" }
+  ]
+}

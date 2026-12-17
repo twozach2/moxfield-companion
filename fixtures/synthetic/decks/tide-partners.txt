@@ -1,0 +1,37 @@
+Commander
+
+1 Thrasios, Triton Hero (C16) 226
+1 Silas Renn, Seeker Adept (C16) 223
+
+Companions
+
+1 Lurrus of the Dream-Den (IKO) 226
+
+Deck
+
+1 Sol Ring (C21) 310
+1 Sol Ring (C21) 310
+1 Arcane Signet (MH2) 317
+1 Command Tower (CMR) 484
+1 Mystic Remora (ICE) 78
+1 Rhystic Study (WTH) 101
+1 Cyclonic Rift (RTR) 40
+1 Counterspell (MH1) 47
+1 Fractured Identity (C17) 16
+1 Perplex (RAV) 44
+1 Dimir Signet (RAV) 258
+1 Fellwar Stone (2XM) 285
+1 Sapphire Medallion (C20) 246
+1 Brainstorm (STA) 12
+1 Ponder (STA) 21
+1 Preordain (M11) 68
+1 Fact or Fiction (INV) 57
+1 Thirst for Knowledge (MRD) 40
+5 Forest
+35 Snow-Covered Island
+40 Snow-Covered Swamp
+
+Sideboard
+
+1 Pongify (CMA) 12
+1 Rapid Hybridize (GTC) 49

@@ -1,0 +1,8 @@
+packages:
+  - 'apps/*'
+  - 'packages/*'
+
+# Native packages whose install scripts must run (Node ABI bindings, bundler binaries).
+allowBuilds:
+  better-sqlite3: true
+  esbuild: true
