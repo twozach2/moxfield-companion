@@ -54,7 +54,7 @@ export function validateMoxfieldBaseUrl(raw: string): string {
   return url.origin;
 }
 
-const DECK_ID_PATTERN = /^[A-Za-z0-9-]{8,64}$/;
+const DECK_ID_PATTERN = /^[A-Za-z0-9_-]{8,64}$/;
 
 function sanitizeSnippet(text: string, max = 200): string {
   return text.replace(/\s+/g, ' ').trim().slice(0, max);

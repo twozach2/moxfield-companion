@@ -182,6 +182,23 @@ describe('MoxfieldProvider.fetchDeck', () => {
     expect(transport.requests).toHaveLength(0);
   });
 
+  it('accepts the observed public-id alphabet including underscores', async () => {
+    // Live discovery returned ids like these (2026-12-17); the earlier
+    // pattern rejected them as invalid_input before any request.
+    const transport = scriptedTransport([
+      { status: 200, body: JSON.stringify({ name: 'X' }) },
+      { status: 200, body: JSON.stringify({ name: 'X' }) },
+    ]);
+    const provider = makeProvider(transport);
+    await expect(provider.fetchDeck('sRgiU_vvMkG0IT67T7SaIw')).rejects.toMatchObject({
+      kind: 'schema_mismatch',
+    });
+    expect(transport.requests).toHaveLength(1); // the request was issued
+    await expect(provider.fetchDeck('_pZO9VYvVEuKRZNv60o04g')).rejects.toMatchObject({
+      kind: 'schema_mismatch',
+    });
+  });
+
   it('raises schema mismatch when the boards map is missing', async () => {
     const provider = makeProvider(
       scriptedTransport([{ status: 200, body: JSON.stringify({ name: 'X' }) }]),

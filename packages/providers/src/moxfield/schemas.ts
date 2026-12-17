@@ -24,7 +24,8 @@ export const moxfieldCardSchema = z.looseObject({
   lang: z.string().min(1).nullable().optional(),
   layout: z.string().min(1).nullable().optional(),
   type_line: z.string().min(1).nullable().optional(),
-  oracle_text: z.string().min(1).nullable().optional(),
+  // Empty on lands and on faces without rules text; empty string is legitimate.
+  oracle_text: z.string().nullable().optional(),
   // Empty on lands; empty string is legitimate.
   mana_cost: z.string().nullable().optional(),
   cmc: z.number().nonnegative().nullable().optional(),
