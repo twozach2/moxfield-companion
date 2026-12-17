@@ -1,36 +1,134 @@
 {
+  "id": "int-deck-1",
+  "publicId": "deck-aaaaaaaa-1",
   "name": "Synthetic Moxfield Deck",
   "format": "commander",
-  "privacyType": "unlisted",
-  "updatedAt": "2026-12-10T08:00:00Z",
-  "bracketValue": 3,
-  "bracketEstimate": 3,
-  "mainBoard": {
-    "card-entry-1": {
-      "quantity": 1,
-      "card": { "id": "src-1", "name": "Sol Ring", "setCode": "C21", "collectorNumber": "310", "scryfallId": "scryfall-solring", "oracleId": "oracle-solring", "finish": "nonfoil", "language": "EN" }
+  "visibility": "unlisted",
+  "createdAtUtc": "2026-12-01T07:00:00.000Z",
+  "lastUpdatedAtUtc": "2026-12-10T08:00:00.000Z",
+  "version": 4,
+  "bracket": 3,
+  "autoBracket": 3,
+  "ignoreBrackets": false,
+  "colors": ["G"],
+  "colorIdentity": ["G"],
+  "boards": {
+    "mainboard": {
+      "count": 7,
+      "cards": {
+        "uniq-1": {
+          "quantity": 1,
+          "boardType": "mainboard",
+          "finish": "nonFoil",
+          "isFoil": false,
+          "isAlter": false,
+          "isProxy": false,
+          "card": {
+            "id": "src-1",
+            "uniqueCardId": "uniq-card-1",
+            "name": "Sol Ring",
+            "set": "c21",
+            "set_name": "Commander 2021",
+            "cn": "310",
+            "scryfall_id": "scryfall-solring",
+            "lang": "EN",
+            "layout": "normal",
+            "type_line": "Artifact",
+            "cmc": 1,
+            "colors": [],
+            "color_identity": ["C"],
+            "legalities": { "commander": "legal" }
+          }
+        },
+        "uniq-2": {
+          "quantity": 5,
+          "boardType": "mainboard",
+          "card": {
+            "id": "src-2",
+            "uniqueCardId": "uniq-card-2",
+            "name": "Forest",
+            "set": "bfw",
+            "cn": "281",
+            "lang": "EN",
+            "type_line": "Basic Land — Forest",
+            "colors": [],
+            "color_identity": ["G"]
+          }
+        },
+        "uniq-3": {
+          "quantity": 1,
+          "boardType": "mainboard",
+          "isFoil": true,
+          "card": {
+            "id": "src-3",
+            "uniqueCardId": "uniq-card-3",
+            "name": "Ponder",
+            "set": "sta",
+            "cn": "22",
+            "scryfall_id": "scryfall-ponder",
+            "lang": "EN",
+            "type_line": "Instant",
+            "colors": ["U"],
+            "color_identity": ["U"]
+          }
+        }
+      }
     },
-    "card-entry-2": {
-      "quantity": 5,
-      "card": { "id": "src-2", "name": "Forest" }
+    "commanders": {
+      "count": 1,
+      "cards": {
+        "uniq-c1": {
+          "quantity": 1,
+          "boardType": "commanders",
+          "card": {
+            "id": "src-c1",
+            "uniqueCardId": "uniq-card-c1",
+            "name": "Atraxa, Grand Unifier",
+            "set": "one",
+            "cn": "196",
+            "scryfall_id": "scryfall-atraxa",
+            "lang": "EN",
+            "type_line": "Legendary Creature — Phyrexian Angel",
+            "colors": ["W", "U", "B", "G"],
+            "color_identity": ["W", "U", "B", "G"]
+          }
+        }
+      }
     },
-    "card-entry-3": {
-      "quantity": 1,
-      "card": { "id": "src-3", "name": "Ponder", "setCode": "STA", "collectorNumber": "22", "foil": true }
+    "sideboard": {
+      "count": 2,
+      "cards": {
+        "uniq-s1": {
+          "quantity": 2,
+          "boardType": "sideboard",
+          "card": {
+            "id": "src-s1",
+            "uniqueCardId": "uniq-card-s1",
+            "name": "Pongify",
+            "scryfall_id": "scryfall-pongify",
+            "lang": "EN"
+          }
+        }
+      }
+    },
+    "maybeboard": { "count": 0, "cards": {} },
+    "companions": { "count": 0, "cards": {} },
+    "signatureSpells": { "count": 0, "cards": {} },
+    "tokens": {
+      "count": 1,
+      "cards": {
+        "uniq-t1": {
+          "quantity": 1,
+          "boardType": "tokens",
+          "card": {
+            "id": "src-t1",
+            "uniqueCardId": "uniq-card-t1",
+            "name": "Synthetic Token",
+            "scryfall_id": "scryfall-token",
+            "lang": "EN"
+          }
+        }
+      }
     }
-  },
-  "commanders": {
-    "card-entry-c1": {
-      "quantity": 1,
-      "card": { "id": "src-c1", "name": "Atraxa, Grand Unifier", "scryfallId": "scryfall-atraxa", "oracleId": "oracle-atraxa" }
-    }
-  },
-  "sideBoard": {
-    "card-entry-s1": {
-      "quantity": 2,
-      "card": { "id": "src-s1", "name": "Pongify" }
-    }
-  },
-  "maybeBoard": {},
-  "companions": {}
+  }
 }

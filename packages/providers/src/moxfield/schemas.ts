@@ -1,71 +1,91 @@
 import { z } from 'zod';
 
 /**
- * Candidate Moxfield contracts from community documentation (PLAN.md §2.2,
- * reference [R1]). These are NOT verified against the live service and exist
- * so the adapter can be built and tested offline; when Moxfield confirms the
- * real shapes, update these schemas and the fixtures together. Unknown
- * fields are tolerated; violations of the required core surface raise
- * SchemaMismatch upstream so drift is quarantined, never guessed around.
+ * Moxfield contracts verified against the live API on 2026-12-17 with the
+ * approved User-Agent (ADR-0006): deck detail is `GET /v3/decks/all/{publicId}`,
+ * author-scoped discovery is `GET /v2/decks/search?authorUserNames=...`.
+ * Field names follow the live payloads: card fields are snake_case, boards
+ * are an object keyed by board name, each holding `{ count, cards }` where
+ * `cards` is keyed by the deck-instance card id. Unknown fields are
+ * tolerated; violations of the required core surface raise SchemaMismatch
+ * upstream so drift is quarantined, never guessed around.
  */
 
 export const moxfieldVisibilitySchema = z.enum(['public', 'unlisted', 'private']);
 
+export const moxfieldCardSchema = z.looseObject({
+  id: z.string().min(1),
+  uniqueCardId: z.string().min(1).optional(),
+  name: z.string().min(1),
+  scryfall_id: z.string().min(1).nullable().optional(),
+  set: z.string().min(1).nullable().optional(),
+  set_name: z.string().min(1).nullable().optional(),
+  cn: z.string().min(1).nullable().optional(),
+  lang: z.string().min(1).nullable().optional(),
+  layout: z.string().min(1).nullable().optional(),
+  type_line: z.string().min(1).nullable().optional(),
+  oracle_text: z.string().min(1).nullable().optional(),
+  // Empty on lands; empty string is legitimate.
+  mana_cost: z.string().nullable().optional(),
+  cmc: z.number().nonnegative().nullable().optional(),
+  colors: z.array(z.string().min(1)).optional(),
+  color_identity: z.array(z.string().min(1)).optional(),
+});
+
+export const moxfieldBoardEntrySchema = z.looseObject({
+  quantity: z.number().int().positive(),
+  boardType: z.string().min(1).optional(),
+  finish: z.string().min(1).optional(),
+  isFoil: z.boolean().optional(),
+  isAlter: z.boolean().optional(),
+  isProxy: z.boolean().optional(),
+  card: moxfieldCardSchema,
+});
+
+export const moxfieldBoardSchema = z.looseObject({
+  count: z.number().int().nonnegative().optional(),
+  cards: z.record(z.string(), moxfieldBoardEntrySchema),
+});
+
 export const deckSummaryEntrySchema = z.looseObject({
-  deckId: z.string().min(1),
+  id: z.string().min(1).optional(),
+  publicId: z.string().min(1),
   name: z.string().min(1),
   format: z.string().min(1).nullable().optional(),
-  privacyType: moxfieldVisibilitySchema.optional(),
-  updatedAt: z.iso.datetime({ offset: true }).nullable().optional(),
-  bracketValue: z.number().int().min(1).max(5).nullable().optional(),
+  visibility: moxfieldVisibilitySchema.optional(),
+  createdAtUtc: z.iso.datetime({ offset: true }).nullable().optional(),
+  lastUpdatedAtUtc: z.iso.datetime({ offset: true }).nullable().optional(),
+  mainboardCount: z.number().int().nonnegative().optional(),
+  sideboardCount: z.number().int().nonnegative().optional(),
+  maybeboardCount: z.number().int().nonnegative().optional(),
 });
 
 export const discoveryEnvelopeSchema = z.looseObject({
   data: z.array(deckSummaryEntrySchema),
-  pagination: z
-    .looseObject({
-      total: z.number().int().nonnegative().optional(),
-      hasNextPage: z.boolean().optional(),
-      page: z.number().int().positive().optional(),
-      pageSize: z.number().int().positive().optional(),
-    })
-    .optional(),
+  pageNumber: z.number().int().positive().optional(),
+  pageSize: z.number().int().positive().optional(),
+  totalResults: z.number().int().nonnegative().optional(),
+  totalPages: z.number().int().nonnegative().optional(),
 });
-
-export const cardEntrySchema = z.looseObject({
-  quantity: z.number().int().positive(),
-  card: z.looseObject({
-    id: z.string().min(1).optional(),
-    name: z.string().min(1),
-    setCode: z.string().min(1).nullable().optional(),
-    collectorNumber: z.string().min(1).nullable().optional(),
-    scryfallId: z.string().min(1).nullable().optional(),
-    oracleId: z.string().min(1).nullable().optional(),
-    finish: z.enum(['nonfoil', 'foil', 'etched']).nullable().optional(),
-    foil: z.boolean().nullable().optional(),
-    language: z.string().min(1).nullable().optional(),
-  }),
-});
-
-export const boardValueSchema = z.union([
-  z.array(cardEntrySchema),
-  z.record(z.string(), cardEntrySchema),
-]);
 
 export const deckDetailSchema = z.looseObject({
+  id: z.string().min(1).optional(),
+  publicId: z.string().min(1).optional(),
   name: z.string().min(1),
   format: z.string().min(1).nullable().optional(),
-  mainBoard: boardValueSchema,
-  commanders: boardValueSchema.optional(),
-  sideBoard: boardValueSchema.optional(),
-  maybeBoard: boardValueSchema.optional(),
-  companions: boardValueSchema.optional(),
-  privacyType: moxfieldVisibilitySchema.optional(),
-  updatedAt: z.iso.datetime({ offset: true }).nullable().optional(),
-  bracketValue: z.number().int().min(1).max(5).nullable().optional(),
-  bracketEstimate: z.number().int().min(1).max(5).nullable().optional(),
+  visibility: moxfieldVisibilitySchema.optional(),
+  createdAtUtc: z.iso.datetime({ offset: true }).nullable().optional(),
+  lastUpdatedAtUtc: z.iso.datetime({ offset: true }).nullable().optional(),
+  version: z.number().int().nonnegative().optional(),
+  bracket: z.number().int().min(0).max(5).nullable().optional(),
+  autoBracket: z.number().int().min(0).max(5).nullable().optional(),
+  ignoreBrackets: z.boolean().optional(),
+  colors: z.array(z.string().min(1)).optional(),
+  colorIdentity: z.array(z.string().min(1)).optional(),
+  boards: z.record(z.string(), moxfieldBoardSchema),
 });
 
 export type MoxfieldDeckSummary = z.infer<typeof deckSummaryEntrySchema>;
 export type MoxfieldDeckDetail = z.infer<typeof deckDetailSchema>;
-export type MoxfieldCardEntry = z.infer<typeof cardEntrySchema>;
+export type MoxfieldBoardEntry = z.infer<typeof moxfieldBoardEntrySchema>;
+export type MoxfieldCardEntry = z.infer<typeof moxfieldCardSchema>;

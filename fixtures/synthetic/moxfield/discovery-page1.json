@@ -1,19 +1,27 @@
 {
+  "pageNumber": 1,
+  "pageSize": 2,
+  "totalResults": 3,
+  "totalPages": 2,
   "data": [
     {
-      "deckId": "deck-aaaaaaaa-1",
+      "id": "int-1",
+      "publicId": "deck-aaaaaaaa-1",
       "name": "Deck Alpha",
       "format": "commander",
-      "privacyType": "public",
-      "updatedAt": "2026-12-01T00:00:00Z",
-      "bracketValue": 4,
+      "visibility": "public",
+      "createdAtUtc": "2026-11-20T00:00:00.000Z",
+      "lastUpdatedAtUtc": "2026-12-01T00:00:00.000Z",
+      "mainboardCount": 100,
+      "sideboardCount": 0,
+      "maybeboardCount": 0,
       "someUnknownFutureField": true
     },
     {
-      "deckId": "deck-bbbbbbbb-2",
+      "id": "int-2",
+      "publicId": "deck-bbbbbbbb-2",
       "name": "Deck Beta",
-      "privacyType": "private"
+      "visibility": "private"
     }
-  ],
-  "pagination": { "total": 3, "hasNextPage": true, "page": 1, "pageSize": 2 }
+  ]
 }

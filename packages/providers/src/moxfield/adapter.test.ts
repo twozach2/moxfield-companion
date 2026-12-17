@@ -51,7 +51,7 @@ function makeProvider(transport: Transport): MoxfieldProvider {
 }
 
 describe('MoxfieldProvider.discover', () => {
-  it('parses the candidate discovery shape into refs with pagination', async () => {
+  it('parses the verified search envelope into refs with pagination', async () => {
     const transport = scriptedTransport([
       {
         status: 200,
@@ -66,13 +66,18 @@ describe('MoxfieldProvider.discover', () => {
       name: 'Deck Alpha',
       visibility: 'public',
       format: 'commander',
-      updatedAt: '2026-12-01T00:00:00Z',
+      updatedAt: '2026-12-01T00:00:00.000Z',
     });
     expect(page.decks[1]?.visibility).toBe('private');
     expect(page.nextCursor).toBe('page:2');
     expect(page.reportedTotal).toBe(3);
     expect(page.coverage).toBe('authorized-account');
-    expect(transport.requests[0]).toContain('/v2/users/synthetic-user/decks?page=1&pageSize=2');
+    expect(transport.requests[0]).toContain('/v2/decks/search?');
+    expect(transport.requests[0]).toContain('authorUserNames=synthetic-user');
+    expect(transport.requests[0]).toContain('pageNumber=1');
+    expect(transport.requests[0]).toContain('pageSize=2');
+    expect(transport.requests[0]).toContain('sortType=updated');
+    expect(transport.requests[0]).toContain('sortDirection=descending');
   });
 
   it('rejects malformed cursors without issuing a request', async () => {
@@ -124,7 +129,7 @@ describe('MoxfieldProvider.discover', () => {
 });
 
 describe('MoxfieldProvider.fetchDeck', () => {
-  it('normalizes map-shaped boards with quantities, printings and finishes', async () => {
+  it('normalizes the verified boards shape with quantities, printings and finishes', async () => {
     const transport = scriptedTransport([
       { status: 200, body: fs.readFileSync(path.join(FIXTURE_DIR, 'deck-detail.json'), 'utf8') },
     ]);
@@ -134,19 +139,20 @@ describe('MoxfieldProvider.fetchDeck', () => {
     expect(deck.name).toBe('Synthetic Moxfield Deck');
     expect(deck.visibility).toBe('unlisted');
     expect(deck.declaredBracket).toBe(3);
-    expect(deck.sourceUpdatedAt).toBe('2026-12-10T08:00:00Z');
-    expect(deck.slots).toHaveLength(5); // 3 mainboard + 1 commander + 1 sideboard; empty boards contribute none
+    expect(deck.sourceBracketEstimate).toBe(3);
+    expect(deck.sourceUpdatedAt).toBe('2026-12-10T08:00:00.000Z');
+    expect(deck.slots).toHaveLength(5); // 3 mainboard + 1 commander + 1 sideboard; tokens and empty boards contribute none
 
     const solRing = deck.slots.find((slot) => slot.rawName === 'Sol Ring');
     expect(solRing).toMatchObject({
       board: 'mainboard',
       quantity: 1,
-      oracleId: 'oracle-solring',
+      oracleId: null, // the payload carries no oracle id; the catalog resolves it
       printingId: 'scryfall-solring',
       sourceCardId: 'src-1',
-      setCode: 'C21',
+      setCode: 'c21',
       collectorNumber: '310',
-      finish: 'nonfoil',
+      finish: 'nonfoil', // live camelCase 'nonFoil' normalized to the domain enum
       language: 'EN',
     });
     const forest = deck.slots.find((slot) => slot.rawName === 'Forest');
@@ -154,15 +160,16 @@ describe('MoxfieldProvider.fetchDeck', () => {
       board: 'mainboard',
       quantity: 5,
       oracleId: null,
-      printingId: null,
+      printingId: null, // unresolved stays unresolved
     });
     const ponder = deck.slots.find((slot) => slot.rawName === 'Ponder');
-    expect(ponder?.finish).toBe('foil'); // foil:true mapped when finish is absent
+    expect(ponder?.finish).toBe('foil'); // isFoil:true mapped when finish is absent
     expect(ponder?.oracleId).toBeNull(); // unresolved stays unresolved
     const commanders = deck.slots.filter((slot) => slot.board === 'commanders');
     expect(commanders).toHaveLength(1);
     expect(commanders[0]?.rawName).toBe('Atraxa, Grand Unifier');
     expect(deck.slots.find((slot) => slot.board === 'sideboard')).toMatchObject({ quantity: 2 });
+    expect(deck.slots.find((slot) => slot.rawName === 'Synthetic Token')).toBeUndefined(); // token board ignored
   });
 
   it('validates deck ids before building any URL', async () => {
@@ -175,7 +182,7 @@ describe('MoxfieldProvider.fetchDeck', () => {
     expect(transport.requests).toHaveLength(0);
   });
 
-  it('raises schema mismatch when mainBoard is missing', async () => {
+  it('raises schema mismatch when the boards map is missing', async () => {
     const provider = makeProvider(
       scriptedTransport([{ status: 200, body: JSON.stringify({ name: 'X' }) }]),
     );

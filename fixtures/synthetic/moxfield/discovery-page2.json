@@ -1,11 +1,16 @@
 {
+  "pageNumber": 2,
+  "pageSize": 2,
+  "totalResults": 3,
+  "totalPages": 2,
   "data": [
     {
-      "deckId": "deck-cccccccc-3",
+      "id": "int-3",
+      "publicId": "deck-cccccccc-3",
       "name": "Deck Gamma",
       "format": "commander",
-      "privacyType": "unlisted"
+      "visibility": "unlisted",
+      "lastUpdatedAtUtc": "2026-12-05T00:00:00.000Z"
     }
-  ],
-  "pagination": { "total": 3, "hasNextPage": false, "page": 2, "pageSize": 2 }
+  ]
 }

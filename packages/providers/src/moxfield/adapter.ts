@@ -12,7 +12,7 @@ import {
   type ProviderError,
 } from '../errors.js';
 import type { Transport } from './http.js';
-import { deckDetailSchema, discoveryEnvelopeSchema, type MoxfieldCardEntry } from './schemas.js';
+import { deckDetailSchema, discoveryEnvelopeSchema, type MoxfieldBoardEntry } from './schemas.js';
 
 export interface MoxfieldAdapterConfig {
   /** HTTPS origin only, no path, no credentials (validated in constructor). */
@@ -69,32 +69,28 @@ function summarizeIssues(error: {
     .join('; ');
 }
 
-function pushBoard(
-  slots: NormalizedCardSlot[],
-  board: NormalizedCardSlot['board'],
-  value: Record<string, MoxfieldCardEntry> | MoxfieldCardEntry[] | undefined,
-): void {
-  if (value === undefined) {
-    return;
+function normalizeFinish(entry: MoxfieldBoardEntry): NormalizedCardSlot['finish'] {
+  // Live payloads write 'nonFoil' (camelCase); the domain enum is lowercase.
+  const raw = entry.finish?.toLowerCase();
+  if (raw === 'nonfoil' || raw === 'foil' || raw === 'etched') {
+    return raw;
   }
-  const entries: MoxfieldCardEntry[] = Array.isArray(value) ? value : Object.values(value);
-  for (const entry of entries) {
-    slots.push({
-      board,
-      quantity: entry.quantity,
-      rawName: entry.card.name,
-      // Canonical naming is a catalog concern (M2); store the source name only.
-      canonicalName: null,
-      oracleId: entry.card.oracleId ?? null,
-      printingId: entry.card.scryfallId ?? null,
-      sourceCardId: entry.card.id ?? null,
-      setCode: entry.card.setCode ?? null,
-      collectorNumber: entry.card.collectorNumber ?? null,
-      finish: entry.card.finish ?? (entry.card.foil === true ? 'foil' : 'unknown'),
-      language: entry.card.language ?? null,
-      tags: [],
-    });
+  if (entry.isFoil === true) {
+    return 'foil';
   }
+  return 'unknown';
+}
+
+function normalizeBracket(value: number | null | undefined): number | null {
+  return value !== null && value !== undefined && value >= 1 && value <= 5 ? value : null;
+}
+
+function normalizeTimestamp(value: string | null | undefined): string | null {
+  if (value === null || value === undefined) {
+    return null;
+  }
+  const ms = Date.parse(value);
+  return Number.isNaN(ms) ? null : new Date(ms).toISOString();
 }
 
 /**
@@ -125,9 +121,17 @@ export class MoxfieldProvider implements DeckProvider {
       }
       page = Number.parseInt(match[1]!, 10);
     }
-    const url = this.buildUrl(`/v2/users/${encodeURIComponent(this.config.username)}/decks`, {
-      page: String(page),
+    // Verified against the live API (2026-12-17, ADR-0006): the account-wide
+    // deck listing requires session auth, which the access policy forbids
+    // automating; author-scoped public deck search is the read-only
+    // equivalent and drives discovery. Sorting by last update keeps
+    // incremental follow-up runs deterministic.
+    const url = this.buildUrl('/v2/decks/search', {
+      authorUserNames: this.config.username,
+      pageNumber: String(page),
       pageSize: String(input.pageSize),
+      sortType: 'updated',
+      sortDirection: 'descending',
     });
     const payload = await this.requestJson(url, `discovery page ${page}`);
     const parsed = discoveryEnvelopeSchema.safeParse(payload);
@@ -140,18 +144,18 @@ export class MoxfieldProvider implements DeckProvider {
       );
     }
     const decks: SourceDeckRef[] = parsed.data.data.map((entry) => ({
-      externalId: entry.deckId,
+      externalId: entry.publicId,
       name: entry.name,
-      visibility: entry.privacyType ?? 'unknown',
+      visibility: entry.visibility ?? 'unknown',
       format: entry.format ?? null,
-      updatedAt: entry.updatedAt ?? null,
+      updatedAt: normalizeTimestamp(entry.lastUpdatedAtUtc),
     }));
-    const pagination = parsed.data.pagination;
-    const hasNext = pagination?.hasNextPage ?? decks.length >= input.pageSize;
+    const totalPages = parsed.data.totalPages;
+    const hasNext = totalPages !== undefined ? page < totalPages : decks.length >= input.pageSize;
     return {
       decks,
       nextCursor: hasNext ? `page:${page + 1}` : null,
-      reportedTotal: pagination?.total ?? null,
+      reportedTotal: parsed.data.totalResults ?? null,
       coverage: 'authorized-account',
     };
   }
@@ -173,21 +177,52 @@ export class MoxfieldProvider implements DeckProvider {
     }
     const detail = parsed.data;
     const slots: NormalizedCardSlot[] = [];
-    pushBoard(slots, 'mainboard', detail.mainBoard);
-    pushBoard(slots, 'commanders', detail.commanders);
-    pushBoard(slots, 'sideboard', detail.sideBoard);
-    pushBoard(slots, 'maybeboard', detail.maybeBoard);
-    pushBoard(slots, 'companions', detail.companions);
+    // Verified board names (2026-12-17): deck content lives under
+    // `boards.{mainboard,commanders,sideboard,maybeboard,companions}`; every
+    // other board (tokens, signature spells, attractions, ...) is not deck
+    // content for this project and is ignored.
+    const knownBoards: Array<[NormalizedCardSlot['board'], string]> = [
+      ['mainboard', 'mainboard'],
+      ['commanders', 'commanders'],
+      ['sideboard', 'sideboard'],
+      ['maybeboard', 'maybeboard'],
+      ['companions', 'companions'],
+    ];
+    for (const [board, key] of knownBoards) {
+      const boardData = detail.boards[key];
+      if (boardData === undefined) {
+        continue;
+      }
+      for (const entry of Object.values(boardData.cards)) {
+        slots.push({
+          board,
+          quantity: entry.quantity,
+          rawName: entry.card.name,
+          // Canonical naming and oracle ids are catalog concerns (M2): the
+          // payload carries the Scryfall printing id, which the catalog
+          // resolves to the oracle id.
+          canonicalName: null,
+          oracleId: null,
+          printingId: entry.card.scryfall_id ?? null,
+          sourceCardId: entry.card.id,
+          setCode: entry.card.set ?? null,
+          collectorNumber: entry.card.cn ?? null,
+          finish: normalizeFinish(entry),
+          language: entry.card.lang ?? null,
+          tags: [],
+        });
+      }
+    }
     return {
       source: this.source,
       externalId,
       name: detail.name,
       format: detail.format ?? null,
-      visibility: detail.privacyType ?? 'unknown',
-      sourceUpdatedAt: detail.updatedAt ?? null,
+      visibility: detail.visibility ?? 'unknown',
+      sourceUpdatedAt: normalizeTimestamp(detail.lastUpdatedAtUtc),
       observedAt: new Date().toISOString(),
-      declaredBracket: detail.bracketValue ?? null,
-      sourceBracketEstimate: detail.bracketEstimate ?? null,
+      declaredBracket: normalizeBracket(detail.bracket),
+      sourceBracketEstimate: normalizeBracket(detail.autoBracket),
       slots,
       warnings: [],
     };
