@@ -3,7 +3,11 @@ import { invalidInput, providerBlocked } from '@moxfield-companion/domain';
 import type { SyncReport } from '@moxfield-companion/contracts';
 import { dryRunSyncReport, runSync, SYNC_SOURCES } from '@moxfield-companion/sync';
 import { closeDatabase, openDatabase } from '@moxfield-companion/storage';
-import { fetchTransport, MoxfieldProvider } from '@moxfield-companion/providers';
+import {
+  fetchTransport,
+  MoxfieldProvider,
+  MOXFIELD_MAX_REQUESTS_PER_MINUTE,
+} from '@moxfield-companion/providers';
 import { loadConfig, resolveMoxfieldRuntime } from '../config.js';
 import { print, printJson, runCommand } from '../io.js';
 
@@ -92,6 +96,9 @@ export function registerSync(program: Command): void {
           const provider = new MoxfieldProvider(runtime.adapter!, fetchTransport());
           const report = await runSync(handle, provider, {
             requestsPerMinute: runtime.requestsPerMinute,
+            // Provider-stated ceiling (docs/access-policy.md): never faster
+            // than 1 request/second regardless of configuration.
+            maxRequestsPerMinute: MOXFIELD_MAX_REQUESTS_PER_MINUTE,
             pageSize: runtime.pageSize,
             maxPages,
           });

@@ -42,10 +42,39 @@ User-Agent and account username.
   synthetic fixtures.
 - CI has no credentials and cannot reach the network through the test suite.
 
+## Recorded provider terms (Moxfield support, 2026-12-17)
+
+Rob (Director of Community) granted conditional API access under an approved
+User-Agent, with binding terms recorded here (the User-Agent string itself
+is a secret and lives nowhere in this repository):
+
+1. **Undocumented and unsupported.** No help with the API; endpoints are
+   discovered independently (e.g. from browser network traffic). Every
+   response stays subject to ADR-0003 schema validation; anything
+   unrecognized is quarantined, never stored raw.
+2. **No profit.** Access to the data must remain 100% free for all users.
+   No monetization may ever touch Moxfield-derived data, in any milestone.
+3. **Rate limit: 1 request/second, strictly.** Failure to respect it means
+   IP ban by the firewall and revocation of the User-Agent. Required before
+   the first live sync: config refuses any `MOXFIELD_REQUESTS_PER_MINUTE`
+   above 60. The target is zero 429 responses; if one ever arrives, stop
+   the sync scope immediately (do not retry), keep the last good snapshot,
+   and treat it as a policy incident.
+4. **The approved User-Agent is a secret.** It lives only in the gitignored
+   `.env`, never in code, docs, logs, exports, fixtures, or git, and is
+   never shared. It must never be distributed to consumers of any tool built
+   on this project: it travels only to Moxfield's own API. If it leaks,
+   treat it as revoked.
+5. **No deck builder.** This project must never provide one, and the
+   disclosure to Moxfield must stay accurate: it is a read-only archive and
+   analysis companion — no create/edit/publish capability, no write access
+   of any kind.
+
 ## Before the first live sync
 
-- Record Moxfield's written response in a local access decision record (no
-  credentials in it); confirm permitted endpoints and identification.
+- Permission is no longer pending: Moxfield's terms are recorded above and
+  the approved User-Agent was issued on 2026-12-17. It is stored only in
+  the local gitignored `.env` and must never enter this repository.
 - Confirm the approved User-Agent works from your own environment with
   `doctor --live` (one smoke request; the response is discarded).
 - Then set `MOXFIELD_ENABLED=true` with the approval variables; keep quotas

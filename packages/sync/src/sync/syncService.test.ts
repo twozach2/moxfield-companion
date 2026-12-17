@@ -300,27 +300,24 @@ describe('runSync (offline, fake provider)', () => {
     expect(state.fetchCalls).toHaveLength(0);
   });
 
-  it('honors Retry-After mid-run and continues (PLAN.md §7.3)', async () => {
+  it('stops the scope on rate_limited and never retries (Moxfield policy)', async () => {
     const handle = makeDb();
     let fetchAttempts = 0;
-    const { provider } = fakeProvider({
+    const { provider, state } = fakeProvider({
       discover: async () => ({
-        decks: [ref('deck-aaaaaaaa-1', 'Alpha')],
+        decks: [ref('deck-aaaaaaaa-1', 'Alpha'), ref('deck-aaaaaaaa-2', 'Beta')],
         nextCursor: null,
-        reportedTotal: 1,
+        reportedTotal: 2,
         coverage: 'authorized-account',
       }),
-      fetch: async (id) => {
+      fetch: async () => {
         fetchAttempts += 1;
-        if (fetchAttempts === 1) {
-          throw new ProviderError('rate_limited', 'provider rate limited', {
-            retryAfterSeconds: 5,
-          });
-        }
-        return normalizedFor(id, id);
+        throw new ProviderError('rate_limited', 'provider rate limited', {
+          retryAfterSeconds: 5,
+        });
       },
     });
-    // Fake clock so the 5s Retry-After pause elapses instantly.
+    // Fake clock: honoring Retry-After would advance time by 5000 ms.
     let time = 0;
     const clock: Clock = {
       now: () => time,
@@ -329,10 +326,64 @@ describe('runSync (offline, fake provider)', () => {
       },
     };
     const report = await runSync(handle, provider, { ...makeOptions(), clock });
+    expect(report.status).toBe('blocked');
+    expect(fetchAttempts).toBe(1); // no retry
+    expect(state.fetchCalls).toHaveLength(1); // remaining decks skipped
+    expect(report.failedCount).toBe(1);
+    expect(report.skippedCount).toBe(1);
+    expect(time).toBeLessThan(1000); // Retry-After not honored by waiting
+    expect(report.warnings.some((warning) => warning.includes('stops instead of retrying'))).toBe(
+      true,
+    );
+  });
+
+  it('stops discovery on rate_limited without any fetches', async () => {
+    const handle = makeDb();
+    const { provider, state } = fakeProvider({
+      discover: async () => {
+        throw new ProviderError('rate_limited', 'provider rate limited');
+      },
+    });
+    const report = await runSync(handle, provider, makeOptions());
+    expect(report.status).toBe('blocked');
+    expect(report.pagesFetched).toBe(0);
+    expect(state.fetchCalls).toHaveLength(0);
+    expect(
+      report.warnings.some((warning) =>
+        warning.includes('rate limit was exceeded during discovery'),
+      ),
+    ).toBe(true);
+  });
+
+  it('enforces the provider ceiling floor over a faster configured rate', async () => {
+    const handle = makeDb();
+    const { provider } = fakeProvider({
+      discover: async () => ({
+        decks: [ref('deck-aaaaaaaa-1', 'Alpha'), ref('deck-aaaaaaaa-2', 'Beta')],
+        nextCursor: null,
+        reportedTotal: 2,
+        coverage: 'authorized-account',
+      }),
+      fetch: async (id) => normalizedFor(id, id),
+    });
+    let time = 0;
+    const clock: Clock = {
+      now: () => time,
+      sleep: async (ms: number) => {
+        time += ms;
+      },
+    };
+    // Configured rate is effectively unlimited; the ceiling forces 1 rps.
+    const report = await runSync(handle, provider, {
+      ...makeOptions(),
+      clock,
+      maxRequestsPerMinute: 60,
+    });
     expect(report.status).toBe('complete');
-    expect(report.fetchedCount).toBe(1);
-    expect(fetchAttempts).toBe(2);
-    expect(report.warnings.some((warning) => warning.includes('honoring Retry-After'))).toBe(true);
+    expect(report.fetchedCount).toBe(2);
+    // Two acquires after the first (one per fetch), each spaced at least
+    // 1000 ms by the ceiling floor.
+    expect(time).toBeGreaterThanOrEqual(2000);
   });
 
   it('dry run plans without touching the provider', async () => {

@@ -24,6 +24,14 @@ export interface MoxfieldAdapterConfig {
   timeoutMs: number;
 }
 
+/**
+ * Provider-stated ceiling (Moxfield support, 2026-12-17; see
+ * docs/access-policy.md): at most 1 request per second. Violations risk an
+ * IP ban and permanent revocation of the approved User-Agent, so callers
+ * must pass this as `maxRequestsPerMinute` to the sync engine.
+ */
+export const MOXFIELD_MAX_REQUESTS_PER_MINUTE = 60;
+
 export function validateMoxfieldBaseUrl(raw: string): string {
   let url: URL;
   try {

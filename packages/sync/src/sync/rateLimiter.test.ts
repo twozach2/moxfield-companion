@@ -41,6 +41,24 @@ describe('RateLimiter', () => {
     expect(clock.slept).toEqual([30_000, 100]);
   });
 
+  it('enforces the provider ceiling floor over a faster configured rate', async () => {
+    const clock = fakeClock();
+    // Configured 600 rpm (100 ms spacing), but the provider floor is 1 rps.
+    const limiter = new RateLimiter(600, clock, 1000);
+    expect(limiter.minIntervalMs).toBe(1000);
+    await limiter.acquire();
+    await limiter.acquire();
+    expect(clock.slept).toEqual([1000]);
+    // A slower configured rate still wins over the floor.
+    const slower = new RateLimiter(12, clock, 1000);
+    expect(slower.minIntervalMs).toBe(5000);
+  });
+
+  it('rejects a negative floor', () => {
+    const clock = fakeClock();
+    expect(() => new RateLimiter(12, clock, -1)).toThrow('minIntervalFloorMs must not be negative');
+  });
+
   it('reports paused state and rejects non-positive rates', () => {
     const clock = fakeClock();
     const limiter = new RateLimiter(60, clock);

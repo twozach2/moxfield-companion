@@ -16,6 +16,13 @@ export const SYNC_SOURCES = ['moxfield'] as const;
 
 export interface SyncRunOptions {
   requestsPerMinute: number;
+  /**
+   * Provider-stated ceiling (requests/minute). When set, request spacing is
+   * never shorter than 60s/ceiling regardless of `requestsPerMinute` —
+   * Moxfield support (2026-12-17): violations risk IP ban and permanent
+   * user-agent revocation.
+   */
+  maxRequestsPerMinute?: number;
   pageSize?: number;
   maxPages?: number;
   maxAttempts?: number;
@@ -25,7 +32,6 @@ export interface SyncRunOptions {
 }
 
 const LEASE_TTL_MS = 30 * 60_000;
-const DEFAULT_RETRY_AFTER_SECONDS = 30;
 
 interface ItemRecord {
   externalId: string;
@@ -44,6 +50,8 @@ function asProviderError(cause: unknown): ProviderError | null {
  * Run one sync against a provider (PLAN.md §7.1/§7.2). Single-writer lease,
  * bounded discovery, per-deck atomic ingest, §7.3 error semantics, and a
  * recorded run/item trail. `not_seen` is applied only after a complete scan.
+ * For Moxfield, `rate_limited` is terminal (docs/access-policy.md): the
+ * scope stops immediately instead of retrying.
  */
 export async function runSync(
   handle: DatabaseHandle,
@@ -57,7 +65,15 @@ export async function runSync(
   const maxAttempts = options.maxAttempts ?? 3;
   const backoffBaseMs = options.backoffBaseMs ?? 1000;
   const warnings: string[] = [];
-  const limiter = new RateLimiter(options.requestsPerMinute, clock);
+  const maxRpm = options.maxRequestsPerMinute;
+  if (maxRpm !== undefined && (!Number.isFinite(maxRpm) || maxRpm <= 0)) {
+    throw new Error('maxRequestsPerMinute must be a positive finite number');
+  }
+  const limiter = new RateLimiter(
+    options.requestsPerMinute,
+    clock,
+    maxRpm === undefined ? 0 : 60_000 / maxRpm,
+  );
 
   // ---- single-writer lease (PLAN.md §7.2 step 1) ----
   const nowMs = Date.parse(nowFn());
@@ -122,11 +138,15 @@ export async function runSync(
             throw cause;
           }
           if (providerError.kind === 'rate_limited') {
-            limiter.pauseFor(providerError.retryAfterSeconds ?? DEFAULT_RETRY_AFTER_SECONDS);
-            warnings.push(
-              `rate limited while ${label}; honoring Retry-After (attempt ${current}/${maxAttempts})`,
-            );
-            continue;
+            // Moxfield policy (docs/access-policy.md): a 429 means the strict
+            // 1 request/second limit was crossed and the penalty is permanent
+            // user-agent revocation. Never retry — stop and surface.
+            return {
+              ok: false,
+              kind: 'rate_limited',
+              attempts: current,
+              error: providerError,
+            };
           }
           if (providerError.kind === 'transient') {
             if (current < maxAttempts) {
@@ -175,8 +195,14 @@ export async function runSync(
         if (
           result.kind === 'unauthorized' ||
           result.kind === 'forbidden' ||
-          result.kind === 'policy_blocked'
+          result.kind === 'policy_blocked' ||
+          result.kind === 'rate_limited'
         ) {
+          if (result.kind === 'rate_limited') {
+            warnings.push(
+              'provider rate limit was exceeded during discovery; per provider policy the sync stops instead of retrying',
+            );
+          }
           discoveryBlocked = `discovery ${result.kind}: ${message}`;
           break;
         }
@@ -224,7 +250,8 @@ export async function runSync(
         if (
           result.kind === 'unauthorized' ||
           result.kind === 'forbidden' ||
-          result.kind === 'policy_blocked'
+          result.kind === 'policy_blocked' ||
+          result.kind === 'rate_limited'
         ) {
           blocked = true;
           failedCount += 1;
@@ -239,6 +266,11 @@ export async function runSync(
           warnings.push(
             `sync blocked after ${result.kind} on deck ${ref.externalId}: ${message}; remaining decks skipped`,
           );
+          if (result.kind === 'rate_limited') {
+            warnings.push(
+              'provider rate limit was exceeded; per provider policy the sync stops instead of retrying (repeated violations risk permanent user-agent revocation)',
+            );
+          }
           continue;
         }
         // not_found / schema_mismatch / invalid_input / transient_exhausted:
