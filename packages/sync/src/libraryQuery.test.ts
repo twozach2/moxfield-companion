@@ -100,11 +100,22 @@ describe('resolveRevisionRef', () => {
       },
     );
     const secondRevisionId = second.revisionId ?? '';
+    const firstRevisionId = first.revisionId ?? '';
     expect(resolveRevisionRef(handle, first.deckId, secondRevisionId).id).toBe(secondRevisionId);
     expect(resolveRevisionRef(handle, first.deckId, secondRevisionId.slice(0, 10)).id).toBe(
       secondRevisionId,
     );
     expect(() => resolveRevisionRef(handle, first.deckId, 'zzz')).toThrow(/not found/);
-    expect(() => resolveRevisionRef(handle, first.deckId, '9')).toThrow(/not found/);
+    // A numeric ref beyond the revision count falls through to prefix
+    // matching, so a literal digit would flake whenever a random revision
+    // UUID happens to start with it (about one run in eight for "9" with two
+    // revisions). Assert with a hex digit that is out of range as an ordinal
+    // and prefixes neither revision id, which always exists (at most two of
+    // the fourteen candidates are taken).
+    const safeDigit = '3456789abcdef'
+      .split('')
+      .find((digit) => !firstRevisionId.startsWith(digit) && !secondRevisionId.startsWith(digit));
+    expect(safeDigit).toBeDefined();
+    expect(() => resolveRevisionRef(handle, first.deckId, safeDigit!)).toThrow(/not found/);
   });
 });
