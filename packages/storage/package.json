@@ -15,6 +15,7 @@
     "generate:migrations": "drizzle-kit generate"
   },
   "dependencies": {
+    "@moxfield-companion/contracts": "workspace:*",
     "@moxfield-companion/domain": "workspace:*",
     "better-sqlite3": "^12.4.0",
     "drizzle-orm": "^0.44.0"

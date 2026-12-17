@@ -2,9 +2,15 @@
 
 Constraints and commands for coding agents working in this repository.
 The authoritative plan is [PLAN.md](./PLAN.md). Shipped: **M1 (local
-import/export)** and the **M3-ready Moxfield sync skeleton behind fail-closed
-approval gates** ([ADR-0003](docs/adr/0003-moxfield-sync-skeleton-behind-approval-gate.md));
-live use still requires the access gates in PLAN.md §2.
+import/export)**, **M2 (Scryfall catalog + reviewed dated rulesets + audit
+engine**, [ADR-0004](docs/adr/0004-catalog-rulesets-audit-engine.md)**)** and
+the **M3-ready Moxfield sync skeleton behind fail-closed approval gates**
+([ADR-0003](docs/adr/0003-moxfield-sync-skeleton-behind-approval-gate.md));
+live use still requires the access gates in PLAN.md §2. The ruleset files in
+`rulesets/` are **drafts** until a human reviews them against the official
+Wizards sources; audits against them need `--allow-draft`. Update rulesets
+only via `scripts/generate-rulesets.mjs` (they carry a verified digest), never
+by hand-editing the JSON.
 
 ## Hard constraints
 

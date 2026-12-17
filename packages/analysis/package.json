@@ -13,6 +13,7 @@
     "build": "tsc -p tsconfig.json"
   },
   "dependencies": {
+    "@moxfield-companion/contracts": "workspace:*",
     "@moxfield-companion/domain": "workspace:*"
   },
   "devDependencies": {

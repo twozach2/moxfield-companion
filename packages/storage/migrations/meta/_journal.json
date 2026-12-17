@@ -15,6 +15,13 @@
       "when": 1797536651191,
       "tag": "0001_add_sync_tables",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1797542725048,
+      "tag": "0002_stormy_rattler",
+      "breakpoints": true
     }
   ]
 }

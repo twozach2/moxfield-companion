@@ -5,6 +5,7 @@ import type { DoctorReport } from '@moxfield-companion/contracts';
 import { providerBlocked } from '@moxfield-companion/domain';
 import { MoxfieldProvider, fetchTransport } from '@moxfield-companion/providers';
 import {
+  catalogStatus,
   getSetting,
   listDecks,
   closeDatabase,
@@ -12,6 +13,7 @@ import {
   openDatabase,
 } from '@moxfield-companion/storage';
 import { loadConfig, resolveMoxfieldRuntime } from '../config.js';
+import { loadRuleset } from '../rulesets.js';
 import { print, printJson, runCommand } from '../io.js';
 
 export function registerDoctor(program: Command): void {
@@ -68,16 +70,56 @@ export function registerDoctor(program: Command): void {
           }
         }
 
+        // Ruleset + catalog readiness (PLAN.md §13.1: doctor validates
+        // ruleset status; no network involved).
+        let rulesetStatus: DoctorReport['rulesetStatus'] = 'not-loaded';
+        let rulesetId: string | null = null;
+        let rulesetVerified: boolean | null = null;
+        let catalogVersionId: string | null = null;
+        try {
+          const loaded = loadRuleset(config.rulesetsDir, config.rulesetId);
+          rulesetStatus = loaded.ruleset.status;
+          rulesetId = loaded.ruleset.id;
+          rulesetVerified = loaded.verified;
+          if (!loaded.verified) {
+            warnings.push(
+              `ruleset "${loaded.ruleset.id}" is a ${loaded.ruleset.status} ruleset awaiting human review; audits require --allow-draft until it is reviewed`,
+            );
+          }
+        } catch (cause) {
+          warnings.push(`ruleset "${config.rulesetId}" not usable: ${(cause as Error).message}`);
+        }
+        if (exists && migrationsOk) {
+          const handle = openDatabase(databasePath, { migrate: false });
+          try {
+            catalogVersionId = catalogStatus(handle.db).activeVersion?.id ?? null;
+            if (catalogVersionId === null) {
+              warnings.push(
+                'no active catalog version; audit resolution will report cards as unresolved (import Scryfall bulk data)',
+              );
+            }
+          } finally {
+            closeDatabase(handle);
+          }
+        }
+
         const buildReport = (liveResult: DoctorReport['live']): DoctorReport => ({
           schemaVersion: 1,
           command: 'doctor',
-          ok: exists && migrationsOk && (liveResult === null || liveResult.ok),
+          ok:
+            exists &&
+            migrationsOk &&
+            rulesetStatus !== 'not-loaded' &&
+            (liveResult === null || liveResult.ok),
           databasePath,
           databaseReady: exists && migrationsOk,
           migrationsApplied: migrationsOk,
           deckCount,
           expectedDeckCount,
-          rulesetStatus: 'not-loaded',
+          rulesetStatus,
+          rulesetId,
+          rulesetVerified,
+          catalogVersionId,
           providers: {
             moxfield: runtime.state,
             scryfall: 'disabled',
@@ -97,7 +139,8 @@ export function registerDoctor(program: Command): void {
               `Migrations applied: ${report.migrationsApplied ? 'yes' : 'no'}`,
               `Decks stored: ${report.deckCount}`,
               `Expected deck count (reconciliation target): ${report.expectedDeckCount ?? 'not recorded'}`,
-              'Ruleset: not loaded (arrives in M2)',
+              `Ruleset: ${report.rulesetStatus}${report.rulesetId ? ` (${report.rulesetId})` : ''}${report.rulesetVerified === false ? ' — draft, audits require --allow-draft' : ''}`,
+              `Catalog: ${report.catalogVersionId ?? 'none'}`,
               `Providers: moxfield ${report.providers.moxfield} · scryfall/spellbook/mcp disabled`,
               ...(report.live === null
                 ? []

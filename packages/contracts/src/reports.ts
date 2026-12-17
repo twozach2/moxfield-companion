@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { REPORT_SCHEMA_VERSION } from './version.js';
 import { finishSchema, boardSchema, visibilitySchema } from './normalized.js';
+import { auditReportSchema } from './audit.js';
 
 export const importWarningSchema = z.strictObject({
   line: z.number().int().positive().nullable(),
@@ -200,7 +201,12 @@ export const doctorReportSchema = z.strictObject({
   migrationsApplied: z.boolean(),
   deckCount: z.number().int().nonnegative(),
   expectedDeckCount: z.number().int().positive().nullable(),
-  rulesetStatus: z.literal('not-loaded'),
+  /** 'not-loaded' | 'draft' | 'reviewed' (PLAN.md §10.1). */
+  rulesetStatus: z.string().min(1),
+  rulesetId: z.string().min(1).nullable(),
+  /** False while the ruleset is a draft awaiting human review. */
+  rulesetVerified: z.boolean().nullable(),
+  catalogVersionId: z.string().min(1).nullable(),
   providers: z.strictObject({
     moxfield: z.enum(['disabled', 'blocked', 'approved']),
     scryfall: z.literal('disabled'),
@@ -237,6 +243,56 @@ export const syncReportSchema = z.strictObject({
   warnings: z.array(z.string()),
 });
 
+export const catalogImportReportSchema = z.strictObject({
+  schemaVersion: z.literal(REPORT_SCHEMA_VERSION),
+  command: z.literal('catalog-import'),
+  ok: z.boolean(),
+  versionId: z.string().min(1),
+  source: z.string().min(1),
+  digest: z.string().min(1),
+  cardCount: z.number().int().nonnegative(),
+  nameCount: z.number().int().nonnegative(),
+  printingCount: z.number().int().nonnegative(),
+  /** False when this exact version was already active (no rewrite). */
+  promoted: z.boolean(),
+  warnings: z.array(z.string()),
+});
+
+export const catalogStatusReportSchema = z.strictObject({
+  schemaVersion: z.literal(REPORT_SCHEMA_VERSION),
+  command: z.literal('catalog-status'),
+  ok: z.boolean(),
+  activeVersion: z
+    .strictObject({
+      id: z.string().min(1),
+      source: z.string().min(1),
+      kind: z.string().min(1),
+      digest: z.string().min(1),
+      cardCount: z.number().int().nonnegative(),
+      nameCount: z.number().int().nonnegative(),
+      printingCount: z.number().int().nonnegative(),
+      importedAt: z.iso.datetime({ offset: true }),
+    })
+    .nullable(),
+  historyCount: z.number().int().nonnegative(),
+  warnings: z.array(z.string()),
+});
+
+export const auditCollectionReportSchema = z.strictObject({
+  schemaVersion: z.literal(REPORT_SCHEMA_VERSION),
+  command: z.literal('audit-all'),
+  ok: z.boolean(),
+  rulesetId: z.string().min(1),
+  rulesetStatus: z.string().min(1),
+  bracket: z.number().int().min(1).max(5).nullable(),
+  deckCount: z.number().int().nonnegative(),
+  okCount: z.number().int().nonnegative(),
+  flaggedCount: z.number().int().nonnegative(),
+  skippedCount: z.number().int().nonnegative(),
+  decks: z.array(auditReportSchema),
+  warnings: z.array(z.string()),
+});
+
 export type ImportWarning = z.infer<typeof importWarningSchema>;
 export type DeckImportOutcome = z.infer<typeof deckImportOutcomeSchema>;
 export type ImportReport = z.infer<typeof importReportSchema>;
@@ -247,3 +303,6 @@ export type DeckDiffReport = z.infer<typeof deckDiffReportSchema>;
 export type ExportReceipt = z.infer<typeof exportReceiptSchema>;
 export type DoctorReport = z.infer<typeof doctorReportSchema>;
 export type SyncReport = z.infer<typeof syncReportSchema>;
+export type CatalogImportReport = z.infer<typeof catalogImportReportSchema>;
+export type CatalogStatusReport = z.infer<typeof catalogStatusReportSchema>;
+export type AuditCollectionReport = z.infer<typeof auditCollectionReportSchema>;

@@ -7,6 +7,7 @@ export interface CompanionConfig {
   exportDir: string;
   logLevel: string;
   rulesetId: string;
+  rulesetsDir: string;
 }
 
 /** Provider flags that must stay false until their milestone is implemented. */
@@ -116,5 +117,6 @@ export function loadConfig(dbPathOverride?: string): CompanionConfig {
   const exportDir = (process.env.EXPORT_DIR ?? '').trim() || 'exports';
   const logLevel = (process.env.LOG_LEVEL ?? '').trim() || 'info';
   const rulesetId = (process.env.RULESET_ID ?? '').trim() || 'commander-2026-12-14';
-  return { databasePath, exportDir, logLevel, rulesetId };
+  const rulesetsDir = (process.env.RULESETS_DIR ?? '').trim() || 'rulesets';
+  return { databasePath, exportDir, logLevel, rulesetId, rulesetsDir };
 }

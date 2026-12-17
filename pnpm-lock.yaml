@@ -249,6 +249,9 @@ importers:
 
   packages/analysis:
     dependencies:
+      '@moxfield-companion/contracts':
+        specifier: workspace:*
+        version: link:../contracts
       '@moxfield-companion/domain':
         specifier: workspace:*
         version: link:../domain
@@ -297,6 +300,9 @@ importers:
 
   packages/storage:
     dependencies:
+      '@moxfield-companion/contracts':
+        specifier: workspace:*
+        version: link:../contracts
       '@moxfield-companion/domain':
         specifier: workspace:*
         version: link:../domain

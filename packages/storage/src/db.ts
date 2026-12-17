@@ -35,8 +35,13 @@ export function runMigrations(db: DbExecutor): void {
 }
 
 export function openDatabase(file: string, options: DatabaseOptions = {}): DatabaseHandle {
-  const resolved = path.resolve(file);
-  fs.mkdirSync(path.dirname(resolved), { recursive: true });
+  // better-sqlite3's in-memory magic string must not go through path
+  // resolution; resolving it would silently create a file named ":memory:".
+  const isInMemory = file === ':memory:';
+  const resolved = isInMemory ? file : path.resolve(file);
+  if (!isInMemory) {
+    fs.mkdirSync(path.dirname(resolved), { recursive: true });
+  }
   const sqlite = new Database(resolved);
   sqlite.pragma('journal_mode = WAL');
   sqlite.pragma('foreign_keys = ON');

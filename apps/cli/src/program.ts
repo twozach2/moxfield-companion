@@ -5,6 +5,8 @@ import { registerDecks } from './commands/decks.js';
 import { registerDeck } from './commands/deck.js';
 import { registerExport } from './commands/export.js';
 import { registerSync } from './commands/sync.js';
+import { registerCatalog } from './commands/catalog.js';
+import { registerAudit } from './commands/audit.js';
 import { registerDb } from './commands/db.js';
 import { registerDoctor } from './commands/doctor.js';
 
@@ -19,7 +21,7 @@ export function buildProgram(): Command {
     .name('companion')
     .description(
       'Local-first, read-only MTG Commander deck archive and analysis companion.\n' +
-        'M1 scope: local import, immutable revisions, diffs, portable export.',
+        'M2 scope: local import, revisions, diffs, card catalog, ruleset audits, portable export.',
     )
     .version(APP_VERSION)
     .exitOverride()
@@ -33,6 +35,8 @@ export function buildProgram(): Command {
   registerDeck(program);
   registerExport(program);
   registerSync(program);
+  registerCatalog(program);
+  registerAudit(program);
   registerDb(program);
   registerDoctor(program);
   return program;

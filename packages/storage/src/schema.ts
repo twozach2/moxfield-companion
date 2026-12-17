@@ -159,6 +159,106 @@ export const syncItems = sqliteTable(
   (t) => [index('sync_items_run_idx').on(t.runId), index('sync_items_deck_idx').on(t.deckId)],
 );
 
+/**
+ * Card catalog (PLAN.md §8.1): Scryfall bulk files are validated offline and
+ * atomically promoted inside a single transaction; a failed import leaves the
+ * previous active version's data untouched. Content tables always hold the
+ * active version's rows; catalog_versions keeps the promotion history.
+ */
+export const catalogVersions = sqliteTable(
+  'catalog_versions',
+  {
+    /** Deterministic: `catalog:<source>:<digest prefix>`. */
+    id: text('id').primaryKey(),
+    source: text('source').notNull(),
+    /** Bulk dataset kind this version was promoted from: oracle | printings | combined. */
+    kind: text('kind').notNull(),
+    digest: text('digest').notNull(),
+    cardCount: integer('card_count').notNull().default(0),
+    nameCount: integer('name_count').notNull().default(0),
+    printingCount: integer('printing_count').notNull().default(0),
+    /** active | superseded | failed */
+    status: text('status').notNull(),
+    importedAt: text('imported_at').notNull(),
+  },
+  (t) => [
+    uniqueIndex('catalog_versions_source_kind_digest_uq').on(t.source, t.kind, t.digest),
+    index('catalog_versions_status_idx').on(t.status),
+  ],
+);
+
+export const catalogCards = sqliteTable(
+  'catalog_cards',
+  {
+    oracleId: text('oracle_id').primaryKey(),
+    name: text('name').notNull(),
+    nameKey: text('name_key').notNull(),
+    manaValue: text('mana_value'),
+    colorIdentityJson: text('color_identity_json').notNull().default('[]'),
+    typeLine: text('type_line'),
+    layout: text('layout'),
+    oracleText: text('oracle_text'),
+    /** Ordered faces: [{name, oracleId, colorIdentity, manaValue, typeLine}]. */
+    facesJson: text('faces_json').notNull().default('[]'),
+    /** `legalities.commander` corroboration only; the ruleset file decides. */
+    commanderLegality: text('commander_legality'),
+    /** Scryfall bulk `game_changer`/`game_changer_category`; cross-check data. */
+    scryfallGameChanger: integer('scryfall_game_changer', { mode: 'boolean' }),
+    scryfallGameChangerCategory: text('scryfall_game_changer_category'),
+    releasedAt: text('released_at'),
+  },
+  (t) => [uniqueIndex('catalog_cards_name_key_uq').on(t.nameKey)],
+);
+
+/**
+ * Deterministic name index for resolution: canonical card names, individual
+ * face names (MDFC/split/modal), and printing-level aliases (renamed
+ * Secret Lair printings keep their alias with the printing that defines it).
+ */
+export const catalogNames = sqliteTable(
+  'catalog_names',
+  {
+    nameKey: text('name_key').primaryKey(),
+    oracleId: text('oracle_id')
+      .notNull()
+      .references(() => catalogCards.oracleId, { onDelete: 'cascade' }),
+    /** canonical | face | alias */
+    kind: text('kind').notNull(),
+    printingId: text('printing_id'),
+  },
+  (t) => [
+    index('catalog_names_oracle_idx').on(t.oracleId),
+    index('catalog_names_kind_idx').on(t.kind),
+  ],
+);
+
+export const catalogPrintings = sqliteTable(
+  'catalog_printings',
+  {
+    id: text('id').primaryKey(),
+    oracleId: text('oracle_id')
+      .notNull()
+      .references(() => catalogCards.oracleId, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    nameKey: text('name_key').notNull(),
+    setCode: text('set_code').notNull(),
+    collectorNumber: text('collector_number').notNull(),
+    language: text('language').notNull().default('en'),
+    releasedAt: text('released_at'),
+    digital: integer('digital', { mode: 'boolean' }).notNull().default(false),
+  },
+  (t) => [
+    index('catalog_printings_oracle_idx').on(t.oracleId),
+    index('catalog_printings_name_key_idx').on(t.nameKey),
+    index('catalog_printings_set_collector_idx').on(t.setCode, t.collectorNumber),
+  ],
+);
+
+export type CatalogVersionRow = typeof catalogVersions.$inferSelect;
+export type CatalogCardRow = typeof catalogCards.$inferSelect;
+export type CatalogNameRow = typeof catalogNames.$inferSelect;
+export type CatalogPrintingRow = typeof catalogPrintings.$inferSelect;
+
 export type DeckRow = typeof decks.$inferSelect;
 export type DeckMetadataRow = typeof deckMetadata.$inferSelect;
 export type DeckRevisionRow = typeof deckRevisions.$inferSelect;

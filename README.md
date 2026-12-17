@@ -2,25 +2,28 @@
 
 Local-first, **read-only** MTG Commander deck archive and analysis companion.
 Implements [PLAN.md](./PLAN.md); current status: **M1 — local import/export
-(shipped)** plus an **M3-ready Moxfield sync skeleton behind fail-closed
-approval gates** (no network unless written provider permission is recorded
-in configuration — see [ADR-0003](docs/adr/0003-moxfield-sync-skeleton-behind-approval-gate.md)).
+(shipped)**, **M2 — Scryfall catalog + reviewed ruleset audits (shipped, see
+[ADR-0004](docs/adr/0004-catalog-rulesets-audit-engine.md))**, plus an
+**M3-ready Moxfield sync skeleton behind fail-closed approval gates** (no
+network unless written provider permission is recorded in configuration — see
+[ADR-0003](docs/adr/0003-moxfield-sync-skeleton-behind-approval-gate.md)).
 
 Moxfield remains the editing experience. This tool stores a local snapshot of
 your deck library, keeps immutable revision history, computes deterministic
-diffs, and exports a portable JSON snapshot. It never writes to Moxfield.
+diffs, audits decks against dated Commander rulesets, and exports a portable
+JSON snapshot. It never writes to Moxfield.
 
 ## Status
 
 | Milestone                                               | State                                                  |
 | ------------------------------------------------------- | ------------------------------------------------------ |
 | M1 — workspace, importer, revisions, CLI, export        | **done**                                               |
+| M2 — Scryfall catalog, rulesets, legality/bracket audit | **done** (rulesets are drafts pending human review)    |
 | M3 — approved Moxfield sync                             | skeleton ready, live use blocked on written permission |
-| M2 — Scryfall catalog, rulesets, legality/bracket audit | next                                                   |
-| M5 — MCP read tools                                     | after M2                                               |
+| M5 — MCP read tools                                     | after M3                                               |
 
 See [docs/implementation-report-m1.md](docs/implementation-report-m1.md) for
-what landed and [PLAN.md §17](./PLAN.md) for the full roadmap.
+what landed in M1 and [PLAN.md §17](./PLAN.md) for the full roadmap.
 
 ## Requirements
 
@@ -89,6 +92,19 @@ node apps/cli/dist/index.js --db ./data/restore-check.sqlite import --library-ex
 
 # 7. Health check (no network).
 node apps/cli/dist/index.js doctor
+
+# 8. Build the card catalog from downloaded Scryfall bulk files (no network
+#    in the command itself; grab them from https://api.scryfall.com/bulk-data).
+node apps/cli/dist/index.js catalog import \
+  --oracle ~/Downloads/oracle-cards-20261217220159.json \
+  --printings ~/Downloads/default-cards-20261217220159.json
+node apps/cli/dist/index.js catalog status
+
+# 9. Audit decks against the reviewed dated ruleset. The shipped rulesets are
+#    drafts, so audits need --allow-draft until a human review is recorded.
+node apps/cli/dist/index.js audit --all --ruleset commander-2026-12-14 --allow-draft
+node apps/cli/dist/index.js audit --deck sunfall-vanguard --ruleset commander-2026-12-14 \
+  --bracket 4 --allow-draft --json
 ```
 
 Importing the same manifest twice is idempotent: revisions are deduplicated
@@ -96,19 +112,22 @@ by content hash and only the observation chronology grows.
 
 ## Command reference
 
-| Command                               | Behavior                                                                         |
-| ------------------------------------- | -------------------------------------------------------------------------------- |
-| `import --manifest <path>`            | Validate, preview (`--dry-run`), then import deck files referenced by a manifest |
-| `import --file <path>`                | Import one text/CSV deck; requires `--name`; `--commander` repeatable            |
-| `import --library-export <path>`      | Re-import a companion export (round-trip / restore)                              |
-| `decks list [--format <fmt>]`         | Library table; freshness and coverage columns                                    |
-| `deck show --id <id>`                 | Full normalized list with board sections and revision info                       |
-| `deck diff --id <id> [--from] [--to]` | Quantity and printing diffs between revisions                                    |
-| `export --format json [--out <path>]` | Portable authorized snapshot (PLAN.md §13.3 envelope)                            |
-| `sync --source moxfield`              | Upstream read sync; refused (exit 4) without approval; `--dry-run` plans offline |
-| `doctor`                              | Config/database/ruleset status; never touches the network                        |
-| `doctor --live`                       | One approved smoke request; response validated then discarded; exit 4 if blocked |
-| `db migrate`                          | Apply pending SQL migrations (also automatic on other commands)                  |
+| Command                               | Behavior                                                                                                                                              |
+| ------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `import --manifest <path>`            | Validate, preview (`--dry-run`), then import deck files referenced by a manifest                                                                      |
+| `import --file <path>`                | Import one text/CSV deck; requires `--name`; `--commander` repeatable                                                                                 |
+| `import --library-export <path>`      | Re-import a companion export (round-trip / restore)                                                                                                   |
+| `decks list [--format <fmt>]`         | Library table; freshness and coverage columns                                                                                                         |
+| `deck show --id <id>`                 | Full normalized list with board sections and revision info                                                                                            |
+| `deck diff --id <id> [--from] [--to]` | Quantity and printing diffs between revisions                                                                                                         |
+| `export --format json [--out <path>]` | Portable authorized snapshot (PLAN.md §13.3 envelope)                                                                                                 |
+| `catalog import`                      | Validate + atomically promote a catalog version from Scryfall bulk JSON files                                                                         |
+| `catalog status`                      | Active catalog version and import history                                                                                                             |
+| `audit --all --ruleset <id>`          | Format/size/singleton/color/ban + Game Changer & bracket fit audit; `--bracket` overrides the numeric bracket; draft rulesets require `--allow-draft` |
+| `sync --source moxfield`              | Upstream read sync; refused (exit 4) without approval; `--dry-run` plans offline                                                                      |
+| `doctor`                              | Config/database/ruleset status; never touches the network                                                                                             |
+| `doctor --live`                       | One approved smoke request; response validated then discarded; exit 4 if blocked                                                                      |
+| `db migrate`                          | Apply pending SQL migrations (also automatic on other commands)                                                                                       |
 
 `--id` accepts a deck UUID, `import:<localKey>`, or the local key directly.
 Revision refs accept an id, a unique id prefix, or a 1-based ordinal.
@@ -119,6 +138,13 @@ Revision refs accept an id, a unique id prefix, or a 1-based ordinal.
 (e.g. an import where some decks failed) · `4` provider blocked ·
 `5` internal failure.
 
+Documented separately (PLAN.md §13.1): the `audit` command exits `0` only
+when every audited deck passed all deterministic checks; exit `3` means the
+audit produced verdicts containing failures or incomplete audits; exit `2`
+covers invalid invocations (unknown ruleset, draft ruleset without
+`--allow-draft`). A deck with `playPatternReview: required` still exits `0`
+when the numeric checks pass — review flags are advisory, never verdicts.
+
 ## Project layout
 
 ```
@@ -127,10 +153,14 @@ packages/domain     Pure entities, hashing, normalization (no I/O)
 packages/contracts  Zod schemas for manifests, exports, reports
 packages/providers  Source adapters: local import parsers + Moxfield adapter
                     (transport, candidate schemas) behind approval gates
-packages/storage    Drizzle schema, migrations, repositories (SQLite/WAL)
+packages/storage    Drizzle schema, migrations, repositories (SQLite/WAL),
+                    card catalog import + resolution services
 packages/sync       Ingest service + read model + export builder + gated
                     upstream sync engine (lease, retries, run records)
-packages/analysis   Deterministic comparison engine (audit engine = M2)
+packages/analysis   Deterministic comparison engine + ruleset validation and
+                    the pure audit engine
+rulesets/           Reviewed dated Commander ruleset files (generated by
+                    scripts/generate-rulesets.mjs; drafts until human-reviewed)
 fixtures/synthetic  Safe synthetic decks/manifests used by tests and demos
 ```
 
