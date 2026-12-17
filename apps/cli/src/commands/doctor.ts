@@ -92,8 +92,16 @@ export function registerDoctor(program: Command): void {
         if (exists && migrationsOk) {
           const handle = openDatabase(databasePath, { migrate: false });
           try {
-            catalogVersionId = catalogStatus(handle.db).activeVersion?.id ?? null;
-            if (catalogVersionId === null) {
+            // Doctor is a diagnostic: an unreadable catalog is a warning,
+            // never a crash (PLAN.md §13.1).
+            let catalogChecked = false;
+            try {
+              catalogVersionId = catalogStatus(handle.db).activeVersion?.id ?? null;
+              catalogChecked = true;
+            } catch (cause) {
+              warnings.push(`catalog status unavailable: ${(cause as Error).message}`);
+            }
+            if (catalogChecked && catalogVersionId === null) {
               warnings.push(
                 'no active catalog version; audit resolution will report cards as unresolved (import Scryfall bulk data)',
               );

@@ -63,7 +63,19 @@ export function migrationsApplied(handle: DatabaseHandle): boolean {
       "SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name = '__drizzle_migrations'",
     )
     .get() as { n: number } | undefined;
-  return (row?.n ?? 0) > 0;
+  if ((row?.n ?? 0) === 0) {
+    return false;
+  }
+  // A journal table alone does not prove the schema is current: a database
+  // migrated before newer migration files existed carries fewer journal rows
+  // than there are migration files (drizzle records one row per file). Such
+  // a database must be reported as not-yet-migrated so callers migrate or
+  // warn instead of querying tables that do not exist yet.
+  const applied = handle.sqlite.prepare('SELECT COUNT(*) AS n FROM __drizzle_migrations').get() as {
+    n: number;
+  };
+  const files = fs.readdirSync(MIGRATIONS_DIR).filter((name) => name.endsWith('.sql')).length;
+  return applied.n >= files;
 }
 
 export { schema };

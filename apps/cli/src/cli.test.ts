@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { LibraryExportEnvelope } from '@moxfield-companion/contracts';
 import type {
   ImportReport,
@@ -11,6 +11,7 @@ import type {
 } from '@moxfield-companion/contracts';
 import { resetOutputWriters, setOutputWriters } from './io.js';
 import { buildProgram } from './program.js';
+import { closeDatabase, openDatabase } from '@moxfield-companion/storage';
 
 const FIXTURE_DIR = path.resolve(import.meta.dirname, '../../../fixtures/synthetic');
 
@@ -22,9 +23,23 @@ function makeTempDir(prefix: string): string {
   return dir;
 }
 
+beforeEach(() => {
+  // Hermetic gate defaults: the developer's real .env (gitignored) must not
+  // leak into CLI tests. dotenv only fills variables that are still unset,
+  // so stubbing these defaults pins the offline posture for every test;
+  // individual tests override afterwards with their own vi.stubEnv calls.
+  vi.stubEnv('MOXFIELD_ENABLED', 'false');
+  vi.stubEnv('MOXFIELD_ACCESS_APPROVED', 'false');
+  vi.stubEnv('MOXFIELD_APPROVED_USER_AGENT', '');
+  vi.stubEnv('MOXFIELD_USERNAME', '');
+  vi.stubEnv('MOXFIELD_REQUESTS_PER_MINUTE', '12');
+  vi.stubEnv('MOXFIELD_BASE_URL', 'https://api2.moxfield.com');
+});
+
 afterEach(() => {
   resetOutputWriters();
   process.exitCode = 0;
+  vi.unstubAllEnvs();
   for (const dir of tempDirs.splice(0)) {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -240,6 +255,25 @@ describe('companion CLI (end-to-end, in-process)', () => {
     } finally {
       vi.unstubAllEnvs();
     }
+  });
+
+  it('reports a partially migrated database instead of crashing', async () => {
+    const dir = makeTempDir('mfc-cli-doctor-partial-');
+    const dbPath = path.join(dir, 'library.sqlite');
+    // Simulate a database migrated before later migration files existed:
+    // journal table present, fewer rows than migration files.
+    const handle = openDatabase(dbPath, { migrate: false });
+    handle.sqlite.exec(
+      'CREATE TABLE __drizzle_migrations (hash TEXT PRIMARY KEY, created_at INTEGER)',
+    );
+    handle.sqlite.exec(
+      "INSERT INTO __drizzle_migrations (hash, created_at) VALUES ('stub-first-migration', 0)",
+    );
+    closeDatabase(handle);
+    const report = await run(dbPath, ['doctor', '--json']);
+    expect(report.exitCode).toBe(3);
+    expect(report.out).toContain('migrations have not been applied');
+    expect(report.err).not.toContain('no such table');
   });
 
   it('refuses a Moxfield rate configuration faster than the provider ceiling', async () => {
