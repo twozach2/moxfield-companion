@@ -23,7 +23,9 @@ export const moxfieldCardSchema = z.looseObject({
   cn: z.string().min(1).nullable().optional(),
   lang: z.string().min(1).nullable().optional(),
   layout: z.string().min(1).nullable().optional(),
-  type_line: z.string().min(1).nullable().optional(),
+  // Empty type lines occur in live payloads (some faces carry no type);
+  // empty string is legitimate.
+  type_line: z.string().nullable().optional(),
   // Empty on lands and on faces without rules text; empty string is legitimate.
   oracle_text: z.string().nullable().optional(),
   // Empty on lands; empty string is legitimate.

@@ -106,6 +106,7 @@
             "uniqueCardId": "uniq-card-s1",
             "name": "Pongify",
             "scryfall_id": "scryfall-pongify",
+            "type_line": "",
             "lang": "EN"
           }
         }
