@@ -40,12 +40,12 @@ Date: 2026-12-17 · Status: accepted (Phase 1) · Plan: [GAUNTLET-PLAN.md](../..
 >    open; raw outcomes are never rewritten. Standings aggregate from the
 >    run's recorded focal outcome/seat, not first-match deck lookup, so
 >    mirror pods classify by role.
-> 11. (added) **Throughput note:** the observed ~335 slots/hour ceiling came
->     from scenario-count-capped concurrency plus two-game batches paying
->     the full JVM boot cost per game. Phase B replaces per-deck scenario
->     tasks with a global bounded worker pool over durable slot leases;
->     certified runs use allocations large enough (≥100 games/archetype)
->     that seat-grouped batches amortize boot cost.
+> 8. (added) **Throughput note:** the observed ~335 slots/hour ceiling came
+>    from scenario-count-capped concurrency plus two-game batches paying
+>    the full JVM boot cost per game. Phase B replaces per-deck scenario
+>    tasks with a global bounded worker pool over durable slot leases;
+>    certified runs use allocations large enough (≥100 games/archetype)
+>    that seat-grouped batches amortize boot cost.
 
 > **Amendment (2026-12-17, same day):** the pinned engine moved from stable
 > `forge-2.0.16` to the dated daily snapshot `2.0.17-SNAPSHOT-12.17`

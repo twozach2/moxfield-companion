@@ -422,6 +422,138 @@ export const gauntletBatches = sqliteTable(
   ],
 );
 
+/**
+ * Durable experiment (remediation brief §4): one immutable compatibility
+ * identity plus the user's current allocation target. Created or extended
+ * by `gauntlet enqueue`/`gauntlet extend`; executed by the global worker
+ * pool. The experiment key hashes everything EXCEPT the allocation size, so
+ * extending 100 → 1,000 games keeps one identity and its recorded slots.
+ */
+export const gauntletExperiments = sqliteTable(
+  'gauntlet_experiments',
+  {
+    id: text('id').primaryKey(),
+    packId: text('pack_id')
+      .notNull()
+      .references(() => benchmarkPacks.id, { onDelete: 'restrict' }),
+    packDigest: text('pack_digest').notNull(),
+    focalDeckId: text('focal_deck_id').references(() => decks.id, { onDelete: 'set null' }),
+    focalRevisionId: text('focal_revision_id').references(() => deckRevisions.id, {
+      onDelete: 'set null',
+    }),
+    focalFunctionalHash: text('focal_functional_hash').notNull(),
+    engineBuild: text('engine_build').notNull(),
+    engineHome: text('engine_home').notNull(),
+    seatPolicy: text('seat_policy').notNull(),
+    timeLimitPerGameMs: integer('time_limit_per_game_ms'),
+    rulesProfileJson: text('rules_profile_json').notNull().default('{}'),
+    adapterVersion: text('adapter_version').notNull(),
+    /** Allocation-independent compatibility identity; one row per key. */
+    experimentKey: text('experiment_key').notNull(),
+    /** Requested slot count per scenario; extendable without re-identifying. */
+    targetGamesPerArchetype: integer('target_games_per_archetype').notNull(),
+    /** Higher runs first; the tiebreak is fewest resolved slots (coverage). */
+    priority: integer('priority').notNull().default(0),
+    /** active | paused | canceled. */
+    status: text('status').notNull().default('active'),
+    createdAt: text('created_at').notNull(),
+    updatedAt: text('updated_at').notNull(),
+  },
+  (t) => [
+    uniqueIndex('gauntlet_experiments_key_uq').on(t.experimentKey),
+    index('gauntlet_experiments_status_idx').on(t.status, t.priority),
+    index('gauntlet_experiments_deck_idx').on(t.focalDeckId),
+  ],
+);
+
+/**
+ * Durable trial slots (remediation brief §4.3): the atomic unit of
+ * scheduled work. Each slot pins its seat permutation before execution, so
+ * restarts, pauses, and extensions never reshuffle the seat schedule.
+ * State machine: pending → leased → resolved; a crashed or expired lease
+ * returns unresolved slots to pending (bounded by attempts); a slot that
+ * exhausts its retry budget parks in `failed`.
+ */
+export const gauntletExperimentSlots = sqliteTable(
+  'gauntlet_experiment_slots',
+  {
+    id: text('id').primaryKey(),
+    experimentId: text('experiment_id')
+      .notNull()
+      .references(() => gauntletExperiments.id, { onDelete: 'cascade' }),
+    scenarioId: text('scenario_id')
+      .notNull()
+      .references(() => benchmarkScenarios.id, { onDelete: 'restrict' }),
+    /** Zero-based slot index within the scenario; unique per experiment. */
+    slotIndex: integer('slot_index').notNull(),
+    /** Pod-role order (0 = focal): role at seat i+1, JSON array. */
+    seatOrderJson: text('seat_order_json').notNull(),
+    /** 1-based seat occupied by the focal deck under seatOrderJson. */
+    focalSeat: integer('focal_seat').notNull(),
+    /** pending | leased | resolved | failed. */
+    state: text('state').notNull().default('pending'),
+    outcome: text('outcome'),
+    focalOutcome: text('focal_outcome'),
+    winnerSeat: integer('winner_seat'),
+    turns: integer('turns'),
+    durationMs: integer('duration_ms'),
+    /** natural | engine_clock | adapter_watchdog | engine_crash | unknown. */
+    endReason: text('end_reason'),
+    message: text('message'),
+    /** Lease/execution attempts; bounded retry budget for infrastructure. */
+    attempts: integer('attempts').notNull().default(0),
+    lastError: text('last_error'),
+    resolvedAt: text('resolved_at'),
+    createdAt: text('created_at').notNull(),
+  },
+  (t) => [
+    uniqueIndex('gauntlet_experiment_slots_position_uq').on(
+      t.experimentId,
+      t.scenarioId,
+      t.slotIndex,
+    ),
+    index('gauntlet_experiment_slots_state_idx').on(t.state),
+    index('gauntlet_experiment_slots_experiment_idx').on(t.experimentId, t.state),
+    index('gauntlet_experiment_slots_group_idx').on(
+      t.experimentId,
+      t.scenarioId,
+      t.seatOrderJson,
+      t.state,
+    ),
+  ],
+);
+
+/**
+ * Batch leases (remediation brief §4.3): proof that one worker owns one
+ * engine batch over a specific slot set. Atomic claims prevent two workers
+ * from executing the same slot; heartbeats extend expiry while the worker
+ * lives, and an expired lease hands its unresolved slots back to pending.
+ */
+export const gauntletBatchLeases = sqliteTable(
+  'gauntlet_batch_leases',
+  {
+    id: text('id').primaryKey(),
+    experimentId: text('experiment_id')
+      .notNull()
+      .references(() => gauntletExperiments.id, { onDelete: 'cascade' }),
+    scenarioId: text('scenario_id').notNull(),
+    /** Claimed slot ids in engine play order. */
+    slotIdsJson: text('slot_ids_json').notNull(),
+    workerId: text('worker_id').notNull(),
+    attempt: integer('attempt').notNull().default(1),
+    /** active | completed | expired | aborted. */
+    state: text('state').notNull().default('active'),
+    claimedAt: text('claimed_at').notNull(),
+    heartbeatAt: text('heartbeat_at').notNull(),
+    expiresAt: text('expires_at').notNull(),
+    finishedAt: text('finished_at'),
+  },
+  (t) => [
+    index('gauntlet_batch_leases_state_idx').on(t.state, t.expiresAt),
+    index('gauntlet_batch_leases_worker_idx').on(t.workerId),
+  ],
+);
+
 export type CatalogVersionRow = typeof catalogVersions.$inferSelect;
 export type CatalogCardRow = typeof catalogCards.$inferSelect;
 export type CatalogNameRow = typeof catalogNames.$inferSelect;
@@ -437,6 +569,9 @@ export type BenchmarkScenarioRow = typeof benchmarkScenarios.$inferSelect;
 export type GauntletRunRow = typeof gauntletRuns.$inferSelect;
 export type GauntletTrialRow = typeof gauntletTrials.$inferSelect;
 export type GauntletBatchRow = typeof gauntletBatches.$inferSelect;
+export type GauntletExperimentRow = typeof gauntletExperiments.$inferSelect;
+export type GauntletExperimentSlotRow = typeof gauntletExperimentSlots.$inferSelect;
+export type GauntletBatchLeaseRow = typeof gauntletBatchLeases.$inferSelect;
 
 export type SyncRunRow = typeof syncRuns.$inferSelect;
 export type SyncItemRow = typeof syncItems.$inferSelect;

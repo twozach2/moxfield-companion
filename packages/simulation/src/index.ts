@@ -4,4 +4,6 @@ export * from './consoleParser.js';
 export * from './engineLocator.js';
 export * from './adapter.js';
 export * from './benchmark.js';
+export * from './experimentWorker.js';
+
 export * from './deckSource.js';

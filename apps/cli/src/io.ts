@@ -1,9 +1,18 @@
+import { writeSync } from 'node:fs';
 import { AppError } from '@moxfield-companion/domain';
 
 type Writer = (text: string) => void;
 
-let writeOut: Writer = (text) => process.stdout.write(text);
-let writeErr: Writer = (text) => process.stderr.write(text);
+// process.stdout.write is asynchronous under libuv even for regular files,
+// and tsx's wrapper force-exits as soon as the last spawned child exits —
+// which silently discarded the worker's final --json report. Synchronous
+// fd writes close that race (PLAN.md §13.1: --json must land on stdout).
+let writeOut: Writer = (text) => {
+  writeSync(1, text);
+};
+let writeErr: Writer = (text) => {
+  writeSync(2, text);
+};
 
 /** Test seam: redirect output writers; call resetOutputWriters() afterwards. */
 export function setOutputWriters(out?: Writer, err?: Writer): void {
@@ -16,8 +25,12 @@ export function setOutputWriters(out?: Writer, err?: Writer): void {
 }
 
 export function resetOutputWriters(): void {
-  writeOut = (text) => process.stdout.write(text);
-  writeErr = (text) => process.stderr.write(text);
+  writeOut = (text) => {
+    writeSync(1, text);
+  };
+  writeErr = (text) => {
+    writeSync(2, text);
+  };
 }
 
 /** Machine-readable JSON goes to stdout (PLAN.md §13.1). */

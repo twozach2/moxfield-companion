@@ -106,6 +106,7 @@ all opponents have lost`), turn count, duration in ms, per-seat match counts.
      rows are now flagged `suspect_engine_clock` (see ADR-0008 remediation
      amendment); the parser classifies any block containing the marker as
      `end_reason='engine_clock'` → timeout, never a resolved win.
+
   6. Deck support sweep with the fixed validator: 33 of 37 synced decks have
      every card name implemented in Forge 2.0.16; the gaps are three Dune
      Universes-Beyond cards (Muad'Dib, Baron Vladimir Harkonnen, Princess

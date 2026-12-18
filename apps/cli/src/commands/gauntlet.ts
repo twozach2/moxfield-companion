@@ -12,21 +12,36 @@ import type {
   GauntletStandingsReport,
 } from '@moxfield-companion/contracts';
 import { gauntletPackManifestSchema } from '@moxfield-companion/contracts';
+import { computeGauntletExperimentKey } from '@moxfield-companion/domain';
 import {
   ForgeSimAdapter,
   loadGauntletDeck,
   packManifestDigest,
   runBenchmark,
+  runExperimentWorker,
+  SIMULATION_ADAPTER_VERSION,
 } from '@moxfield-companion/simulation';
 import {
   closeDatabase,
   openDatabase,
   catalogStatus,
+  ensureExperimentSlots,
+  findOrCreateExperiment,
   getBenchmarkPack,
+  getDeckMetadata,
+  getExperiment,
+  experimentProgress,
   listBenchmarkPacks,
+  listBenchmarkScenarios,
   listDecks,
+  listExperiments,
   listGauntletTrialJoins,
+  prioritizeExperiment,
+  registerBenchmarkPack,
+  setExperimentStatus,
+  setExperimentTarget,
 } from '@moxfield-companion/storage';
+import type { DatabaseHandle, DeckRow } from '@moxfield-companion/storage';
 import { computeStandings } from '@moxfield-companion/analysis';
 import { loadConfig } from '../config.js';
 import { diagnostic, print, printJson, runCommand } from '../io.js';
@@ -564,6 +579,593 @@ function registerGauntletStandings(program: Command, gauntlet: Command): void {
     );
 }
 
+/** Label marking a deck as benchmark instrumentation rather than a subject. */
+const BENCHMARK_REFERENCE_LABEL = 'benchmark-reference';
+
+interface DeckEligibilityDecision {
+  deckId: string;
+  deckName: string;
+  ok: boolean;
+  /** Why the deck was excluded (audit, bracket, lifecycle, or label). */
+  reason: string | null;
+}
+
+/**
+ * Shared eligibility preflight for collection enqueue: ruleset audit (fail
+ * closed), bracket-label gate (hard mismatch refuses; unlabeled decks warn
+ * and run on their numeric estimate), lifecycle and benchmark-
+ * instrumentation exclusions. Mirrors the cycle driver's ledger semantics
+ * so enqueued collections refuse exactly what it refuses.
+ */
+function evaluateDeckEligibility(
+  handle: DatabaseHandle,
+  deckRow: DeckRow,
+  loaded: ReturnType<typeof loadRuleset>,
+  packBracket: number | null,
+  options: { allowDraft: boolean; allowBracketMismatch: boolean; packId: string },
+): DeckEligibilityDecision {
+  const refuse = (reason: string): DeckEligibilityDecision => ({
+    deckId: deckRow.id,
+    deckName: deckRow.name,
+    ok: false,
+    reason,
+  });
+  if (deckRow.status !== 'active') {
+    return refuse(`deck status is "${deckRow.status}", not active`);
+  }
+  const metadata = getDeckMetadata(handle.db, deckRow.id);
+  const labels = JSON.parse(metadata?.labelsJson ?? '[]') as string[];
+  if (labels.includes(BENCHMARK_REFERENCE_LABEL)) {
+    return refuse('deck is benchmark instrumentation (labeled benchmark-reference), not a subject');
+  }
+  const catalogVersion = catalogStatus(handle.db).activeVersion?.id ?? null;
+  const audit: DeckAuditOutcome = auditDeckRow(handle, deckRow, loaded, null, catalogVersion);
+  if (audit.report === null) {
+    return refuse(`deck cannot be audited: ${audit.skippedReason}`);
+  }
+  if (!audit.report.ok) {
+    return refuse('deck fails its ruleset audit; fix the deck or pass --allow-draft deliberately');
+  }
+  const mismatches: string[] = [];
+  const label = audit.report.declaredBracket;
+  if (label !== null && packBracket !== null && label !== packBracket) {
+    mismatches.push(
+      `deck is labeled bracket ${label} but pack "${options.packId}" is bracket ${packBracket}`,
+    );
+  }
+  if (label === null) {
+    if (audit.auditedDeck === null) {
+      mismatches.push('deck bracket could not be evaluated');
+    } else {
+      const estimate = estimateDeckBracket(audit.auditedDeck, loaded.ruleset);
+      if (estimate.bracket === null) {
+        mismatches.push(
+          'deck bracket could not be estimated (numeric audit incomplete); label the deck with `companion deck label --target-bracket`',
+        );
+      } else if (packBracket !== null && estimate.bracket !== packBracket) {
+        diagnostic(
+          `warning: deck "${deckRow.name}" estimates bracket ${estimate.bracket} against pack bracket ${packBracket} ` +
+            `(${estimate.reasons.join('; ')}); results may be skewed — label the deck with ` +
+            '`companion deck label --target-bracket` if this is wrong',
+        );
+      }
+    }
+  }
+  if (mismatches.length > 0 && !options.allowBracketMismatch) {
+    return refuse(
+      `deck does not match the benchmark bracket: ${mismatches.join('; ')}; ` +
+        'pass --allow-bracket-mismatch to run it anyway',
+    );
+  }
+  return { deckId: deckRow.id, deckName: deckRow.name, ok: true, reason: null };
+}
+
+function registerGauntletExperimentCommands(program: Command, gauntlet: Command): void {
+  gauntlet
+    .command('enqueue')
+    .description(
+      'Create or extend durable experiments (slot ledger; the worker pool executes them)',
+    )
+    .option('--all', 'enqueue every eligible personal deck in the archive', false)
+    .option('--deck <id>', 'enqueue one deck (deck id, "import:<localKey>", or local key)')
+    .requiredOption('--pack <packId>', 'benchmark pack id (manifest in the packs directory)')
+    .requiredOption('--games <n>', 'target games per archetype (allocation; extendable later)')
+    .option(
+      '--allow-bracket-mismatch',
+      'enqueue decks whose label mismatches the pack bracket',
+      false,
+    )
+    .option('--allow-draft', 'accept a draft-ruleset audit for eligibility', false)
+    .option('--json', 'machine-readable report on stdout', false)
+    .action((options) =>
+      runCommand(() => {
+        const opts = options as {
+          all: boolean;
+          deck?: string;
+          pack: string;
+          games: string;
+          allowBracketMismatch: boolean;
+          allowDraft: boolean;
+          json: boolean;
+        };
+        if (!opts.all && opts.deck === undefined) {
+          throw invalidInput('enqueue needs --all or --deck <id>');
+        }
+        const targetGames = Number.parseInt(opts.games, 10);
+        if (!Number.isInteger(targetGames) || targetGames <= 0) {
+          throw invalidInput(`--games must be a positive integer, got "${opts.games}"`);
+        }
+        const config = loadConfig(program.opts<{ db?: string }>().db);
+        if (!config.gauntlet.enabled) {
+          throw providerBlocked(
+            'GAUNTLET_ENABLED=false: simulation runs the pinned engine locally; set GAUNTLET_ENABLED=true to allow it',
+          );
+        }
+        const manifestPath = path.join(config.gauntlet.packsDir, `${opts.pack}.json`);
+        const manifestOutcome = readPackManifest(manifestPath);
+        if ('error' in manifestOutcome) {
+          throw invalidInput(`pack "${opts.pack}": ${manifestOutcome.error}`);
+        }
+        if (manifestOutcome.manifest.seatPolicy !== 'trial-balanced-24-v2') {
+          throw invalidInput(
+            `pack "${opts.pack}" uses legacy seat policy "${manifestOutcome.manifest.seatPolicy}"; enqueue needs a trial-balanced-24-v2 pack`,
+          );
+        }
+        const handle = openDatabase(config.databasePath);
+        try {
+          const loaded = loadRuleset(config.rulesetsDir, config.rulesetId);
+          if (!loaded.verified && !opts.allowDraft) {
+            throw invalidInput(
+              `ruleset "${loaded.ruleset.id}" is a ${loaded.ruleset.status} ruleset awaiting human review; pass --allow-draft to proceed anyway`,
+            );
+          }
+          const adapter = new ForgeSimAdapter({
+            forgeHome: config.gauntlet.forgeHome || undefined,
+            forgeJar: config.gauntlet.forgeJar || undefined,
+            memoryMb: config.gauntlet.memoryMb,
+          });
+          const candidates = opts.all
+            ? listDecks(handle.db).filter((deck) => deck.currentRevisionId !== null)
+            : [resolveDeckRow(handle, opts.deck ?? '')].filter(
+                (row): row is NonNullable<typeof row> => row !== null,
+              );
+          if (candidates.length === 0) {
+            throw invalidInput(`deck not found: ${opts.deck ?? '(no candidates)'}`);
+          }
+          registerBenchmarkPack(handle.db, {
+            id: manifestOutcome.manifest.packId,
+            name: manifestOutcome.manifest.name,
+            digest: manifestOutcome.digest,
+            seatPolicy: manifestOutcome.manifest.seatPolicy,
+            createdAt: new Date().toISOString(),
+            scenarios: manifestOutcome.manifest.scenarios.map((scenario) => ({
+              slug: scenario.slug,
+              archetype: scenario.archetype,
+              opponentDeckIds: scenario.opponents.map((ref) => ref.deckId),
+              opponents: scenario.opponents.map((ref) => ({
+                deckId: ref.deckId,
+                revisionId: ref.revisionId,
+                functionalHash: ref.functionalHash,
+              })),
+            })),
+          });
+          const scenarios = listBenchmarkScenarios(handle.db, manifestOutcome.manifest.packId);
+          const now = new Date().toISOString();
+          const rulesProfile = {
+            rulesetId: loaded.ruleset.id,
+            rulesetDigest: loaded.ruleset.digest,
+            rulesetStatus: loaded.ruleset.status,
+            allowDraft: opts.allowDraft,
+          };
+          const enqueued: Array<Record<string, unknown>> = [];
+          const skipped: Array<Record<string, unknown>> = [];
+          for (const deckRow of candidates) {
+            const decision = evaluateDeckEligibility(
+              handle,
+              deckRow,
+              loaded,
+              manifestOutcome.manifest.bracket,
+              {
+                allowDraft: opts.allowDraft,
+                allowBracketMismatch: opts.allowBracketMismatch,
+                packId: opts.pack,
+              },
+            );
+            if (!decision.ok) {
+              skipped.push({ deckId: deckRow.id, name: deckRow.name, reason: decision.reason });
+              continue;
+            }
+            const focal = loadGauntletDeck(handle.db, deckRow.id);
+            const experimentKey = computeGauntletExperimentKey({
+              packId: manifestOutcome.manifest.packId,
+              packDigest: manifestOutcome.digest,
+              focalFunctionalHash: focal.functionalHash,
+              engineBuild: adapter.engineLocation.jarVersion ?? 'unknown',
+              seatPolicy: manifestOutcome.manifest.seatPolicy,
+              timeLimitPerGameMs: config.gauntlet.timeLimitPerGameMs,
+              rulesProfile,
+              adapterVersion: SIMULATION_ADAPTER_VERSION,
+            });
+            const { experiment, created } = findOrCreateExperiment(handle.db, {
+              packId: manifestOutcome.manifest.packId,
+              packDigest: manifestOutcome.digest,
+              focalDeckId: deckRow.id,
+              focalRevisionId: focal.revisionId,
+              focalFunctionalHash: focal.functionalHash,
+              engineBuild: adapter.engineLocation.jarVersion ?? 'unknown',
+              engineHome: adapter.engineLocation.home,
+              seatPolicy: manifestOutcome.manifest.seatPolicy,
+              timeLimitPerGameMs: config.gauntlet.timeLimitPerGameMs,
+              rulesProfile,
+              adapterVersion: SIMULATION_ADAPTER_VERSION,
+              experimentKey,
+              targetGamesPerArchetype: targetGames,
+              now,
+            });
+            const slotsInserted = ensureExperimentSlots(handle.db, experiment, scenarios, now);
+            enqueued.push({
+              experimentId: experiment.id,
+              deckId: deckRow.id,
+              deckName: deckRow.name,
+              created,
+              targetGamesPerArchetype: experiment.targetGamesPerArchetype,
+              slotsInserted,
+            });
+          }
+          const summary = {
+            schemaVersion: 1,
+            command: 'gauntlet-enqueue',
+            ok: true,
+            packId: manifestOutcome.manifest.packId,
+            targetGamesPerArchetype: targetGames,
+            enqueued,
+            skipped,
+          };
+          if (opts.json) {
+            printJson(summary);
+          } else {
+            const lines = [
+              `Pack ${summary.packId}: target ${String(targetGames)} games/archetype`,
+              ...enqueued.map(
+                (row) =>
+                  `  ✓ ${String(row.deckName)} — experiment ${String(row.experimentId).slice(0, 8)} ` +
+                  `(target ${String(row.targetGamesPerArchetype)}/archetype, +${String(row.slotsInserted)} slots${row.created ? ', created' : ', extended'})`,
+              ),
+              ...skipped.map((row) => `  ✗ ${String(row.name)} — ${String(row.reason)}`),
+            ];
+            print(lines.join('\n'));
+          }
+          return 0;
+        } finally {
+          closeDatabase(handle);
+        }
+      }),
+    );
+
+  gauntlet
+    .command('worker')
+    .description('Run the global experiment worker pool (drains the slot queue, then exits)')
+    .option('--parallel <n>', 'engine-process cap (default GAUNTLET_MAX_PARALLEL_BATCHES)')
+    .option('--batch-size <n>', 'max slots per engine batch (default GAUNTLET_GAMES_PER_BATCH)')
+    .option('--poll <ms>', 'poll interval when the queue is empty (default 5000)')
+    .option('--no-drain', 'keep polling forever instead of exiting on an empty queue')
+    .option('--json', 'machine-readable report on stdout', false)
+    .action((options) =>
+      runCommand(async () => {
+        const opts = options as {
+          parallel?: string;
+          batchSize?: string;
+          poll?: string;
+          drain: boolean;
+          json: boolean;
+        };
+        const config = loadConfig(program.opts<{ db?: string }>().db);
+        if (!config.gauntlet.enabled) {
+          throw providerBlocked(
+            'GAUNTLET_ENABLED=false: simulation runs the pinned engine locally; set GAUNTLET_ENABLED=true to allow it',
+          );
+        }
+        let parallel = config.gauntlet.maxParallelBatches;
+        if (opts.parallel !== undefined) {
+          const parsed = Number.parseInt(opts.parallel, 10);
+          if (!Number.isInteger(parsed) || parsed <= 0) {
+            throw invalidInput(`--parallel must be a positive integer, got "${opts.parallel}"`);
+          }
+          parallel = parsed;
+        }
+        let batchSize = config.gauntlet.gamesPerBatch;
+        if (opts.batchSize !== undefined) {
+          const parsed = Number.parseInt(opts.batchSize, 10);
+          if (!Number.isInteger(parsed) || parsed <= 0) {
+            throw invalidInput(`--batch-size must be a positive integer, got "${opts.batchSize}"`);
+          }
+          batchSize = parsed;
+        }
+        let pollIntervalMs = 5_000;
+        if (opts.poll !== undefined) {
+          const parsed = Number.parseInt(opts.poll, 10);
+          if (!Number.isInteger(parsed) || parsed <= 0) {
+            throw invalidInput(`--poll must be a positive integer, got "${opts.poll}"`);
+          }
+          pollIntervalMs = parsed;
+        }
+        const handle = openDatabase(config.databasePath);
+        try {
+          const adapter = new ForgeSimAdapter({
+            forgeHome: config.gauntlet.forgeHome || undefined,
+            forgeJar: config.gauntlet.forgeJar || undefined,
+            memoryMb: config.gauntlet.memoryMb,
+          });
+          const controller = new AbortController();
+          let interrupted = false;
+          const onSignal = (): void => {
+            if (interrupted) {
+              process.exit(130);
+            }
+            interrupted = true;
+            controller.abort();
+          };
+          process.on('SIGINT', onSignal);
+          try {
+            const result = await runExperimentWorker(handle, adapter, {
+              parallel,
+              batchSize,
+              drain: opts.drain,
+              signal: controller.signal,
+              runDir: config.gauntlet.runsDir,
+              pollIntervalMs,
+            });
+            if (opts.json) {
+              printJson({ schemaVersion: 1, command: 'gauntlet-worker', ok: true, ...result });
+            } else {
+              print(
+                `worker finished (${result.stoppedBecause}): ${String(result.batchesRun)} batches, ` +
+                  `${String(result.slotsRecorded)} slots recorded, ` +
+                  `${String(result.slotsRequeued)} requeued, ${String(result.slotsFailed)} failed`,
+              );
+            }
+            return 0;
+          } finally {
+            process.off('SIGINT', onSignal);
+          }
+        } finally {
+          closeDatabase(handle);
+        }
+      }),
+    );
+
+  const requireExperiment = (handle: DatabaseHandle, id: string) => {
+    const experiment = getExperiment(handle.db, id);
+    if (experiment === undefined) {
+      throw invalidInput(`experiment not found: ${id}`);
+    }
+    return experiment;
+  };
+
+  gauntlet
+    .command('status')
+    .description('Experiment progress: slot ledger counts, seat coverage, throughput, ETA')
+    .argument('[experiment-id]', 'experiment id (omit for a list of all experiments)')
+    .option('--json', 'machine-readable report on stdout', false)
+    .action((experimentIdArg, options) =>
+      runCommand(() => {
+        const opts = options as { json: boolean };
+        const experimentId = (experimentIdArg ?? '') as string;
+        const config = loadConfig(program.opts<{ db?: string }>().db);
+        const handle = openDatabase(config.databasePath);
+        try {
+          if (experimentId === undefined || experimentId === '') {
+            const experiments = listExperiments(handle.db);
+            const names = new Map(listDecks(handle.db).map((deck) => [deck.id, deck.name]));
+            const rows = experiments.map((experiment) => {
+              const progress = experimentProgress(handle.db, experiment.id);
+              return {
+                experimentId: experiment.id,
+                deckName: names.get(experiment.focalDeckId ?? '') ?? experiment.focalDeckId,
+                packId: experiment.packId,
+                status: experiment.status,
+                priority: experiment.priority,
+                target: experiment.targetGamesPerArchetype,
+                resolved: progress?.slots.resolved ?? 0,
+                pending: progress?.slots.pending ?? 0,
+                failed: progress?.slots.failed ?? 0,
+              };
+            });
+            if (opts.json) {
+              printJson({
+                schemaVersion: 1,
+                command: 'gauntlet-status',
+                ok: true,
+                experiments: rows,
+              });
+            } else {
+              print(
+                rows
+                  .map(
+                    (row) =>
+                      `${row.experimentId.slice(0, 8)} ${String(row.deckName)} [${row.status}] p${String(row.priority)} — ` +
+                      `${String(row.resolved)}/${String(row.target)} resolved/archetype ` +
+                      `(+${String(row.pending)} pending, ${String(row.failed)} failed)`,
+                  )
+                  .join('\n'),
+              );
+            }
+            return 0;
+          }
+          const progress = experimentProgress(handle.db, experimentId);
+          if (progress === null) {
+            throw invalidInput(`experiment not found: ${experimentId}`);
+          }
+          const scenarioCount = Math.max(
+            1,
+            Math.round(
+              progress.slots.total / Math.max(1, progress.experiment.targetGamesPerArchetype),
+            ),
+          );
+          const etaHours =
+            progress.resolvedLastHour > 0
+              ? Math.round((progress.slots.pending / progress.resolvedLastHour) * 10) / 10
+              : null;
+          const report = {
+            schemaVersion: 1,
+            command: 'gauntlet-status',
+            ok: true,
+            experimentId: progress.experiment.id,
+            deckId: progress.experiment.focalDeckId,
+            packId: progress.experiment.packId,
+            experimentKey: progress.experiment.experimentKey,
+            status: progress.experiment.status,
+            targetGamesPerArchetype: progress.experiment.targetGamesPerArchetype,
+            scenarios: scenarioCount,
+            slots: progress.slots,
+            outcomes: progress.outcomes,
+            seatCoverage: progress.seatCoverage,
+            resolvedLastHour: progress.resolvedLastHour,
+            etaHours,
+          };
+          if (opts.json) {
+            printJson(report);
+          } else {
+            print(
+              `experiment ${progress.experiment.id.slice(0, 8)} [${progress.experiment.status}]\n` +
+                `  slots: ${String(progress.slots.resolved)} resolved / ${String(progress.slots.total)} planned ` +
+                `(${String(progress.slots.pending)} pending, ${String(progress.slots.leased)} leased, ${String(progress.slots.failed)} failed)\n` +
+                `  outcomes: ${String(progress.outcomes.wins)}W/${String(progress.outcomes.losses)}L/${String(progress.outcomes.draws)}D` +
+                ` · ${String(progress.outcomes.timeouts)} timeouts · ${String(progress.outcomes.errors)} errors\n` +
+                `  throughput: ${String(progress.resolvedLastHour)} resolved/hour` +
+                (etaHours === null
+                  ? ' (no recent throughput; ETA unknown)'
+                  : ` · ETA ~${String(etaHours)}h`),
+            );
+          }
+          return 0;
+        } finally {
+          closeDatabase(handle);
+        }
+      }),
+    );
+
+  gauntlet
+    .command('pause')
+    .description('Pause an experiment (workers stop claiming its slots; active batches finish)')
+    .argument('<experiment-id>')
+    .action((experimentIdArg) =>
+      runCommand(() => {
+        const experimentId = experimentIdArg as string;
+        const config = loadConfig(program.opts<{ db?: string }>().db);
+        const handle = openDatabase(config.databasePath);
+        try {
+          requireExperiment(handle, experimentId);
+          setExperimentStatus(handle.db, experimentId, 'paused', new Date().toISOString());
+          print(`paused experiment ${experimentId.slice(0, 8)}`);
+          return 0;
+        } finally {
+          closeDatabase(handle);
+        }
+      }),
+    );
+
+  gauntlet
+    .command('resume')
+    .description('Resume a paused experiment')
+    .argument('<experiment-id>')
+    .action((experimentIdArg) =>
+      runCommand(() => {
+        const experimentId = experimentIdArg as string;
+        const config = loadConfig(program.opts<{ db?: string }>().db);
+        const handle = openDatabase(config.databasePath);
+        try {
+          requireExperiment(handle, experimentId);
+          setExperimentStatus(handle.db, experimentId, 'active', new Date().toISOString());
+          print(`resumed experiment ${experimentId.slice(0, 8)}`);
+          return 0;
+        } finally {
+          closeDatabase(handle);
+        }
+      }),
+    );
+
+  gauntlet
+    .command('cancel')
+    .description('Cancel an experiment (resolved results are preserved; pending slots abandoned)')
+    .argument('<experiment-id>')
+    .action((experimentIdArg) =>
+      runCommand(() => {
+        const experimentId = experimentIdArg as string;
+        const config = loadConfig(program.opts<{ db?: string }>().db);
+        const handle = openDatabase(config.databasePath);
+        try {
+          requireExperiment(handle, experimentId);
+          setExperimentStatus(handle.db, experimentId, 'canceled', new Date().toISOString());
+          print(`canceled experiment ${experimentId.slice(0, 8)}`);
+          return 0;
+        } finally {
+          closeDatabase(handle);
+        }
+      }),
+    );
+
+  gauntlet
+    .command('prioritize')
+    .description('Bump an experiment so workers claim its slots first')
+    .argument('<experiment-id>')
+    .action((experimentIdArg) =>
+      runCommand(() => {
+        const experimentId = experimentIdArg as string;
+        const config = loadConfig(program.opts<{ db?: string }>().db);
+        const handle = openDatabase(config.databasePath);
+        try {
+          requireExperiment(handle, experimentId);
+          prioritizeExperiment(handle.db, experimentId, new Date().toISOString());
+          print(`prioritized experiment ${experimentId.slice(0, 8)}`);
+          return 0;
+        } finally {
+          closeDatabase(handle);
+        }
+      }),
+    );
+
+  gauntlet
+    .command('extend')
+    .description('Extend an experiment to a larger allocation (adds only missing slots)')
+    .argument('<experiment-id>')
+    .requiredOption('--games <n>', 'new target games per archetype')
+    .action((experimentIdArg, options) =>
+      runCommand(() => {
+        const opts = options as { games: string };
+        const experimentId = experimentIdArg as string;
+        const targetGames = Number.parseInt(opts.games, 10);
+        if (!Number.isInteger(targetGames) || targetGames <= 0) {
+          throw invalidInput(`--games must be a positive integer, got "${opts.games}"`);
+        }
+        const config = loadConfig(program.opts<{ db?: string }>().db);
+        const handle = openDatabase(config.databasePath);
+        try {
+          const experiment = requireExperiment(handle, experimentId);
+          if (targetGames < experiment.targetGamesPerArchetype) {
+            throw invalidInput(
+              `experiment target is already ${String(experiment.targetGamesPerArchetype)}; extension only grows`,
+            );
+          }
+          const scenarios = listBenchmarkScenarios(handle.db, experiment.packId);
+          setExperimentTarget(handle.db, experiment.id, targetGames, new Date().toISOString());
+          const inserted = ensureExperimentSlots(
+            handle.db,
+            { ...experiment, targetGamesPerArchetype: targetGames },
+            scenarios,
+            new Date().toISOString(),
+          );
+          print(
+            `experiment ${experiment.id.slice(0, 8)} extended to ${String(targetGames)}/archetype (+${String(inserted)} slots)`,
+          );
+          return 0;
+        } finally {
+          closeDatabase(handle);
+        }
+      }),
+    );
+}
+
 export function registerGauntlet(program: Command): void {
   const gauntlet = program
     .command('gauntlet')
@@ -572,4 +1174,5 @@ export function registerGauntlet(program: Command): void {
   registerGauntletPacks(program, gauntlet);
   registerGauntletBenchmark(program, gauntlet);
   registerGauntletStandings(program, gauntlet);
+  registerGauntletExperimentCommands(program, gauntlet);
 }

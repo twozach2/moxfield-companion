@@ -36,6 +36,13 @@
       "when": 1797602513955,
       "tag": "0004_nice_wallop",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1797604482575,
+      "tag": "0005_fearless_nicolaos",
+      "breakpoints": true
     }
   ]
 }
