@@ -381,15 +381,24 @@ function registerGauntletBenchmark(program: Command, gauntlet: Command): void {
           }
           // Bracket gate: a deck measured against a pod outside its bracket
           // produces inflated results that say nothing about the deck (a
-          // Bracket 3 deck loses to a cEDH pod nearly every game).
+          // Bracket 3 deck loses to a cEDH pod nearly every game). A human
+          // label (deck_metadata.targetBracket) is authoritative; for
+          // unlabeled decks the numeric estimate is advisory — a floor, not
+          // a placement — so it draws a warning, never a block.
           const mismatches: string[] = [];
           const label = audit.report.declaredBracket;
-          if (label !== null && label !== packBracket) {
-            mismatches.push(
-              `deck is labeled bracket ${label} but pack "${opts.pack}" is bracket ${packBracket}`,
-            );
-          }
-          if (label === null) {
+          if (label !== null) {
+            if (label !== packBracket) {
+              mismatches.push(
+                `deck is labeled bracket ${label} but pack "${opts.pack}" is bracket ${packBracket}`,
+              );
+            }
+            if (audit.report.numericBracketFit.outcome === 'fail') {
+              mismatches.push(
+                `deck exceeds bracket ${packBracket} numeric rules: ${audit.report.numericBracketFit.reasons.join('; ')}`,
+              );
+            }
+          } else {
             if (audit.auditedDeck === null) {
               mismatches.push('deck bracket could not be evaluated');
             } else {
@@ -398,25 +407,14 @@ function registerGauntletBenchmark(program: Command, gauntlet: Command): void {
                 mismatches.push(
                   'deck bracket could not be estimated (numeric audit incomplete); label the deck with `companion deck label --target-bracket`',
                 );
-              } else if (estimate.bracket > packBracket) {
-                mismatches.push(
-                  `numeric bracket estimate is ${estimate.bracket} but pack "${opts.pack}" is bracket ${packBracket} (${estimate.reasons.join('; ')})`,
-                );
-              } else if (estimate.bracket < packBracket) {
-                // Numeric estimates are floors: a lean deck can play above
-                // what its card counts imply. Warn, but let a human label
-                // decide instead of blocking.
+              } else if (estimate.bracket !== packBracket) {
                 diagnostic(
-                  `warning: deck "${deckRow.name}" numeric bracket estimate is ${estimate.bracket}, below pack bracket ${packBracket}; ` +
-                    'numeric estimates are floors — label the deck with `companion deck label --target-bracket` if it plays stronger',
+                  `warning: deck "${deckRow.name}" estimates bracket ${estimate.bracket} against pack bracket ${packBracket} ` +
+                    `(${estimate.reasons.join('; ')}); results may be skewed — label the deck with ` +
+                    '`companion deck label --target-bracket` if this is wrong',
                 );
               }
             }
-          }
-          if (audit.report.numericBracketFit.outcome === 'fail') {
-            mismatches.push(
-              `deck exceeds bracket ${packBracket} numeric rules: ${audit.report.numericBracketFit.reasons.join('; ')}`,
-            );
           }
           if (mismatches.length > 0 && !opts.allowBracketMismatch) {
             throw invalidInput(
