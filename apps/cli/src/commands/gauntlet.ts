@@ -13,7 +13,7 @@ import type {
   GauntletStandingsReport,
 } from '@moxfield-companion/contracts';
 import { gauntletPackManifestSchema } from '@moxfield-companion/contracts';
-import { computeGauntletExperimentKey } from '@moxfield-companion/domain';
+import { computeGauntletExperimentKey, nextSeatCycleCount } from '@moxfield-companion/domain';
 import {
   ForgeSimAdapter,
   loadGauntletDeck,
@@ -152,6 +152,7 @@ function registerGauntletDoctor(program: Command, gauntlet: Command): void {
               forgeHome: gauntlet.forgeHome || undefined,
               forgeJar: gauntlet.forgeJar || undefined,
               memoryMb: gauntlet.memoryMb,
+              activeProcessors: gauntlet.forgeActiveProcessors || undefined,
             });
             const probe = await adapter.probe();
             engine = {
@@ -464,6 +465,7 @@ function registerGauntletBenchmark(program: Command, gauntlet: Command): void {
             forgeHome: config.gauntlet.forgeHome || undefined,
             forgeJar: config.gauntlet.forgeJar || undefined,
             memoryMb: config.gauntlet.memoryMb,
+            activeProcessors: config.gauntlet.forgeActiveProcessors || undefined,
           });
           const result = await runBenchmark(handle, adapter, {
             pack: manifestOutcome.manifest,
@@ -907,9 +909,18 @@ function registerGauntletExperimentCommands(program: Command, gauntlet: Command)
         if (!opts.all && opts.deck === undefined) {
           throw invalidInput('enqueue needs --all or --deck <id>');
         }
-        const targetGames = Number.parseInt(opts.games, 10);
-        if (!Number.isInteger(targetGames) || targetGames <= 0) {
+        const requestedGames = Number.parseInt(opts.games, 10);
+        if (!Number.isInteger(requestedGames) || requestedGames <= 0) {
           throw invalidInput(`--games must be a positive integer, got "${opts.games}"`);
+        }
+        // Ragged seat-cycle groups produce tiny engine batches whose per-batch
+        // JVM boot cost dominates wall time; align the allocation to the
+        // 24-permutation cycle and say so.
+        const targetGames = nextSeatCycleCount(requestedGames);
+        if (targetGames !== requestedGames) {
+          diagnostic(
+            `--games ${String(requestedGames)} rounded up to ${String(targetGames)} per archetype: a multiple of the 24-seat permutation cycle keeps engine batches full`,
+          );
         }
         const config = loadConfig(program.opts<{ db?: string }>().db);
         if (!config.gauntlet.enabled) {
@@ -939,6 +950,7 @@ function registerGauntletExperimentCommands(program: Command, gauntlet: Command)
             forgeHome: config.gauntlet.forgeHome || undefined,
             forgeJar: config.gauntlet.forgeJar || undefined,
             memoryMb: config.gauntlet.memoryMb,
+            activeProcessors: config.gauntlet.forgeActiveProcessors || undefined,
           });
           const candidates = opts.all
             ? listDecks(handle.db).filter((deck) => deck.currentRevisionId !== null)
@@ -1111,6 +1123,7 @@ function registerGauntletExperimentCommands(program: Command, gauntlet: Command)
             forgeHome: config.gauntlet.forgeHome || undefined,
             forgeJar: config.gauntlet.forgeJar || undefined,
             memoryMb: config.gauntlet.memoryMb,
+            activeProcessors: config.gauntlet.forgeActiveProcessors || undefined,
           });
           const controller = new AbortController();
           let interrupted = false;
@@ -1350,9 +1363,18 @@ function registerGauntletExperimentCommands(program: Command, gauntlet: Command)
       runCommand(() => {
         const opts = options as { games: string };
         const experimentId = experimentIdArg as string;
-        const targetGames = Number.parseInt(opts.games, 10);
-        if (!Number.isInteger(targetGames) || targetGames <= 0) {
+        const requestedGames = Number.parseInt(opts.games, 10);
+        if (!Number.isInteger(requestedGames) || requestedGames <= 0) {
           throw invalidInput(`--games must be a positive integer, got "${opts.games}"`);
+        }
+        // Ragged seat-cycle groups produce tiny engine batches whose per-batch
+        // JVM boot cost dominates wall time; align the allocation to the
+        // 24-permutation cycle and say so.
+        const targetGames = nextSeatCycleCount(requestedGames);
+        if (targetGames !== requestedGames) {
+          diagnostic(
+            `--games ${String(requestedGames)} rounded up to ${String(targetGames)} per archetype: a multiple of the 24-seat permutation cycle keeps engine batches full`,
+          );
         }
         const config = loadConfig(program.opts<{ db?: string }>().db);
         const handle = openDatabase(config.databasePath);

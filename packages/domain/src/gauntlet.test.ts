@@ -6,6 +6,7 @@ import {
   computeGauntletConfigDigest,
   computeGauntletExperimentKey,
   deriveGauntletSeed,
+  nextSeatCycleCount,
   seatPolicyCycleLength,
   trialBalanced24SeatOrder,
 } from './gauntlet.js';
@@ -166,6 +167,26 @@ describe('trial-balanced-24-v2 seat schedule', () => {
 
   it('rejects negative slot indexes', () => {
     expect(() => trialBalanced24SeatOrder(-1)).toThrow();
+  });
+});
+
+describe('nextSeatCycleCount', () => {
+  it('passes through exact multiples of the 24-permutation cycle', () => {
+    expect(nextSeatCycleCount(24)).toBe(24);
+    expect(nextSeatCycleCount(96)).toBe(96);
+    expect(nextSeatCycleCount(288)).toBe(288);
+  });
+
+  it('rounds ragged allocations up to the next full cycle', () => {
+    expect(nextSeatCycleCount(20)).toBe(24);
+    expect(nextSeatCycleCount(160)).toBe(168);
+    expect(nextSeatCycleCount(1000)).toBe(1008);
+  });
+
+  it('rejects non-positive and non-integer requests', () => {
+    expect(() => nextSeatCycleCount(0)).toThrow();
+    expect(() => nextSeatCycleCount(-5)).toThrow();
+    expect(() => nextSeatCycleCount(12.5)).toThrow();
   });
 });
 

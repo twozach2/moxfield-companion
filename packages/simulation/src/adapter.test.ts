@@ -139,6 +139,59 @@ describe('ForgeSimAdapter', () => {
     expect(result.exitCode).toBe(0);
   });
 
+  it('appends ActiveProcessorCount only when configured', async () => {
+    const home = makeFakeEngineHome();
+    const { calls, spawnFn } = fakeSpawn();
+    const capped = new ForgeSimAdapter({ forgeHome: home, spawnFn, activeProcessors: 2 });
+    const run = capped.runBatch({
+      deckDir: '/tmp/decks',
+      deckFiles: ['A.dck'],
+      format: 'Commander',
+      games: 1,
+      seed: null,
+      timeoutMs: 10_000,
+    });
+    const call = calls[0];
+    if (!call) {
+      throw new Error('engine process was never spawned');
+    }
+    call.child.emit('close', 0);
+    await run;
+    expect(call.args.slice(0, 5)).toEqual([
+      '-Xmx4096m',
+      '-XX:ActiveProcessorCount=2',
+      '-jar',
+      `${home}/forge-gui-desktop-9.9.9-jar-with-dependencies.jar`,
+      'sim',
+    ]);
+  });
+
+  it('ignores non-positive activeProcessors (JVM default view)', async () => {
+    const home = makeFakeEngineHome();
+    const { calls, spawnFn } = fakeSpawn();
+    const uncapped = new ForgeSimAdapter({ forgeHome: home, spawnFn, activeProcessors: 0 });
+    const run = uncapped.runBatch({
+      deckDir: '/tmp/decks',
+      deckFiles: ['A.dck'],
+      format: 'Commander',
+      games: 1,
+      seed: null,
+      timeoutMs: 10_000,
+    });
+    const call = calls[0];
+    if (!call) {
+      throw new Error('engine process was never spawned');
+    }
+    call.child.emit('close', 0);
+    await run;
+    expect(call.args.slice(0, 4)).toEqual([
+      '-Xmx4096m',
+      '-jar',
+      `${home}/forge-gui-desktop-9.9.9-jar-with-dependencies.jar`,
+      'sim',
+    ]);
+  });
+
   it('classifies a watchdog kill without fabricating outcomes', async () => {
     const home = makeFakeEngineHome();
     const { calls, spawnFn } = fakeSpawn();

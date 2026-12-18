@@ -147,3 +147,53 @@ wall time.
   standard-scale run (~44 min wall including ramp). The full
   6,000-slot standard deck run remains scheduled (roughly 4–5 hours
   at observed rates).
+
+## 2026-12-18 evening: two failure modes above parallel 6
+
+Two independent saturation modes were found while pushing past the chosen
+profile, and both are now understood and mitigated.
+
+### Mode 1: memory — parallel 12 at 4 GB heap swapped the machine dead
+
+Twelve JVMs (4 GB heap each) loading the 34k-card database simultaneously
+pushed the system to 18.4 GB of 19.4 GB swap in use: ~54 minutes with zero
+games completed (watchdog kill + lease requeue churn), then JVMs died and
+were replaced into the same thrash. Parallel 8 sweep cells never showed
+this, so the safe process ceiling on this 16-core/48 GB host is 8. Actual
+per-JVM RSS is ~0.8-1.0 GB; the heap cap only matters for spikes, but the
+simultaneous DB load across many JVMs is what evicts everything else.
+
+### Mode 2: scheduler — small batches spawned a thread storm
+
+The first parallel-8 re-measure ran on a ragged allocation (60 slots per
+scenario: only 2-3 slots per seat permutation), so every batch held 2-3
+games and each worker loop rebooted a JVM every few minutes. With 8
+concurrent JVMs each sizing GC and boot thread pools from all 16 cores,
+load average reached 440 on a 16-core machine; individual JVMs starved to
+17-50 % CPU and per-game wall time inflated ~4x (measured 60 core slots
+in 9.3 min = 387/h against a 1,341/h baseline on the same experiment).
+
+Mitigations, both verified by tests:
+
+- **Seat-cycle-aligned allocations.** `nextSeatCycleCount` (domain) rounds
+  requested `--games` up to a multiple of the 24-permutation cycle in
+  `gauntlet enqueue` and `gauntlet extend`, with a stderr note when it
+  adjusts. Full permutation groups keep engine batches at full size, so
+  boot cost amortizes the way it did in the 12-game batches.
+- **Per-JVM CPU view cap.** `FORGE_ACTIVE_PROCESSORS` (default 0 = JVM
+  default) adds `-XX:ActiveProcessorCount=N`; two is the working value at
+  parallel 8 on this host. Concurrent processes otherwise each believe
+  they own all 16 cores and spawn a hundred-plus threads between them.
+  Game semantics are untouched: this only changes JVM scheduling views.
+
+### Game-length variance dominates real throughput
+
+Per-scenario average game duration for the same focal deck (resolved
+slots): stax 15s, control 25s, graveyard 26s, aggro 28s, midrange 29s,
+combo 64s — with 120s clock-capped maxima in every scenario. Mixed-table
+pods (focal + stax + graveyard + midrange opponents together) average
+~127s per game, so the table pack drains at ~300/h where same-archetype
+fast pods deliver ~1,300/h at the same parallelism. Throughput claims
+must therefore be per pack mix, not a single blended number: a fast-mix
+standard-scale run at parallel 8 projects ~1,700-1,800/h, while
+mixed-table evidence costs 4-6x more wall time per slot.

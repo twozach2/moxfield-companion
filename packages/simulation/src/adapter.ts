@@ -70,6 +70,14 @@ export interface ForgeAdapterOptions {
   forgeJar?: string;
   /** JVM max heap in MB (default 4096). */
   memoryMb?: number;
+  /**
+   * CPU count each JVM should believe the machine has (default: don't set,
+   * JVM sees every core). Concurrent engine processes must share the host,
+   * and per-JVM defaults otherwise size GC and boot thread pools from the
+   * FULL core count: eight JVMs then spawn a hundred-plus scheduler-saturating
+   * threads. Two is the measured optimum at parallel 8 on a 16-core host.
+   */
+  activeProcessors?: number;
   /** Injectable for tests; defaults to node:child_process spawn. */
   spawnFn?: typeof spawn;
   /** Injectable clock for tests. */
@@ -125,6 +133,7 @@ function terminateProcess(target: Killable): void {
 export class ForgeSimAdapter implements SimulationEngineAdapter {
   private readonly location: EngineLocation;
   private readonly memoryMb: number;
+  private readonly activeProcessors: number | null;
   private readonly spawnFn: typeof spawn;
   private readonly now: () => number;
   private cardIndex: ForgeCardIndex | null = null;
@@ -137,6 +146,10 @@ export class ForgeSimAdapter implements SimulationEngineAdapter {
     });
     assertEngineLayout(this.location);
     this.memoryMb = options.memoryMb ?? 4096;
+    this.activeProcessors =
+      options.activeProcessors !== undefined && options.activeProcessors > 0
+        ? Math.floor(options.activeProcessors)
+        : null;
     this.spawnFn = options.spawnFn ?? spawn;
     this.now = options.now ?? Date.now;
   }
@@ -214,7 +227,11 @@ export class ForgeSimAdapter implements SimulationEngineAdapter {
   }
 
   private spawnJvm(args: string[]): ReturnType<typeof spawn> {
-    return this.spawnFn('java', [`-Xmx${this.memoryMb}m`, '-jar', this.location.jar, ...args], {
+    const jvmFlags = [`-Xmx${this.memoryMb}m`];
+    if (this.activeProcessors !== null) {
+      jvmFlags.push(`-XX:ActiveProcessorCount=${this.activeProcessors}`);
+    }
+    return this.spawnFn('java', [...jvmFlags, '-jar', this.location.jar, ...args], {
       cwd: this.location.home,
       // Deliberately empty: the engine gets no secrets, no provider keys.
       env: {},

@@ -4,7 +4,7 @@ dist/
 *.tsbuildinfo
 
 # Local data: database, raw cache, and private exports are never committed
-data/
+data/*
 exports/
 *.sqlite
 *.sqlite-shm
@@ -18,7 +18,12 @@ coverage/
 .DS_Store
 
 # Pack manifests are the reproducibility anchor for experiment keys
-# (ADR-0008 §4.2): their digests partition evidence, so they are version
-# controlled even though the rest of data/ is not.
-!data/gauntlet/packs/
+# (ADR-0008 section 4.2): their digests partition evidence, so they are
+# version controlled even though the rest of data/ is not. Git cannot
+# re-include files inside an ignored directory, so each level needs its
+# own negation.
+!data/gauntlet
+data/gauntlet/*
+!data/gauntlet/packs
+data/gauntlet/packs/*
 !data/gauntlet/packs/*.json

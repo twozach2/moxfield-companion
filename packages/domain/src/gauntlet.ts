@@ -122,6 +122,21 @@ export function trialBalanced24SeatOrder(slotIndex: number): number[] {
   return balanced24SeatOrder(permutation);
 }
 
+/**
+ * Smallest seat-cycle-aligned target ≥ `requested`: the number of slots per
+ * archetype must be a multiple of the 24-permutation cycle so every seat
+ * permutation group is full-size. Ragged groups (e.g. 160 → 2–3 slots per
+ * permutation) force tiny engine batches, and per-batch JVM boot cost then
+ * dominates wall time. Disclose the rounding to the operator; the rounded
+ * target is what the experiment key binds to.
+ */
+export function nextSeatCycleCount(requested: number): number {
+  if (!Number.isInteger(requested) || requested <= 0) {
+    throw new Error(`requested must be a positive integer, got ${String(requested)}`);
+  }
+  return Math.ceil(requested / CYCLE_LENGTH) * CYCLE_LENGTH;
+}
+
 /** Inputs that fully determine a run's identity (GAUNTLET-PLAN.md §7.5). */
 export interface GauntletConfigDigestInput {
   packId: string;
