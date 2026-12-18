@@ -1,7 +1,7 @@
 import type { Command } from 'commander';
 import type { AuditCollectionReport, AuditReport } from '@moxfield-companion/contracts';
 import type { AuditedCard, AuditedFace } from '@moxfield-companion/analysis';
-import { auditDeck } from '@moxfield-companion/analysis';
+import { auditDeck, type AuditDeckInput } from '@moxfield-companion/analysis';
 import { invalidInput, type Board } from '@moxfield-companion/domain';
 import {
   catalogStatus,
@@ -31,6 +31,12 @@ interface DeckAuditOutcome {
   deck: DeckRow;
   report: AuditReport | null;
   skippedReason: string | null;
+  /**
+   * The catalog-resolved deck input handed to the audit engine; callers that
+   * need a second numeric pass (bracket estimation) reuse this instead of
+   * re-resolving every card. Null exactly when report is null.
+   */
+  auditedDeck: AuditDeckInput | null;
 }
 
 /** Shared with the gauntlet command's benchmark eligibility gate. */
@@ -68,7 +74,7 @@ function auditDeckRow(
   catalogVersion: string | null,
 ): DeckAuditOutcome {
   if (deck.currentRevisionId === null) {
-    return { deck, report: null, skippedReason: 'no committed revision yet' };
+    return { deck, report: null, skippedReason: 'no committed revision yet', auditedDeck: null };
   }
   const revision = getRevision(handle.db, deck.currentRevisionId);
   if (!revision) {
@@ -76,6 +82,7 @@ function auditDeckRow(
       deck,
       report: null,
       skippedReason: `current revision ${deck.currentRevisionId} missing`,
+      auditedDeck: null,
     };
   }
   const rows = getRevisionCards(handle.db, revision.id);
@@ -100,34 +107,31 @@ function auditDeckRow(
     cards.push(auditedCardFromRow(row, resolved));
   }
   const metadata = getDeckMetadata(handle.db, deck.id);
-  const engineResult = auditDeck(
-    {
-      deckId: deck.id,
-      deckName: deck.name,
-      format: deck.format,
-      revisionId: revision.id,
-      revisionObservedAt: revision.observedAt,
-      declaredBracket: metadata?.targetBracket ?? null,
-      sourceBracketEstimate: null,
-      cards,
-    },
-    loaded.ruleset,
-    {
-      bracket: bracketOverride,
-      catalogVersion,
-      rulesetId: loaded.ruleset.id,
-      rulesetEffectiveDate: loaded.ruleset.effectiveDate,
-      rulesetStatus: loaded.ruleset.status,
-      rulesetDigest: loaded.ruleset.digest,
-    },
-  );
+  const deckInput: AuditDeckInput = {
+    deckId: deck.id,
+    deckName: deck.name,
+    format: deck.format,
+    revisionId: revision.id,
+    revisionObservedAt: revision.observedAt,
+    declaredBracket: metadata?.targetBracket ?? null,
+    sourceBracketEstimate: null,
+    cards,
+  };
+  const engineResult = auditDeck(deckInput, loaded.ruleset, {
+    bracket: bracketOverride,
+    catalogVersion,
+    rulesetId: loaded.ruleset.id,
+    rulesetEffectiveDate: loaded.ruleset.effectiveDate,
+    rulesetStatus: loaded.ruleset.status,
+    rulesetDigest: loaded.ruleset.digest,
+  });
   const report: AuditReport = {
     schemaVersion: 1,
     command: 'audit',
     ...engineResult,
     warnings: [...engineResult.warnings, ...mismatchWarnings],
   };
-  return { deck, report, skippedReason: null };
+  return { deck, report, skippedReason: null, auditedDeck: deckInput };
 }
 
 function summaryLine(report: AuditReport): string {

@@ -24,8 +24,9 @@ import {
   listBenchmarkPacks,
 } from '@moxfield-companion/storage';
 import { loadConfig } from '../config.js';
-import { print, printJson, runCommand } from '../io.js';
+import { diagnostic, print, printJson, runCommand } from '../io.js';
 import { loadRuleset } from '../rulesets.js';
+import { estimateDeckBracket } from '@moxfield-companion/analysis';
 import { auditDeckRow, type DeckAuditOutcome } from './audit.js';
 import { resolveDeckRow } from '@moxfield-companion/sync';
 
@@ -211,6 +212,7 @@ function registerGauntletPacks(program: Command, gauntlet: Command): void {
               digest: entry.digest,
               scenarioCount: entry.manifest.scenarios.length,
               seatPolicy: entry.manifest.seatPolicy,
+              bracket: entry.manifest.bracket,
               createdAt: row?.createdAt ?? new Date().toISOString(),
               registered: row !== undefined,
             });
@@ -223,6 +225,7 @@ function registerGauntletPacks(program: Command, gauntlet: Command): void {
                 digest: row.digest,
                 scenarioCount: row.scenarioCount,
                 seatPolicy: row.seatPolicy as GauntletPackSummary['seatPolicy'],
+                bracket: null,
                 createdAt: row.createdAt,
                 registered: true,
               });
@@ -240,9 +243,10 @@ function registerGauntletPacks(program: Command, gauntlet: Command): void {
           } else {
             const lines = [`Packs: ${summaries.length}`];
             for (const pack of summaries) {
+              const bracket = pack.bracket === null ? 'no bracket' : `bracket ${pack.bracket}`;
               lines.push(
                 `  ${pack.packId} — ${pack.name} · ${pack.scenarioCount} scenarios · ` +
-                  `${pack.seatPolicy} · ${pack.registered ? 'registered' : 'manifest only'}`,
+                  `${bracket} · ${pack.seatPolicy} · ${pack.registered ? 'registered' : 'manifest only'}`,
               );
             }
             for (const warning of warnings) {
@@ -295,6 +299,11 @@ function registerGauntletBenchmark(program: Command, gauntlet: Command): void {
       '--parallel <n>',
       'max concurrent engine processes for this run (default GAUNTLET_MAX_PARALLEL_BATCHES, itself default 1)',
     )
+    .option(
+      '--allow-bracket-mismatch',
+      'run even when the deck and the pack target different Commander brackets',
+      false,
+    )
     .option('--allow-draft', 'accept a draft-ruleset audit for eligibility', false)
     .option('--json', 'machine-readable report on stdout', false)
     .action((options) =>
@@ -304,6 +313,7 @@ function registerGauntletBenchmark(program: Command, gauntlet: Command): void {
           pack: string;
           games?: string;
           parallel?: string;
+          allowBracketMismatch: boolean;
           allowDraft: boolean;
           json: boolean;
         };
@@ -350,11 +360,15 @@ function registerGauntletBenchmark(program: Command, gauntlet: Command): void {
             throw invalidInput(`deck not found: ${opts.deck}`);
           }
           const catalogVersion = catalogStatus(handle.db).activeVersion?.id ?? null;
+          const packBracket = manifestOutcome.manifest.bracket;
+          // The bracket override aims the numeric audit at the PACK's
+          // bracket; the deck's own human label is echoed separately, so one
+          // audit serves both checks (GAUNTLET-PLAN.md §2.2).
           const audit: DeckAuditOutcome = auditDeckRow(
             handle,
             deckRow,
             loaded,
-            null,
+            packBracket,
             catalogVersion,
           );
           if (audit.report === null) {
@@ -363,6 +377,51 @@ function registerGauntletBenchmark(program: Command, gauntlet: Command): void {
           if (!audit.report.ok) {
             throw invalidInput(
               `deck "${deckRow.name}" fails its ruleset audit; fix the deck or pass --allow-draft deliberately`,
+            );
+          }
+          // Bracket gate: a deck measured against a pod outside its bracket
+          // produces inflated results that say nothing about the deck (a
+          // Bracket 3 deck loses to a cEDH pod nearly every game).
+          const mismatches: string[] = [];
+          const label = audit.report.declaredBracket;
+          if (label !== null && label !== packBracket) {
+            mismatches.push(
+              `deck is labeled bracket ${label} but pack "${opts.pack}" is bracket ${packBracket}`,
+            );
+          }
+          if (label === null) {
+            if (audit.auditedDeck === null) {
+              mismatches.push('deck bracket could not be evaluated');
+            } else {
+              const estimate = estimateDeckBracket(audit.auditedDeck, loaded.ruleset);
+              if (estimate.bracket === null) {
+                mismatches.push(
+                  'deck bracket could not be estimated (numeric audit incomplete); label the deck with `companion deck label --target-bracket`',
+                );
+              } else if (estimate.bracket > packBracket) {
+                mismatches.push(
+                  `numeric bracket estimate is ${estimate.bracket} but pack "${opts.pack}" is bracket ${packBracket} (${estimate.reasons.join('; ')})`,
+                );
+              } else if (estimate.bracket < packBracket) {
+                // Numeric estimates are floors: a lean deck can play above
+                // what its card counts imply. Warn, but let a human label
+                // decide instead of blocking.
+                diagnostic(
+                  `warning: deck "${deckRow.name}" numeric bracket estimate is ${estimate.bracket}, below pack bracket ${packBracket}; ` +
+                    'numeric estimates are floors — label the deck with `companion deck label --target-bracket` if it plays stronger',
+                );
+              }
+            }
+          }
+          if (audit.report.numericBracketFit.outcome === 'fail') {
+            mismatches.push(
+              `deck exceeds bracket ${packBracket} numeric rules: ${audit.report.numericBracketFit.reasons.join('; ')}`,
+            );
+          }
+          if (mismatches.length > 0 && !opts.allowBracketMismatch) {
+            throw invalidInput(
+              `deck "${deckRow.name}" does not match the benchmark bracket: ${mismatches.join('; ')}; ` +
+                'pass --allow-bracket-mismatch to run it anyway',
             );
           }
 

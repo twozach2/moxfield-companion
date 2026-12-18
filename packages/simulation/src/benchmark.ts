@@ -552,6 +552,7 @@ export async function runBenchmark(
     status,
     runId: run.id,
     packId: packRow.id,
+    bracket: options.pack.bracket,
     focalDeckId: options.focal.deckId,
     engineBuild: adapter.engineLocation.jarVersion ?? 'unknown',
     configDigest,

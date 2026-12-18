@@ -43,6 +43,14 @@ export const gauntletPackManifestSchema = z.strictObject({
   schemaVersion: z.literal(PACK_SCHEMA_VERSION),
   packId: z.string().min(1),
   name: z.string().min(1),
+  /**
+   * The official Commander bracket (numeric definitions live in the dated
+   * ruleset) this pack's opponents are tuned for. Benchmarks refuse to run
+   * decks outside this bracket unless explicitly overridden: a Bracket 3
+   * deck measured against a cEDH-speed pod produces inflated losses that
+   * say nothing about the deck (GAUNTLET-PLAN.md §2.2).
+   */
+  bracket: z.number().int().min(1).max(5),
   seatPolicy: gauntletSeatPolicySchema,
   scenarios: z.array(gauntletScenarioManifestSchema).min(1),
 });
@@ -64,6 +72,8 @@ export const gauntletPackSummarySchema = z.strictObject({
   digest: z.string().min(1),
   scenarioCount: z.number().int().nonnegative(),
   seatPolicy: gauntletSeatPolicySchema,
+  /** Null for packs registered before bracket gating existed (DB-only rows). */
+  bracket: z.number().int().min(1).max(5).nullable(),
   createdAt: z.iso.datetime({ offset: true }),
   /** True when the pack is registered in the local database. */
   registered: z.boolean(),
@@ -117,6 +127,8 @@ export const gauntletBenchmarkReportSchema = z.strictObject({
   status: z.enum(['complete', 'partial', 'failed']),
   runId: z.string().min(1),
   packId: z.string().min(1),
+  /** The pack's target Commander bracket (echoed from the manifest). */
+  bracket: z.number().int().min(1).max(5),
   focalDeckId: z.string().min(1),
   engineBuild: z.string().min(1),
   configDigest: z.string().min(1),

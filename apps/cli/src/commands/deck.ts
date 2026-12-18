@@ -1,5 +1,5 @@
 import type { Command } from 'commander';
-import { BOARD_ORDER, notFound, type Board } from '@moxfield-companion/domain';
+import { BOARD_ORDER, invalidInput, notFound, type Board } from '@moxfield-companion/domain';
 import type { DeckDiffReport, DeckShowReport, DeckSummary } from '@moxfield-companion/contracts';
 import { diffRevisionSlots, printingLabel } from '@moxfield-companion/analysis';
 import {
@@ -12,9 +12,11 @@ import {
 import type { DatabaseHandle } from '@moxfield-companion/storage';
 import {
   findPreviousRevisionId,
+  getDeckMetadata,
   getRevision,
   getRevisionCards,
   listRevisionsChronologically,
+  upsertDeckMetadata,
 } from '@moxfield-companion/storage';
 import type { NormalizedCardSlot } from '@moxfield-companion/domain';
 import { print, printJson, runCommand } from '../io.js';
@@ -281,6 +283,49 @@ export function registerDeck(program: Command): void {
             `Main count (commanders + mainboard): ${diff.mainCountBefore} → ${diff.mainCountAfter}`,
           );
           print(lines.join('\n'));
+          return 0;
+        });
+      }),
+    );
+
+  deck
+    .command('label')
+    .description('Set a deck user-declared metadata (target bracket) for benchmark gating')
+    .requiredOption('--id <id>', 'deck id, "import:<localKey>", or local key')
+    .option(
+      '--target-bracket <1-5>',
+      'official Commander bracket this deck is built and tuned for (GAUNTLET-PLAN.md §2.2)',
+    )
+    .action((options) =>
+      runCommand(() => {
+        const opts = options as { id: string; targetBracket?: string };
+        let targetBracket: number | null = null;
+        if (opts.targetBracket !== undefined) {
+          const parsed = Number.parseInt(opts.targetBracket, 10);
+          if (!Number.isInteger(parsed) || parsed < 1 || parsed > 5) {
+            throw invalidInput(
+              `--target-bracket must be an integer 1-5, got "${opts.targetBracket}"`,
+            );
+          }
+          targetBracket = parsed;
+        }
+        return withDatabase(program, (handle) => {
+          const deckRow = resolveDeckRow(handle, opts.id);
+          if (!deckRow) {
+            throw notFound(`deck not found: ${opts.id}`);
+          }
+          const current = getDeckMetadata(handle.db, deckRow.id);
+          upsertDeckMetadata(handle.db, deckRow.id, {
+            familyId: current?.familyId ?? null,
+            targetBracket,
+            buildStatus: current?.buildStatus ?? 'unknown',
+            budgetCents: current?.budgetCents ?? null,
+            notes: current?.notes ?? null,
+            labels: [],
+          });
+          print(
+            `${deckRow.name}: target bracket ${targetBracket === null ? '(none)' : targetBracket}`,
+          );
           return 0;
         });
       }),

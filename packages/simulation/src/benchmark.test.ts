@@ -161,6 +161,7 @@ function runOptions(): Parameters<typeof runBenchmark>[2] {
     schemaVersion: 1,
     packId: 'pack-pilot-test',
     name: 'Pilot pack',
+    bracket: 4,
     seatPolicy: 'balanced-24-v1',
     scenarios: [
       {
