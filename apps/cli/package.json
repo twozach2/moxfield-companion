@@ -16,6 +16,7 @@
     "@moxfield-companion/domain": "workspace:*",
     "@moxfield-companion/providers": "workspace:*",
     "@moxfield-companion/storage": "workspace:*",
+    "@moxfield-companion/simulation": "workspace:*",
     "@moxfield-companion/sync": "workspace:*",
     "commander": "^14.0.0",
     "dotenv": "^17.2.0",

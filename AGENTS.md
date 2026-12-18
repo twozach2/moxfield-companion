@@ -12,6 +12,16 @@ Wizards sources; audits against them need `--allow-draft`. Update rulesets
 only via `scripts/generate-rulesets.mjs` (they carry a verified digest), never
 by hand-editing the JSON.
 
+The Commander Gauntlet extension (simulated games via a pinned Forge build)
+is specified in [GAUNTLET-PLAN.md](./GAUNTLET-PLAN.md) with Phase 0 evidence
+in [docs/gauntlet-phase0-findings.md](./docs/gauntlet-phase0-findings.md) and
+architecture decisions in [ADR-0008](./docs/adr/0008-gauntlet-simulation-on-pinned-forge.md).
+`gauntlet benchmark` fails closed unless `GAUNTLET_ENABLED=true` and
+`FORGE_HOME` point at the pinned install; read-only `gauntlet doctor` /
+`gauntlet packs list` need no gate. Never pass the engine's clock flag and
+never treat an engine warning as a game outcome: adapter watchdog and
+engine-database validation rules are in ADR-0008.
+
 ## Hard constraints
 
 - **No network access in library code or tests.** Tests run fully offline on

@@ -45,6 +45,19 @@ export function balanced24SeatOrder(trialIndex: number): number[] {
   return order;
 }
 
+/**
+ * Deterministic per-batch seed from the run's seat/seed schedule. The
+ * pinned engine build does not reproduce games from seeds (Phase 0), so
+ * this is recorded intent rather than a reproducibility guarantee: if a
+ * future engine build honors seeds, recorded schedules replay exactly.
+ */
+export function deriveGauntletSeed(runId: string, scenarioId: string, batchIndex: number): number {
+  const digest = sha256Hex(`${runId}|${scenarioId}|${batchIndex}`);
+  // First 8 hex chars -> unsigned 32-bit, then fold into signed int range.
+  const unsigned = Number.parseInt(digest.slice(0, 8), 16);
+  return unsigned | 0;
+}
+
 /** Inputs that fully determine a run's identity (GAUNTLET-PLAN.md §7.5). */
 export interface GauntletConfigDigestInput {
   packId: string;

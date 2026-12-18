@@ -56,6 +56,34 @@ all opponents have lost`), turn count, duration in ms, per-seat match counts.
      against Forge's own card database before any deck reaches the engine.
   2. The adapter must also scan worker console output for
      `An unsupported card was requested` and fail the trial batch if seen.
+- **Follow-up engine-database findings (Phase 1 integration):**
+  1. Multi-face cards are stored as the LEFT face only (`fire_ice.txt` is
+     `Name:Fire`; MDFC `icetill_explorer.txt` is `Name:Icetill Explorer`).
+     Deck lines with full `A // B` names are unsupported cards for the
+     engine; the converter emits the left face.
+  2. The card database ships as `res/cardsfolder/cardsfolder.zip`, which the
+     engine reads directly; validation reads the same archive (plus loose
+     files when present). Set codes come from `res/editions/*.txt` files
+     (named by set NAME, declaring `Code=`/`ScryfallCode=` inside).
+  3. Unknown SET codes are tolerated by the engine (it falls back to any
+     printing, no warning); unknown CARD names are dropped silently. Only
+     unknown card names block a deck.
+  4. Correction to an earlier draft of this document: the first game's log
+     DID contain unsupported-card warnings (3 cards across the 4 pilot
+     decks: the Muad'Dib commander and two MDFCs referenced by full name).
+     A later same-day batch appeared clean only because of load timing; a
+     fresh-process re-test confirmed all three cards warn every time.
+     Cross-check claims against fresh processes.
+  5. The default engine clock (120s) applies even without `-c`: one Phase 0
+     game ended with `Stopping slow match as draw` at 120s while the engine
+     still printed winner/loser lines. The adapter watchdog remains the only
+     trustworthy timeout mechanism, and outcome lines must always be read
+     together with the completion line.
+  6. Deck support sweep with the fixed validator: 33 of 37 synced decks have
+     every card name implemented in Forge 2.0.16; the gaps are three Dune
+     Universes-Beyond cards (Muad'Dib, Baron Vladimir Harkonnen, Princess
+     Irulan Corrino) and Baldin, Century Herdmaster. Decks whose commanders
+     the engine does not implement cannot be benchmarked yet.
 
 ## Deck conversion (verified)
 

@@ -12,6 +12,40 @@ export interface CompanionConfig {
   logLevel: string;
   rulesetId: string;
   rulesetsDir: string;
+  gauntlet: GauntletConfig;
+}
+
+/**
+ * Gauntlet simulation settings (GAUNTLET-PLAN.md §8). Launching the engine
+ * is a local-compute action, so it still fails closed: `gauntlet benchmark`
+ * refuses to run unless GAUNTLET_ENABLED=true, while read-only commands
+ * (doctor, packs list) work regardless.
+ */
+export interface GauntletConfig {
+  enabled: boolean;
+  /** Pinned Forge install directory (containing the desktop jar + res/). */
+  forgeHome: string;
+  /** Explicit jar override when the directory holds several builds. */
+  forgeJar: string;
+  packsDir: string;
+  runsDir: string;
+  gamesPerBatch: number;
+  timeLimitPerGameMs: number;
+  memoryMb: number;
+}
+
+export function resolveGauntletConfig(): GauntletConfig {
+  const enabled = (process.env.GAUNTLET_ENABLED ?? '').trim().toLowerCase() === 'true';
+  return {
+    enabled,
+    forgeHome: (process.env.FORGE_HOME ?? '').trim(),
+    forgeJar: (process.env.FORGE_JAR ?? '').trim(),
+    packsDir: (process.env.GAUNTLET_PACKS_DIR ?? '').trim() || 'data/gauntlet/packs',
+    runsDir: (process.env.GAUNTLET_RUNS_DIR ?? '').trim() || 'data/gauntlet/runs',
+    gamesPerBatch: envInt('GAUNTLET_GAMES_PER_BATCH', 50),
+    timeLimitPerGameMs: envInt('GAUNTLET_TIME_LIMIT_PER_GAME_MS', 120_000),
+    memoryMb: envInt('FORGE_MEMORY_MB', 4096),
+  };
 }
 
 /** Provider flags that must stay false until their milestone is implemented. */
@@ -128,5 +162,12 @@ export function loadConfig(dbPathOverride?: string): CompanionConfig {
   const logLevel = (process.env.LOG_LEVEL ?? '').trim() || 'info';
   const rulesetId = (process.env.RULESET_ID ?? '').trim() || 'commander-2026-12-14';
   const rulesetsDir = (process.env.RULESETS_DIR ?? '').trim() || 'rulesets';
-  return { databasePath, exportDir, logLevel, rulesetId, rulesetsDir };
+  return {
+    databasePath,
+    exportDir,
+    logLevel,
+    rulesetId,
+    rulesetsDir,
+    gauntlet: resolveGauntletConfig(),
+  };
 }

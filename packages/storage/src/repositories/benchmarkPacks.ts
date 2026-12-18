@@ -1,5 +1,4 @@
 import { eq } from 'drizzle-orm';
-import { newId } from '@moxfield-companion/domain';
 import type { DbExecutor } from '../db.js';
 import { asExecutor } from '../db.js';
 import type { BenchmarkPackRow, BenchmarkScenarioRow } from '../schema.js';

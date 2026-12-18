@@ -52,6 +52,11 @@ export type GauntletScenarioManifest = z.infer<typeof gauntletScenarioManifestSc
 export type GauntletOutcome = z.infer<typeof gauntletOutcomeSchema>;
 export type GauntletArchetype = z.infer<typeof gauntletArchetypeSchema>;
 export type SnapshotRef = z.infer<typeof snapshotRefSchema>;
+export type GauntletPackSummary = z.infer<typeof gauntletPackSummarySchema>;
+export type GauntletPacksListReport = z.infer<typeof gauntletPacksListReportSchema>;
+export type GauntletDoctorReport = z.infer<typeof gauntletDoctorReportSchema>;
+export type GauntletArchetypeSummary = z.infer<typeof gauntletArchetypeSummarySchema>;
+export type GauntletBenchmarkReport = z.infer<typeof gauntletBenchmarkReportSchema>;
 
 export const gauntletPackSummarySchema = z.strictObject({
   packId: z.string().min(1),
@@ -60,6 +65,8 @@ export const gauntletPackSummarySchema = z.strictObject({
   scenarioCount: z.number().int().nonnegative(),
   seatPolicy: gauntletSeatPolicySchema,
   createdAt: z.iso.datetime({ offset: true }),
+  /** True when the pack is registered in the local database. */
+  registered: z.boolean(),
 });
 
 export const gauntletPacksListReportSchema = z.strictObject({
@@ -76,6 +83,8 @@ export const gauntletDoctorEngineSchema = z.strictObject({
   build: z.string().min(1).nullable(),
   probe: z.enum(['ok', 'unavailable', 'failed']),
   detail: z.string().nullable(),
+  /** Engine card-database size from the deep probe (null when not probed). */
+  cardFiles: z.number().int().nonnegative().nullable(),
 });
 
 export const gauntletDoctorReportSchema = z.strictObject({

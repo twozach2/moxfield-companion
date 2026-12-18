@@ -1,4 +1,5 @@
 # Moxfield Companion — Commander Gauntlet
+
 ## Product specification and implementation plan
 
 **Status:** Proposed extension to the existing Moxfield Companion PLAN.md  
@@ -53,13 +54,13 @@ Do not present an untested deck as a 0% win-rate deck. Mark a result from an old
 
 Present a deliberately simple dialog.
 
-| Preset | Games per archetype | Total for six archetypes | Intended use |
-|---|---:|---:|---|
-| Smoke test | 20 | 120 | Validate deck load and engine behavior |
-| Quick | 100 | 600 | Early feedback or rough screening |
-| Standard (default) | 1,000 | 6,000 | Meaningful per-deck benchmark |
-| Deep | 2,000 | 12,000 | Investigate close matchups |
-| Extended | 5,000 | 30,000 | Narrower sampling uncertainty |
+| Preset             | Games per archetype | Total for six archetypes | Intended use                           |
+| ------------------ | ------------------: | -----------------------: | -------------------------------------- |
+| Smoke test         |                  20 |                      120 | Validate deck load and engine behavior |
+| Quick              |                 100 |                      600 | Early feedback or rough screening      |
+| Standard (default) |               1,000 |                    6,000 | Meaningful per-deck benchmark          |
+| Deep               |               2,000 |                   12,000 | Investigate close matchups             |
+| Extended           |               5,000 |                   30,000 | Narrower sampling uncertainty          |
 
 Allow a custom games-per-archetype value. Select a versioned benchmark pack, normally the one matching the intended play environment. The default for Zach's tuned Commander decks should be a reviewed high-power / Bracket 4 pack, not cEDH unless selected separately.
 
@@ -71,12 +72,12 @@ A single **Run gauntlet for all decks** action queues valid current revisions, c
 
 Example library view:
 
-| Deck | Coverage | Overall | Aggro | Control | Combo | Stax | Midrange | Graveyard |
-|---|---|---|---|---|---|---|---|---|
-| Muad'Dib | 6,000 / 6,000 | Available | Result | Result | Result | Result | Result | Result |
-| K'rrik | 2,100 / 6,000 | Provisional | Result | Result | Running | Queued | Queued | Queued |
-| Thrasios / Silas | Queued | — | — | — | — | — | — | — |
-| Ingris Stingerquill | Needs review | — | — | — | — | — | — | — |
+| Deck                | Coverage      | Overall     | Aggro  | Control | Combo   | Stax   | Midrange | Graveyard |
+| ------------------- | ------------- | ----------- | ------ | ------- | ------- | ------ | -------- | --------- |
+| Muad'Dib            | 6,000 / 6,000 | Available   | Result | Result  | Result  | Result | Result   | Result    |
+| K'rrik              | 2,100 / 6,000 | Provisional | Result | Result  | Running | Queued | Queued   | Queued    |
+| Thrasios / Silas    | Queued        | —           | —      | —       | —       | —      | —        | —         |
+| Ingris Stingerquill | Needs review  | —           | —      | —       | —       | —      | —        | —         |
 
 These rows are a UI illustration, not simulated results. No actual trials have been performed for this document.
 
@@ -88,14 +89,14 @@ The collection page should show **unique completed games** per deck, not the agg
 
 ### 3.1 Initial archetypes
 
-| Archetype | What it tests | Expected opponent behavior |
-|---|---|---|
-| Aggro | Early pressure, defensive interaction, survival | Deploy threats and attack aggressively |
-| Midrange / value | Long-term resource generation and incremental advantage | Develop mana, establish engines, trade resources |
-| Control | Resilience to removal, counters and board resets | Hold interaction and disrupt threats |
-| Combo | Speed, ability to disrupt wins, recovery | Assemble and attempt executable winning lines |
-| Stax / tax | Ability to function under resource restrictions | Deploy restrictive permanents and leverage them |
-| Graveyard / reanimator | Recursion, graveyard disruption and resilience | Develop graveyard value and reanimate threats |
+| Archetype              | What it tests                                           | Expected opponent behavior                       |
+| ---------------------- | ------------------------------------------------------- | ------------------------------------------------ |
+| Aggro                  | Early pressure, defensive interaction, survival         | Deploy threats and attack aggressively           |
+| Midrange / value       | Long-term resource generation and incremental advantage | Develop mana, establish engines, trade resources |
+| Control                | Resilience to removal, counters and board resets        | Hold interaction and disrupt threats             |
+| Combo                  | Speed, ability to disrupt wins, recovery                | Assemble and attempt executable winning lines    |
+| Stax / tax             | Ability to function under resource restrictions         | Deploy restrictive permanents and leverage them  |
+| Graveyard / reanimator | Recursion, graveyard disruption and resilience          | Develop graveyard value and reanimate threats    |
 
 Later additions might include Voltron, tokens, infect, aristocrats, or a mixed-pod benchmark. Do not start with a dozen archetypes or several incompatible power bands. Six differentiated matchups are enough to validate the product.
 
@@ -233,11 +234,11 @@ Do not promise an elapsed time before an actual benchmark. The limiting factor i
 
 Illustrative ideal times with eight continuously utilized workers:
 
-| Mean wall seconds per game per worker | Aggregate games/hour | 6,000 games | 222,000 games |
-|---:|---:|---:|---:|
-| 1 | 28,800 | 12.5 min | 7.7 hr |
-| 5 | 5,760 | 62.5 min | 38.5 hr |
-| 30 | 960 | 6.25 hr | 231.3 hr (~9.6 days) |
+| Mean wall seconds per game per worker | Aggregate games/hour | 6,000 games |        222,000 games |
+| ------------------------------------: | -------------------: | ----------: | -------------------: |
+|                                     1 |               28,800 |    12.5 min |               7.7 hr |
+|                                     5 |                5,760 |    62.5 min |              38.5 hr |
+|                                    30 |                  960 |     6.25 hr | 231.3 hr (~9.6 days) |
 
 These are arithmetic scenarios, **not measured Forge performance**. They assume no startup, contention, retry, scheduling or persistence overhead, and the same average duration across matches. Actual throughput may be significantly lower.
 
@@ -249,17 +250,17 @@ Display useful provisional ETAs per deck and across the collection, with a rolli
 
 ### 5.3 Priority order for optimization
 
-| Priority | Optimization | Rationale |
-|---|---|---|
-| P0 | Multi-game batches in one JVM invocation | Avoid thousands of JVM launches |
-| P0 | Independent parallel engine processes | Exploit CPU cores without sharing mutable game state |
-| P0 | Local immutable deck/card resources | No network or repeated Moxfield data retrieval in the hot path |
-| P0 | Compact output and buffered writes | Keep logs and SQLite from dominating game execution |
-| P0 | Resume by unique trial identity | Never waste a completed test after an interruption |
-| P1 | Persistent warm workers | Reduce repeated startup and resource initialization if measured to help |
-| P1 | Group compatible jobs by pack and scenario | Reuse initialized static resources, not mutable game state |
-| P1 | Tune worker and batch sizes from measured throughput | Avoid CPU contention, memory exhaustion or poor load balance |
-| P2 | Optimize proven engine bottlenecks | Only after profiling shows material value |
+| Priority | Optimization                                         | Rationale                                                               |
+| -------- | ---------------------------------------------------- | ----------------------------------------------------------------------- |
+| P0       | Multi-game batches in one JVM invocation             | Avoid thousands of JVM launches                                         |
+| P0       | Independent parallel engine processes                | Exploit CPU cores without sharing mutable game state                    |
+| P0       | Local immutable deck/card resources                  | No network or repeated Moxfield data retrieval in the hot path          |
+| P0       | Compact output and buffered writes                   | Keep logs and SQLite from dominating game execution                     |
+| P0       | Resume by unique trial identity                      | Never waste a completed test after an interruption                      |
+| P1       | Persistent warm workers                              | Reduce repeated startup and resource initialization if measured to help |
+| P1       | Group compatible jobs by pack and scenario           | Reuse initialized static resources, not mutable game state              |
+| P1       | Tune worker and batch sizes from measured throughput | Avoid CPU contention, memory exhaustion or poor load balance            |
+| P2       | Optimize proven engine bottlenecks                   | Only after profiling shows material value                               |
 
 No GPU requirement, cloud cluster, or Kubernetes system is necessary to validate this design. Start on one machine. Java game-state search and rules execution should be measured as CPU/memory workloads; GPU acceleration is not an assumed solution.
 
@@ -343,30 +344,30 @@ A planning estimate: 222,000 terminal records averaging 0.5–2 KB of payload am
 
 The existing TypeScript/pnpm monorepo uses separated domain, contracts, storage, sync, provider and analysis packages; local SQLite/Drizzle storage; immutable revisions; and pure analysis functions. Extend those boundaries rather than starting a second application.
 
-| Existing/new boundary | Responsibilities |
-|---|---|
-| packages/domain | Trial/run identity, status transitions, outcome semantics, pack configuration |
-| packages/contracts | Zod-validated run requests, capability reports, events, report contracts |
-| packages/storage | Migrations, durable queue, leases, immutable results, batch aggregation checkpoints |
-| packages/analysis | Pure matchup calculations, uncertainty, compatible comparisons |
-| packages/simulation (new) | Engine adapter, deck conversion, subprocess lifecycle, scheduling, telemetry parsing |
-| apps/cli | Local operational commands, enqueue, worker controls, reporting |
-| App's user interface when available | Deck Gauntlet panel, collection matrix, job progress |
+| Existing/new boundary               | Responsibilities                                                                     |
+| ----------------------------------- | ------------------------------------------------------------------------------------ |
+| packages/domain                     | Trial/run identity, status transitions, outcome semantics, pack configuration        |
+| packages/contracts                  | Zod-validated run requests, capability reports, events, report contracts             |
+| packages/storage                    | Migrations, durable queue, leases, immutable results, batch aggregation checkpoints  |
+| packages/analysis                   | Pure matchup calculations, uncertainty, compatible comparisons                       |
+| packages/simulation (new)           | Engine adapter, deck conversion, subprocess lifecycle, scheduling, telemetry parsing |
+| apps/cli                            | Local operational commands, enqueue, worker controls, reporting                      |
+| App's user interface when available | Deck Gauntlet panel, collection matrix, job progress                                 |
 
 Adjust exact package names and dependency graph to repository conventions during implementation. The simulation package is an I/O boundary; keep subprocesses and database calls out of pure analysis logic. The scheduler may depend on abstract storage interfaces and concrete adapters at composition boundaries.
 
 ### 6.1 Suggested tables
 
-| Table | Important fields |
-|---|---|
-| benchmark_packs | id, version, immutable manifest digest, rules profile, createdAt |
-| benchmark_scenarios | packId, scenarioId, archetype, opponent snapshot IDs and hashes |
-| gauntlet_runs | id, deckId, revisionId, functionalHash, configurationDigest, requestedGames, engineBuild, pilotProfile, state, timestamps |
-| gauntlet_trials | runId, scenarioId, trialIndex, seatOrder, actualStartingPlayer, seed (nullable), slotState, terminalOutcome, winnerSlot, turnCount, durationMs, endReason |
-| gauntlet_attempts | trial identity, attemptId, workerId, start/end times, outcome or failure reason |
-| gauntlet_batches | batchId, runId, scenarioId, leaseOwner, leaseExpiry, heartbeatAt, state |
-| gauntlet_support_reports | configurationDigest, rules support, pilot validation, warnings |
-| gauntlet_summaries | per-scenario and overall derived counts, covered sample size, computation version (optional cache) |
+| Table                    | Important fields                                                                                                                                          |
+| ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| benchmark_packs          | id, version, immutable manifest digest, rules profile, createdAt                                                                                          |
+| benchmark_scenarios      | packId, scenarioId, archetype, opponent snapshot IDs and hashes                                                                                           |
+| gauntlet_runs            | id, deckId, revisionId, functionalHash, configurationDigest, requestedGames, engineBuild, pilotProfile, state, timestamps                                 |
+| gauntlet_trials          | runId, scenarioId, trialIndex, seatOrder, actualStartingPlayer, seed (nullable), slotState, terminalOutcome, winnerSlot, turnCount, durationMs, endReason |
+| gauntlet_attempts        | trial identity, attemptId, workerId, start/end times, outcome or failure reason                                                                           |
+| gauntlet_batches         | batchId, runId, scenarioId, leaseOwner, leaseExpiry, heartbeatAt, state                                                                                   |
+| gauntlet_support_reports | configurationDigest, rules support, pilot validation, warnings                                                                                            |
+| gauntlet_summaries       | per-scenario and overall derived counts, covered sample size, computation version (optional cache)                                                        |
 
 Use the database's existing ID/timestamp conventions. Summaries are derived; raw trial outcomes are authoritative. Prefer normalized rows where needed for recovery and indexes; do not create an event-sourced game engine or an elaborate distributed database.
 
@@ -435,15 +436,15 @@ A proposed reliable-results gate is at least 95% resolved coverage, adequate per
 
 Example hypothetical report, assuming all 1,000 assigned slots per archetype resolved. These numbers are deliberately illustrative; they are NOT observed results for any deck.
 
-| Matchup | Wins | Losses | Draws | Win rate | Interpretation |
-|---|---:|---:|---:|---:|---|
-| Aggro | 168 | 820 | 12 | 16.8% | Lower observed performance |
-| Midrange | 310 | 671 | 19 | 31.0% | Higher observed performance |
-| Control | 352 | 625 | 23 | 35.2% | Higher observed performance |
-| Combo | 202 | 791 | 7 | 20.2% | Lower observed performance |
-| Stax | 147 | 813 | 40 | 14.7% | Lower observed performance |
-| Graveyard | 275 | 709 | 16 | 27.5% | Near overall result |
-| **Total** | **1,454** | **4,429** | **117** | **24.2%** | Six fixed scenarios |
+| Matchup   |      Wins |    Losses |   Draws |  Win rate | Interpretation              |
+| --------- | --------: | --------: | ------: | --------: | --------------------------- |
+| Aggro     |       168 |       820 |      12 |     16.8% | Lower observed performance  |
+| Midrange  |       310 |       671 |      19 |     31.0% | Higher observed performance |
+| Control   |       352 |       625 |      23 |     35.2% | Higher observed performance |
+| Combo     |       202 |       791 |       7 |     20.2% | Lower observed performance  |
+| Stax      |       147 |       813 |      40 |     14.7% | Lower observed performance  |
+| Graveyard |       275 |       709 |      16 |     27.5% | Near overall result         |
+| **Total** | **1,454** | **4,429** | **117** | **24.2%** | Six fixed scenarios         |
 
 Use the arithmetic mean of scenario win rates for the standard overall score when all six archetypes are eligible. With equal resolved samples this equals the pooled win rate; when coverage differs they can diverge. Display pooled counts and distinguish pooled from equal-weight rates. Do not rank decks with materially incomplete scenario coverage as if they had performed a full gauntlet.
 
@@ -454,6 +455,7 @@ Avoid arbitrary "B4 score = 87" or declaring a tiny difference significant solel
 ### 7.4 Additional diagnostics (only if instrumented)
 
 Useful counts derived from events:
+
 - Commander cast, removed, or recast.
 - Turn of first meaningful engine or threat.
 - Turn of focal victory/defeat and elimination type.
@@ -644,17 +646,17 @@ A collection-scale run additionally supports durable queueing, safe concurrency,
 
 ## 12. Risks and non-negotiable safeguards
 
-| Risk | Response |
-|---|---|
-| A pilot cannot execute key combos | Validate representative lines; mark pilot-limited reports, avoid confident conclusions |
-| Newly released card not supported | Fail explicit validation; add engine support or defer affected deck |
-| Control/stax creates excessive long games | Record timeouts separately; profile and review caps, never count them as losses |
-| Many simulated games falsely suggest certainty | Show coverage, intervals, engine limitations and benchmark specificity |
-| Collection run overwhelms computer | Resource-aware process limits, backpressure, background mode, pause/resume |
-| Crash inflates results or loses work | Unique slots, immutable outcomes, atomic writes, leases and retry history |
-| Pack changes invalidate comparisons | Immutable versions and configuration-based comparability |
-| Data access escalates beyond permission | Local cached decks only; preserve existing upstream access policy |
-| Premature complexity slows development | One engine, six scenarios, sequential games per isolated worker, tiny result contract |
+| Risk                                           | Response                                                                               |
+| ---------------------------------------------- | -------------------------------------------------------------------------------------- |
+| A pilot cannot execute key combos              | Validate representative lines; mark pilot-limited reports, avoid confident conclusions |
+| Newly released card not supported              | Fail explicit validation; add engine support or defer affected deck                    |
+| Control/stax creates excessive long games      | Record timeouts separately; profile and review caps, never count them as losses        |
+| Many simulated games falsely suggest certainty | Show coverage, intervals, engine limitations and benchmark specificity                 |
+| Collection run overwhelms computer             | Resource-aware process limits, backpressure, background mode, pause/resume             |
+| Crash inflates results or loses work           | Unique slots, immutable outcomes, atomic writes, leases and retry history              |
+| Pack changes invalidate comparisons            | Immutable versions and configuration-based comparability                               |
+| Data access escalates beyond permission        | Local cached decks only; preserve existing upstream access policy                      |
+| Premature complexity slows development         | One engine, six scenarios, sequential games per isolated worker, tiny result contract  |
 
 ## 13. Implementation handoff
 

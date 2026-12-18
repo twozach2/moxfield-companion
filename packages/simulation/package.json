@@ -1,0 +1,23 @@
+{
+  "name": "@moxfield-companion/simulation",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./dist/index.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@moxfield-companion/contracts": "workspace:*",
+    "@moxfield-companion/domain": "workspace:*",
+    "@moxfield-companion/storage": "workspace:*"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.0"
+  }
+}

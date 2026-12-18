@@ -33,6 +33,9 @@ interface DeckAuditOutcome {
   skippedReason: string | null;
 }
 
+/** Shared with the gauntlet command's benchmark eligibility gate. */
+export { type DeckAuditOutcome, auditDeckRow };
+
 function auditedFace(row: ResolvedCatalogCard['faces'][number]): AuditedFace {
   return {
     name: row.name,

@@ -6,6 +6,7 @@
     { "path": "packages/storage" },
     { "path": "packages/providers" },
     { "path": "packages/sync" },
+    { "path": "packages/simulation" },
     { "path": "packages/analysis" },
     { "path": "apps/cli" }
   ]
