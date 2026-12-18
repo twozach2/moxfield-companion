@@ -6,16 +6,16 @@ No repository code was written; all work used scratch files outside the repo.
 
 ## Pinned engine
 
-| Item | Value |
-| --- | --- |
-| Engine | Forge (Card-Forge) desktop build |
-| Pinned release | `forge-2.0.16` "Star Trek Release" (2026-11-11, latest stable; daily snapshots are prereleases and were rejected) |
-| Installed at | `~/tools/forge/2.0.16/` (outside the repo; never bundled) |
-| Artifact | `forge-installer-2.0.16.tar.bz2` (301,074,823 bytes) |
-| SHA-256 | `feb1338c2f4a8c62e9289b6270caa7fcc38f2441d5ec4d7cff237c2c1a3b15d0` |
-| Runtime | Java 21 (Corretto 21.0.9), works unmodified; build targets Java 17 |
-| Invocation | `java -Xmx4g -jar forge-gui-desktop-2.0.16-jar-with-dependencies.jar sim -f Commander -D <dir> -d <deck.dck ...> -n <N> -q` |
-| Card database | `res/cardsfolder` ships in the bundle; 34,495 cards load locally, no network |
+| Item           | Value                                                                                                                       |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| Engine         | Forge (Card-Forge) desktop build                                                                                            |
+| Pinned release | `forge-2.0.16` "Star Trek Release" (2026-11-11, latest stable; daily snapshots are prereleases and were rejected)           |
+| Installed at   | `~/tools/forge/2.0.16/` (outside the repo; never bundled)                                                                   |
+| Artifact       | `forge-installer-2.0.16.tar.bz2` (301,074,823 bytes)                                                                        |
+| SHA-256        | `feb1338c2f4a8c62e9289b6270caa7fcc38f2441d5ec4d7cff237c2c1a3b15d0`                                                          |
+| Runtime        | Java 21 (Corretto 21.0.9), works unmodified; build targets Java 17                                                          |
+| Invocation     | `java -Xmx4g -jar forge-gui-desktop-2.0.16-jar-with-dependencies.jar sim -f Commander -D <dir> -d <deck.dck ...> -n <N> -q` |
+| Card database  | `res/cardsfolder` ships in the bundle; 34,495 cards load locally, no network                                                |
 
 ## Verified simulation behavior (empirical)
 
@@ -24,7 +24,7 @@ No repository code was written; all work used scratch files outside the repo.
   per-seat outcome lines, exit 0.
 - **Per-game recordable facts** (from `-q` console + full log): winner and win
   reason per seat (`has lost because life total reached 0`, `has won because
-  all opponents have lost`), turn count, duration in ms, per-seat match counts.
+all opponents have lost`), turn count, duration in ms, per-seat match counts.
   These are exactly the trial-record fields the plan requires.
 - **Outcome classes observed**: win and loss by life total. Natural draws and
   errors were not observed in 12 games; the adapter watchdog (below) owns the
@@ -34,11 +34,21 @@ No repository code was written; all work used scratch files outside the repo.
   after 5s by declaring all three opponents "lost" and fabricating a winner.
   Timeouts must be enforced by the adapter with its own wall-clock watchdog
   that kills the worker and records a genuine timeout.
-- **Seeds are not controllable or recorded.** No seed flag in `SimulateMatch`
-  (class strings + docs checked); no seed lines in logs. Plan's fallback
-  applies: unseeded runs with diversity from engine randomness. Seat balance
-  must come solely from the adapter's seat-policy rotation; start player is
-  not observable in sim logs.
+- **Seeds exist but do not reproduce games.** The binary's usage (obtained by
+  running `sim` with no decks — itself a useful 4.7s probe that prints the
+  build banner and full flag reference) reveals undocumented flags beyond
+  `docs/AI.md`: `-S` (RNG seed), `-a` (AI profile per player), `mc` (Monte
+  Carlo refinement, off by default in sim). Empirically `-S` does NOT make
+  runs reproducible: the same seed twice produced different winners, turn
+  counts and durations (AI decisions and threading remain nondeterministic).
+  Consequence: no reproducibility via seeds in this build. The adapter still
+  passes derived per-trial seeds (harmless; meaningful if a future build
+  fixes determinism), and seat balance comes from the adapter's seat-policy
+  rotation; start player is not observable in sim logs.
+- **AI profile and Monte Carlo knobs are out of scope for the benchmark:**
+  `-a` changes AI strength (changing the thing measured), `mc` deepens search
+  and slows games. Both stay off/default; recorded in the config digest via
+  the engine build string.
 - **Forge silently drops unknown cards.** A deck containing a bogus card
   produced only `An unsupported card was requested: ...` on stderr, then ran a
   degenerate "game" to completion with exit 0. Consequences:
@@ -69,13 +79,13 @@ Name=Muad'Dib
 
 ## Measured throughput and memory (4-player Commander, one pod, one JVM)
 
-| Measurement | Value |
-| --- | --- |
-| First game (cold JVM) | 11.9s |
-| 10-game batch wall | 409s (40.9s/game avg) |
-| Per-game range | 6.2s – 120s (high variance; game 1 includes JIT warmup) |
-| Peak RSS | 1.24 GB per JVM worker at `-Xmx4g` |
-| CPU | user 572s over 409s wall (some internal parallelism) |
+| Measurement           | Value                                                   |
+| --------------------- | ------------------------------------------------------- |
+| First game (cold JVM) | 11.9s                                                   |
+| 10-game batch wall    | 409s (40.9s/game avg)                                   |
+| Per-game range        | 6.2s – 120s (high variance; game 1 includes JIT warmup) |
+| Peak RSS              | 1.24 GB per JVM worker at `-Xmx4g`                      |
+| CPU                   | user 572s over 409s wall (some internal parallelism)    |
 
 Extrapolation for the plan's standard run (6,000 games/deck, homogeneous pods,
 one fixed focal deck): ~2.4 hours of aggregate game time per deck at the

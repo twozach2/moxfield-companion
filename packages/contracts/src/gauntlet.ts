@@ -1,0 +1,118 @@
+import { z } from 'zod';
+import { REPORT_SCHEMA_VERSION } from './version.js';
+
+/** Shared schema version for gauntlet manifests (GAUNTLET-PLAN.md §6.1). */
+export const PACK_SCHEMA_VERSION = 1;
+
+/** The six benchmark archetypes (GAUNTLET-PLAN.md §5.2). */
+export const GAUNTLET_ARCHETYPES = [
+  'aggro',
+  'midrange',
+  'control',
+  'combo',
+  'stax',
+  'graveyard',
+] as const;
+
+export const gauntletArchetypeSchema = z.enum(GAUNTLET_ARCHETYPES);
+
+/**
+ * Seat policy applied to every trial: deck order rotates across trials so no
+ * deck systematically holds the advantage seat. `balanced-24-v1` covers all
+ * 4! permutations in a 24-game cycle (GAUNTLET-PLAN.md §6.1).
+ */
+export const gauntletSeatPolicySchema = z.literal('balanced-24-v1');
+
+/** Terminal game classes (GAUNTLET-PLAN.md §5.6); kept separate, never merged. */
+export const gauntletOutcomeSchema = z.enum(['win', 'loss', 'draw', 'timeout', 'error']);
+
+export const snapshotRefSchema = z.strictObject({
+  deckId: z.string().min(1),
+  revisionId: z.string().min(1),
+  functionalHash: z.string().regex(/^[0-9a-f]{64}$/),
+});
+
+export const gauntletScenarioManifestSchema = z.strictObject({
+  slug: z.string().regex(/^[a-z0-9]+(-[a-z0-9]+)*$/),
+  archetype: gauntletArchetypeSchema,
+  /** Exactly three opponent decks per scenario; the focal deck is the fourth seat. */
+  opponents: z.array(snapshotRefSchema).length(3),
+});
+
+export const gauntletPackManifestSchema = z.strictObject({
+  schemaVersion: z.literal(PACK_SCHEMA_VERSION),
+  packId: z.string().min(1),
+  name: z.string().min(1),
+  seatPolicy: gauntletSeatPolicySchema,
+  scenarios: z.array(gauntletScenarioManifestSchema).min(1),
+});
+
+export type GauntletPackManifest = z.infer<typeof gauntletPackManifestSchema>;
+export type GauntletScenarioManifest = z.infer<typeof gauntletScenarioManifestSchema>;
+export type GauntletOutcome = z.infer<typeof gauntletOutcomeSchema>;
+export type GauntletArchetype = z.infer<typeof gauntletArchetypeSchema>;
+export type SnapshotRef = z.infer<typeof snapshotRefSchema>;
+
+export const gauntletPackSummarySchema = z.strictObject({
+  packId: z.string().min(1),
+  name: z.string().min(1),
+  digest: z.string().min(1),
+  scenarioCount: z.number().int().nonnegative(),
+  seatPolicy: gauntletSeatPolicySchema,
+  createdAt: z.iso.datetime({ offset: true }),
+});
+
+export const gauntletPacksListReportSchema = z.strictObject({
+  schemaVersion: z.literal(REPORT_SCHEMA_VERSION),
+  command: z.literal('gauntlet-packs-list'),
+  ok: z.boolean(),
+  packs: z.array(gauntletPackSummarySchema),
+  warnings: z.array(z.string()),
+});
+
+export const gauntletDoctorEngineSchema = z.strictObject({
+  home: z.string().min(1).nullable(),
+  jar: z.string().min(1).nullable(),
+  build: z.string().min(1).nullable(),
+  probe: z.enum(['ok', 'unavailable', 'failed']),
+  detail: z.string().nullable(),
+});
+
+export const gauntletDoctorReportSchema = z.strictObject({
+  schemaVersion: z.literal(REPORT_SCHEMA_VERSION),
+  command: z.literal('gauntlet-doctor'),
+  ok: z.boolean(),
+  enabled: z.boolean(),
+  engine: gauntletDoctorEngineSchema,
+  packsDir: z.string().min(1),
+  registeredPacks: z.number().int().nonnegative(),
+  warnings: z.array(z.string()),
+});
+
+export const gauntletArchetypeSummarySchema = z.strictObject({
+  archetype: gauntletArchetypeSchema,
+  requested: z.number().int().nonnegative(),
+  resolved: z.number().int().nonnegative(),
+  wins: z.number().int().nonnegative(),
+  losses: z.number().int().nonnegative(),
+  draws: z.number().int().nonnegative(),
+  timeouts: z.number().int().nonnegative(),
+  errors: z.number().int().nonnegative(),
+  wallMs: z.number().int().nonnegative(),
+});
+
+export const gauntletBenchmarkReportSchema = z.strictObject({
+  schemaVersion: z.literal(REPORT_SCHEMA_VERSION),
+  command: z.literal('gauntlet-benchmark'),
+  ok: z.boolean(),
+  status: z.enum(['complete', 'partial', 'failed']),
+  runId: z.string().min(1),
+  packId: z.string().min(1),
+  focalDeckId: z.string().min(1),
+  engineBuild: z.string().min(1),
+  configDigest: z.string().min(1),
+  gamesPerArchetype: z.number().int().positive(),
+  archetypes: z.array(gauntletArchetypeSummarySchema),
+  wallMs: z.number().int().nonnegative(),
+  warnings: z.array(z.string()),
+});

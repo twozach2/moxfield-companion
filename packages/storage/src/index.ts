@@ -5,5 +5,7 @@ export * from './repositories/revisions.js';
 export * from './repositories/observations.js';
 export * from './repositories/settings.js';
 export * from './repositories/syncRuns.js';
+export * from './repositories/benchmarkPacks.js';
+export * from './repositories/gauntletRuns.js';
 export * from './catalog/import.js';
 export * from './catalog/resolve.js';

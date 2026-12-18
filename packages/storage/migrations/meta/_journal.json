@@ -22,6 +22,13 @@
       "when": 1797542725048,
       "tag": "0002_stormy_rattler",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1797552734033,
+      "tag": "0003_common_nova",
+      "breakpoints": true
     }
   ]
 }

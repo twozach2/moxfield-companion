@@ -254,6 +254,147 @@ export const catalogPrintings = sqliteTable(
   ],
 );
 
+/**
+ * Commander Gauntlet benchmark storage (GAUNTLET-PLAN.md §7). Packs and
+ * scenarios are immutable, versioned manifests; a run records what actually
+ * executed; each trial is one simulated game and is the unit of analysis.
+ */
+export const benchmarkPacks = sqliteTable(
+  'benchmark_packs',
+  {
+    /** Deterministic manifest id (`pack:<slug>:<digest prefix>`), not a row id. */
+    id: text('id').primaryKey(),
+    name: text('name').notNull(),
+    /** sha256 over the manifest's canonical JSON; identity of the pack content. */
+    digest: text('digest').notNull(),
+    scenarioCount: integer('scenario_count').notNull().default(0),
+    seatPolicy: text('seat_policy').notNull(),
+    createdAt: text('created_at').notNull(),
+  },
+  (t) => [uniqueIndex('benchmark_packs_digest_uq').on(t.digest)],
+);
+
+export const benchmarkScenarios = sqliteTable(
+  'benchmark_scenarios',
+  {
+    id: text('id').primaryKey(),
+    packId: text('pack_id')
+      .notNull()
+      .references(() => benchmarkPacks.id, { onDelete: 'cascade' }),
+    /** Stable slug within the pack (e.g. `aggro-1`); duplicated only across packs. */
+    slug: text('slug').notNull(),
+    /** aggro | midrange | control | combo | stax | graveyard. */
+    archetype: text('archetype').notNull(),
+    /** Three opponent deck ids from the local archive, in manifest order. */
+    opponentDeckIdsJson: text('opponent_deck_ids_json').notNull(),
+    /** Opponent snapshot identity: [{deckId, revisionId, functionalHash}]. */
+    opponentsJson: text('opponents_json').notNull(),
+    createdAt: text('created_at').notNull(),
+  },
+  (t) => [
+    uniqueIndex('benchmark_scenarios_pack_slug_uq').on(t.packId, t.slug),
+    index('benchmark_scenarios_pack_idx').on(t.packId),
+    index('benchmark_scenarios_archetype_idx').on(t.archetype),
+  ],
+);
+
+export const gauntletRuns = sqliteTable(
+  'gauntlet_runs',
+  {
+    id: text('id').primaryKey(),
+    packId: text('pack_id')
+      .notNull()
+      .references(() => benchmarkPacks.id, { onDelete: 'restrict' }),
+    /** Focal deck under test; null only if a later phase supports --all runs. */
+    focalDeckId: text('focal_deck_id').references(() => decks.id, { onDelete: 'set null' }),
+    focalRevisionId: text('focal_revision_id').references(() => deckRevisions.id, {
+      onDelete: 'set null',
+    }),
+    /** Functional hash snapshot of the focal deck at run start. */
+    focalFunctionalHash: text('focal_functional_hash'),
+    requestedGamesPerArchetype: integer('requested_games_per_archetype').notNull(),
+    /** Digest binding the run to its exact inputs (GAUNTLET-PLAN.md §7.5). */
+    configDigest: text('config_digest').notNull(),
+    engineBuild: text('engine_build').notNull(),
+    engineHome: text('engine_home').notNull(),
+    /** Ruleset id + draft allowance captured at run start. */
+    rulesProfileJson: text('rules_profile_json').notNull().default('{}'),
+    seatPolicy: text('seat_policy').notNull(),
+    /** Per-game adapter wall-clock watchdog; the engine clock flag is never used. */
+    timeLimitPerGameMs: integer('time_limit_per_game_ms'),
+    /** running | complete | partial | failed | canceled. */
+    status: text('status').notNull(),
+    startedAt: text('started_at').notNull(),
+    finishedAt: text('finished_at'),
+    errorCode: text('error_code'),
+    message: text('message'),
+  },
+  (t) => [
+    index('gauntlet_runs_pack_idx').on(t.packId),
+    index('gauntlet_runs_status_idx').on(t.status),
+  ],
+);
+
+export const gauntletTrials = sqliteTable(
+  'gauntlet_trials',
+  {
+    id: text('id').primaryKey(),
+    runId: text('run_id')
+      .notNull()
+      .references(() => gauntletRuns.id, { onDelete: 'cascade' }),
+    scenarioId: text('scenario_id')
+      .notNull()
+      .references(() => benchmarkScenarios.id, { onDelete: 'restrict' }),
+    /** Zero-based game index within the scenario; unique per (run, scenario). */
+    trialIndex: integer('trial_index').notNull(),
+    /** Seat order this trial ran: [{seat, deckId, revisionId, functionalHash}]. */
+    seatsJson: text('seats_json').notNull(),
+    /** win | loss | draw | timeout | error. */
+    outcome: text('outcome').notNull(),
+    /** Same enum from the focal deck's perspective. */
+    focalOutcome: text('focal_outcome'),
+    winnerSeat: integer('winner_seat'),
+    turns: integer('turns'),
+    durationMs: integer('duration_ms'),
+    startedAt: text('started_at').notNull(),
+    finishedAt: text('finished_at'),
+    message: text('message'),
+  },
+  (t) => [
+    uniqueIndex('gauntlet_trials_position_uq').on(t.runId, t.scenarioId, t.trialIndex),
+    index('gauntlet_trials_run_idx').on(t.runId),
+    index('gauntlet_trials_scenario_idx').on(t.scenarioId),
+    index('gauntlet_trials_outcome_idx').on(t.outcome),
+  ],
+);
+
+export const gauntletBatches = sqliteTable(
+  'gauntlet_batches',
+  {
+    id: text('id').primaryKey(),
+    runId: text('run_id')
+      .notNull()
+      .references(() => gauntletRuns.id, { onDelete: 'cascade' }),
+    scenarioId: text('scenario_id')
+      .notNull()
+      .references(() => benchmarkScenarios.id, { onDelete: 'restrict' }),
+    /** Zero-based batch ordinal within the scenario. */
+    batchIndex: integer('batch_index').notNull(),
+    /** running | complete | failed. */
+    status: text('status').notNull(),
+    requestedGames: integer('requested_games').notNull(),
+    completedGames: integer('completed_games').notNull().default(0),
+    startedAt: text('started_at').notNull(),
+    finishedAt: text('finished_at'),
+    errorCode: text('error_code'),
+    message: text('message'),
+  },
+  (t) => [
+    uniqueIndex('gauntlet_batches_position_uq').on(t.runId, t.scenarioId, t.batchIndex),
+    index('gauntlet_batches_run_idx').on(t.runId),
+  ],
+);
+
 export type CatalogVersionRow = typeof catalogVersions.$inferSelect;
 export type CatalogCardRow = typeof catalogCards.$inferSelect;
 export type CatalogNameRow = typeof catalogNames.$inferSelect;
@@ -264,5 +405,11 @@ export type DeckMetadataRow = typeof deckMetadata.$inferSelect;
 export type DeckRevisionRow = typeof deckRevisions.$inferSelect;
 export type DeckCardRow = typeof deckCards.$inferSelect;
 export type DeckObservationRow = typeof deckObservations.$inferSelect;
+export type BenchmarkPackRow = typeof benchmarkPacks.$inferSelect;
+export type BenchmarkScenarioRow = typeof benchmarkScenarios.$inferSelect;
+export type GauntletRunRow = typeof gauntletRuns.$inferSelect;
+export type GauntletTrialRow = typeof gauntletTrials.$inferSelect;
+export type GauntletBatchRow = typeof gauntletBatches.$inferSelect;
+
 export type SyncRunRow = typeof syncRuns.$inferSelect;
 export type SyncItemRow = typeof syncItems.$inferSelect;
