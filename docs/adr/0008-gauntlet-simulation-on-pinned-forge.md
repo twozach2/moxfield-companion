@@ -2,6 +2,20 @@
 
 Date: 2026-12-17 · Status: accepted (Phase 1) · Plan: [GAUNTLET-PLAN.md](../../GAUNTLET-PLAN.md)
 
+> **Amendment (2026-12-17, same day):** the pinned engine moved from stable
+> `forge-2.0.16` to the dated daily snapshot `2.0.17-SNAPSHOT-12.17`
+> (sha-256 `614a6923…149ae4`, build.txt `2026-12-17 18:13:41`). Reason: the
+> user's curated benchmark pack requires the Dune Universes-Beyond commanders
+> (Baron Vladimir Harkonnen in Graveyard; Muad'Dib and Princess Irulan as
+> future candidates), and 2.0.16 implements none of them. The snapshot
+> implements all three with real scripted abilities, verified by content
+> inspection and a fresh-process game. A dated snapshot is still a pin (the
+> build timestamp + sha-256 + jar name identify it exactly), and the engine
+> build remains part of every run's config digest, so trials from the two
+> builds never mix. The full Phase 0 battery was re-run against the snapshot
+> (see docs/gauntlet-phase0-findings.md); 36/37 synced decks are now fully
+> supported (only Big Butts/Baldin remains unimplemented).
+
 ## Context
 
 The companion records deck snapshots and audits them, but says nothing about

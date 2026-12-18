@@ -6,16 +6,28 @@ No repository code was written; all work used scratch files outside the repo.
 
 ## Pinned engine
 
-| Item           | Value                                                                                                                       |
-| -------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| Engine         | Forge (Card-Forge) desktop build                                                                                            |
-| Pinned release | `forge-2.0.16` "Star Trek Release" (2026-11-11, latest stable; daily snapshots are prereleases and were rejected)           |
-| Installed at   | `~/tools/forge/2.0.16/` (outside the repo; never bundled)                                                                   |
-| Artifact       | `forge-installer-2.0.16.tar.bz2` (301,074,823 bytes)                                                                        |
-| SHA-256        | `feb1338c2f4a8c62e9289b6270caa7fcc38f2441d5ec4d7cff237c2c1a3b15d0`                                                          |
-| Runtime        | Java 21 (Corretto 21.0.9), works unmodified; build targets Java 17                                                          |
-| Invocation     | `java -Xmx4g -jar forge-gui-desktop-2.0.16-jar-with-dependencies.jar sim -f Commander -D <dir> -d <deck.dck ...> -n <N> -q` |
-| Card database  | `res/cardsfolder` ships in the bundle; 34,495 cards load locally, no network                                                |
+| Item           | Value                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Engine         | Forge (Card-Forge) desktop build                                                                                                                                                                                                                                                                                                                                                                                               |
+| Pinned release | `2.0.17-SNAPSHOT-12.17` (dated daily snapshot, build.txt `2026-12-17 18:13:41`; sha-256 below). Initially pinned to stable `forge-2.0.16`, moved to this snapshot on 2026-12-17 because 2.0.16 implements none of the Dune Universes-Beyond commanders needed by the curated pack; the snapshot implements them with real scripted abilities (verified: Baron's trigger + activated ability complete). See ADR-0008 amendment. |
+| Installed at   | `~/tools/forge/2.0.17-SNAPSHOT-12.17/` (outside the repo; never bundled)                                                                                                                                                                                                                                                                                                                                                       |
+| Artifact       | `forge-installer-2.0.17-SNAPSHOT-12.17.tar.bz2` (308,854,915 bytes)                                                                                                                                                                                                                                                                                                                                                            |
+| SHA-256        | `614a69230bd8ebae89e464e7e14ebf217c364e813628a2d851753d642e149ae4`                                                                                                                                                                                                                                                                                                                                                             |
+| Runtime        | Java 21 (Corretto 21.0.9), works unmodified; build targets Java 17                                                                                                                                                                                                                                                                                                                                                             |
+| Invocation     | `java -Xmx4g -jar forge-gui-desktop-<version>-jar-with-dependencies.jar sim -f Commander -D <dir> -d <deck.dck ...> -n <N> -q`                                                                                                                                                                                                                                                                                                 |
+| Card database  | `res/cardsfolder/cardsfolder.zip` ships in the bundle; ~34,486 card files load locally, no network                                                                                                                                                                                                                                                                                                                             |
+
+### Pin-update verification battery (snapshot build, 2026-12-17)
+
+- Empty-sim deep probe: exit 0, banner `Forge v.2.0.17-SNAPSHOT-12.17` ✓
+- Fresh-process game with the original pilot pod: the Dune commander
+  resolved with no warning; the only warnings left were two MDFCs passed by
+  full `A // B` name in the pre-fix scratch decks (the production converter
+  emits left-face names).
+- Deck-support sweep: **36/37 synced decks fully valid** (only Big Butts
+  remains out: Baldin, Century Herdmaster is still unimplemented).
+- First full-pack run on the snapshot (12 games, 6 archetypes, 2/scenario):
+  complete, 12/12 resolved, 0 timeouts, 0 errors, ~7 min wall.
 
 ## Verified simulation behavior (empirical)
 
