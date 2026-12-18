@@ -1,0 +1,102 @@
+# Gauntlet Phase 0 — Forge Feasibility Findings
+
+Status: **COMPLETE — engine path viable.** All Phase 0 questions from
+`GAUNTLET-PLAN.md` §10 answered with direct experiments on this machine.
+No repository code was written; all work used scratch files outside the repo.
+
+## Pinned engine
+
+| Item | Value |
+| --- | --- |
+| Engine | Forge (Card-Forge) desktop build |
+| Pinned release | `forge-2.0.16` "Star Trek Release" (2026-11-11, latest stable; daily snapshots are prereleases and were rejected) |
+| Installed at | `~/tools/forge/2.0.16/` (outside the repo; never bundled) |
+| Artifact | `forge-installer-2.0.16.tar.bz2` (301,074,823 bytes) |
+| SHA-256 | `feb1338c2f4a8c62e9289b6270caa7fcc38f2441d5ec4d7cff237c2c1a3b15d0` |
+| Runtime | Java 21 (Corretto 21.0.9), works unmodified; build targets Java 17 |
+| Invocation | `java -Xmx4g -jar forge-gui-desktop-2.0.16-jar-with-dependencies.jar sim -f Commander -D <dir> -d <deck.dck ...> -n <N> -q` |
+| Card database | `res/cardsfolder` ships in the bundle; 34,495 cards load locally, no network |
+
+## Verified simulation behavior (empirical)
+
+- **Four-player Commander works headlessly.** First real game: 4 real synced
+  decks (Muad'Dib, Big Butts, Tameshi, Bumble Hug), 11.9s of play, turn 19,
+  per-seat outcome lines, exit 0.
+- **Per-game recordable facts** (from `-q` console + full log): winner and win
+  reason per seat (`has lost because life total reached 0`, `has won because
+  all opponents have lost`), turn count, duration in ms, per-seat match counts.
+  These are exactly the trial-record fields the plan requires.
+- **Outcome classes observed**: win and loss by life total. Natural draws and
+  errors were not observed in 12 games; the adapter watchdog (below) owns the
+  timeout class entirely.
+- **`-c <seconds>` (engine clock) is BANNED for benchmark use.** Empirically it
+  does not produce a draw as `docs/AI.md` claims: a `-c 5` run ended at turn 13
+  after 5s by declaring all three opponents "lost" and fabricating a winner.
+  Timeouts must be enforced by the adapter with its own wall-clock watchdog
+  that kills the worker and records a genuine timeout.
+- **Seeds are not controllable or recorded.** No seed flag in `SimulateMatch`
+  (class strings + docs checked); no seed lines in logs. Plan's fallback
+  applies: unseeded runs with diversity from engine randomness. Seat balance
+  must come solely from the adapter's seat-policy rotation; start player is
+  not observable in sim logs.
+- **Forge silently drops unknown cards.** A deck containing a bogus card
+  produced only `An unsupported card was requested: ...` on stderr, then ran a
+  degenerate "game" to completion with exit 0. Consequences:
+  1. `validateDeck()` must be a conversion-side gate — every card must resolve
+     against Forge's own card database before any deck reaches the engine.
+  2. The adapter must also scan worker console output for
+     `An unsupported card was requested` and fail the trial batch if seen.
+
+## Deck conversion (verified)
+
+Moxfield snapshot → Forge `.dck` (format confirmed from the bundle's own decks):
+
+```
+[metadata]
+Name=Muad'Dib
+[Commander]
+1 Muad'Dib, Prophet Foretold|SLD
+[Main]
+5 Island|DDS
+```
+
+- Set codes uppercase (archive stores lowercase); collector numbers optional
+  and omitted in the Phase 0 prototype (Forge picks the printing).
+- Commander board → `[Commander]`, mainboard → `[Main]`; sideboard/maybeboard
+  excluded from run decks (correct for Commander).
+- Four 100-card decks converted (Bumble Hug's 28 maybeboard slots correctly
+  excluded).
+
+## Measured throughput and memory (4-player Commander, one pod, one JVM)
+
+| Measurement | Value |
+| --- | --- |
+| First game (cold JVM) | 11.9s |
+| 10-game batch wall | 409s (40.9s/game avg) |
+| Per-game range | 6.2s – 120s (high variance; game 1 includes JIT warmup) |
+| Peak RSS | 1.24 GB per JVM worker at `-Xmx4g` |
+| CPU | user 572s over 409s wall (some internal parallelism) |
+
+Extrapolation for the plan's standard run (6,000 games/deck, homogeneous pods,
+one fixed focal deck): ~2.4 hours of aggregate game time per deck at the
+observed average. With ~14 parallel workers on 16 CPUs (~17 GB resident),
+a full 6,000-game pack completes in roughly **3–4 hours wall** — comfortably
+inside the plan's throughput assumptions and the 48 GB machine.
+
+## Known limitations to carry into Phase 1
+
+1. No seed control: results are statistically sound only via volume (the
+   plan's coverage/Wilson-interval approach already assumes this).
+2. Seat/start-player assignment is adapter-owned (rotate deck order per trial
+   via `seatPolicy`).
+3. `validateDeck()` gates on Forge's card database (`res/cardsfolder` card
+   names + set codes), not on Forge itself.
+4. The engine clock flag must never be passed; timeouts are adapter-enforced.
+5. Deck filenames must be sanitized (Forge resolves `-d` names inside `-D`).
+
+## Phase 0 exit decision
+
+Forge 2.0.16 meets the plan's Phase 0 exit gate: four-player Commander
+simulation is real, outcomes are machine-readable, validation can be made
+sound at the adapter boundary, and measured throughput supports the benchmark
+scale. Proceed to Phase 1 (minimal real gauntlet) upon user approval.
