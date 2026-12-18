@@ -65,6 +65,9 @@ export type GauntletPacksListReport = z.infer<typeof gauntletPacksListReportSche
 export type GauntletDoctorReport = z.infer<typeof gauntletDoctorReportSchema>;
 export type GauntletArchetypeSummary = z.infer<typeof gauntletArchetypeSummarySchema>;
 export type GauntletBenchmarkReport = z.infer<typeof gauntletBenchmarkReportSchema>;
+export type StandingTally = z.infer<typeof standingTallySchema>;
+export type DeckStanding = z.infer<typeof deckStandingSchema>;
+export type GauntletStandingsReport = z.infer<typeof gauntletStandingsReportSchema>;
 
 export const gauntletPackSummarySchema = z.strictObject({
   packId: z.string().min(1),
@@ -118,6 +121,34 @@ export const gauntletArchetypeSummarySchema = z.strictObject({
   timeouts: z.number().int().nonnegative(),
   errors: z.number().int().nonnegative(),
   wallMs: z.number().int().nonnegative(),
+});
+
+export const standingTallySchema = z.strictObject({
+  /** Scheduled slots (focal) or resolved games participated (opponent). */
+  games: z.number().int().nonnegative(),
+  wins: z.number().int().nonnegative(),
+  losses: z.number().int().nonnegative(),
+  draws: z.number().int().nonnegative(),
+  timeouts: z.number().int().nonnegative(),
+  errors: z.number().int().nonnegative(),
+});
+
+export const deckStandingSchema = z.strictObject({
+  packId: z.string().min(1),
+  deckId: z.string().min(1),
+  deckName: z.string().min(1),
+  /** Evidence from the deck's own benchmark runs. */
+  focal: standingTallySchema,
+  /** Evidence from riding in other decks' benchmark pods; never merged into focal. */
+  opponent: standingTallySchema,
+});
+
+export const gauntletStandingsReportSchema = z.strictObject({
+  schemaVersion: z.literal(REPORT_SCHEMA_VERSION),
+  command: z.literal('gauntlet-standings'),
+  ok: z.boolean(),
+  standings: z.array(deckStandingSchema),
+  warnings: z.array(z.string()),
 });
 
 export const gauntletBenchmarkReportSchema = z.strictObject({

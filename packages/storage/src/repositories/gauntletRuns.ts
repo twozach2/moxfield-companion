@@ -84,6 +84,31 @@ export function getGauntletRun(db: DbExecutor, runId: string): GauntletRunRow | 
   return db.select().from(gauntletRuns).where(eq(gauntletRuns.id, runId)).get();
 }
 
+/** One trial with its run's pack and focal identity, for standings-style
+ * aggregation (the seats JSON already records every deck in the game).
+ * focalDeckId is null only for placeholder runs with no focal deck. */
+export interface GauntletTrialJoin {
+  packId: string;
+  focalDeckId: string | null;
+  seatsJson: string;
+  outcome: string;
+  winnerSeat: number | null;
+}
+
+export function listGauntletTrialJoins(db: DbExecutor): GauntletTrialJoin[] {
+  return db
+    .select({
+      packId: gauntletRuns.packId,
+      focalDeckId: gauntletRuns.focalDeckId,
+      seatsJson: gauntletTrials.seatsJson,
+      outcome: gauntletTrials.outcome,
+      winnerSeat: gauntletTrials.winnerSeat,
+    })
+    .from(gauntletTrials)
+    .innerJoin(gauntletRuns, eq(gauntletTrials.runId, gauntletRuns.id))
+    .all();
+}
+
 export function findRunningGauntletRun(db: DbExecutor): GauntletRunRow | undefined {
   return db.select().from(gauntletRuns).where(eq(gauntletRuns.status, 'running')).get();
 }

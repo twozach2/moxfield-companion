@@ -4,10 +4,12 @@ import type { Command } from 'commander';
 import { providerBlocked, invalidInput } from '@moxfield-companion/domain';
 import type {
   GauntletBenchmarkReport,
+  GauntletOutcome,
   GauntletPackManifest,
   GauntletPacksListReport,
   GauntletDoctorReport,
   GauntletPackSummary,
+  GauntletStandingsReport,
 } from '@moxfield-companion/contracts';
 import { gauntletPackManifestSchema } from '@moxfield-companion/contracts';
 import {
@@ -22,7 +24,10 @@ import {
   catalogStatus,
   getBenchmarkPack,
   listBenchmarkPacks,
+  listDecks,
+  listGauntletTrialJoins,
 } from '@moxfield-companion/storage';
+import { computeStandings } from '@moxfield-companion/analysis';
 import { loadConfig } from '../config.js';
 import { diagnostic, print, printJson, runCommand } from '../io.js';
 import { loadRuleset } from '../rulesets.js';
@@ -477,6 +482,73 @@ function registerGauntletBenchmark(program: Command, gauntlet: Command): void {
     );
 }
 
+function registerGauntletStandings(program: Command, gauntlet: Command): void {
+  gauntlet
+    .command('standings')
+    .description('Per-deck W/L/D across all recorded trials, split by evidence class and pack')
+    .option('--json', 'machine-readable report on stdout', false)
+    .action((options) =>
+      runCommand(() => {
+        const opts = options as { json: boolean };
+        const config = loadConfig(program.opts<{ db?: string }>().db);
+        const handle = openDatabase(config.databasePath);
+        try {
+          const rows = listGauntletTrialJoins(handle.db).filter((row) => row.focalDeckId !== null);
+          const names = new Map(listDecks(handle.db).map((deck) => [deck.id, deck.name]));
+          const standings = computeStandings(
+            rows.map((row) => ({
+              runId: '',
+              packId: row.packId,
+              focalDeckId: row.focalDeckId as string,
+              seats: JSON.parse(row.seatsJson) as Array<{ deckId: string }>,
+              winnerSeat: row.winnerSeat,
+              outcome: row.outcome as GauntletOutcome,
+            })),
+          ).map((standing) => ({
+            ...standing,
+            deckName: names.get(standing.deckId) ?? standing.deckId,
+          }));
+          const report: GauntletStandingsReport = {
+            schemaVersion: 1,
+            command: 'gauntlet-standings',
+            ok: true,
+            standings,
+            warnings: [],
+          };
+          if (opts.json) {
+            printJson(report);
+          } else {
+            const lines: string[] = [`Decks with recorded evidence: ${standings.length}`];
+            let currentPack = '';
+            for (const standing of standings) {
+              if (standing.packId !== currentPack) {
+                currentPack = standing.packId;
+                lines.push(`\nPack ${currentPack}:`);
+              }
+              const rate = (tally: { wins: number; losses: number; draws: number }): string => {
+                const resolved = tally.wins + tally.losses + tally.draws;
+                return resolved === 0
+                  ? '  —'
+                  : `${((tally.wins / resolved) * 100).toFixed(0)}% of ${resolved}`;
+              };
+              lines.push(
+                `  ${standing.deckName}\n` +
+                  `    as focal:    ${standing.focal.wins}W/${standing.focal.losses}L/${standing.focal.draws}D` +
+                  ` (${rate(standing.focal)}) · ${standing.focal.timeouts} timeouts · ${standing.focal.errors} errors\n` +
+                  `    as opponent: ${standing.opponent.wins}W/${standing.opponent.losses}L/${standing.opponent.draws}D` +
+                  ` (${rate(standing.opponent)})`,
+              );
+            }
+            print(lines.join('\n'));
+          }
+          return 0;
+        } finally {
+          closeDatabase(handle);
+        }
+      }),
+    );
+}
+
 export function registerGauntlet(program: Command): void {
   const gauntlet = program
     .command('gauntlet')
@@ -484,4 +556,5 @@ export function registerGauntlet(program: Command): void {
   registerGauntletDoctor(program, gauntlet);
   registerGauntletPacks(program, gauntlet);
   registerGauntletBenchmark(program, gauntlet);
+  registerGauntletStandings(program, gauntlet);
 }
