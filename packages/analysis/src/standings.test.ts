@@ -144,4 +144,44 @@ describe('computeStandings', () => {
     // The focal deck sat in seat 2 and seat 2 won.
     expect(focal?.focal).toMatchObject({ games: 1, wins: 1, losses: 0 });
   });
+
+  it('never merges trials with different compatibility keys or evidence classes', () => {
+    // Same deck, same pack, but the evidence spans two engine builds and
+    // both classes. Aggregation must keep four separate rows: consumers
+    // comparing a certified run against a legacy one must not sum them
+    // (remediation brief Phase D).
+    const standings = computeStandings([
+      trial({
+        seats: FOUR_SEATS,
+        winnerSeat: 1,
+        compatibilityKey: 'key-engine-a',
+        evidenceClass: 'certified',
+      }),
+      trial({
+        seats: FOUR_SEATS,
+        winnerSeat: 2,
+        compatibilityKey: 'key-engine-b',
+        evidenceClass: 'certified',
+      }),
+      trial({
+        seats: FOUR_SEATS,
+        winnerSeat: 1,
+        compatibilityKey: 'key-engine-a',
+        evidenceClass: 'historical_pilot',
+      }),
+      trial({ seats: FOUR_SEATS, winnerSeat: 3 }), // legacy: no key, no class
+    ]);
+    const focalRows = standings.filter((row) => row.deckId === 'focal');
+    expect(focalRows).toHaveLength(4);
+    const byKey = new Map(
+      focalRows.map((row) => [
+        `${String(row.compatibilityKey)}/${String(row.evidenceClass)}`,
+        row.focal,
+      ]),
+    );
+    expect(byKey.get('key-engine-a/certified')).toMatchObject({ games: 1, wins: 1 });
+    expect(byKey.get('key-engine-b/certified')).toMatchObject({ games: 1, losses: 1 });
+    expect(byKey.get('key-engine-a/historical_pilot')).toMatchObject({ games: 1, wins: 1 });
+    expect(byKey.get('null/null')).toMatchObject({ games: 1, losses: 1 });
+  });
 });

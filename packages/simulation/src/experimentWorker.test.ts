@@ -41,6 +41,8 @@ const OPPONENTS = ['opp-1', 'opp-2', 'opp-3'];
 interface SeedOptions {
   scenarioCount: number;
   target: number;
+  /** Distinguishes packs when a test seeds more than one experiment. */
+  digestSuffix?: string;
 }
 
 function seedArchive(handle: DatabaseHandle): void {
@@ -125,9 +127,9 @@ function seedExperiment(handle: DatabaseHandle, options: SeedOptions): string {
     })),
   }));
   const pack = registerBenchmarkPack(handle.db, {
-    id: `pack-worker-${String(options.scenarioCount)}x${String(options.target)}`,
+    id: `pack-worker-${String(options.scenarioCount)}x${String(options.target)}${options.digestSuffix ?? ''}`,
     name: 'Worker test pack',
-    digest: 'd'.repeat(64),
+    digest: `d${options.digestSuffix ?? ''}`.padEnd(64, 'd'),
     seatPolicy: TRIAL_BALANCED_24_SEAT_POLICY,
     createdAt: '2026-01-01T00:00:00Z',
     scenarios,
@@ -173,6 +175,8 @@ interface FakeAdapterOptions {
   crashFirstCallOnly?: boolean;
   /** Milliseconds the fake batch occupies a worker. */
   delayMs?: number;
+  /** Delay only the first call (straggler shape: one long batch). */
+  slowFirstCallMs?: number;
 }
 
 function workerFakeAdapter(options: FakeAdapterOptions = {}): SimulationEngineAdapter & {
@@ -202,6 +206,9 @@ function workerFakeAdapter(options: FakeAdapterOptions = {}): SimulationEngineAd
       try {
         if (options.delayMs !== undefined) {
           await new Promise((resolve) => setTimeout(resolve, options.delayMs));
+        }
+        if (options.slowFirstCallMs !== undefined && calls.length === 1) {
+          await new Promise((resolve) => setTimeout(resolve, options.slowFirstCallMs));
         }
         const effectiveCrash =
           options.crashAfter !== undefined &&
@@ -364,6 +371,33 @@ describe('runExperimentWorker', () => {
       expect(rows.every((row) => row.state === 'resolved')).toBe(true);
       expect(rows.filter((row) => row.attempts === 2)).toHaveLength(2);
       expect(rows.filter((row) => row.attempts === 1)).toHaveLength(94);
+    } finally {
+      closeDatabase(handle);
+    }
+  });
+
+  it('a straggler batch does not stop other workers from claiming queued work', async () => {
+    const handle = openDatabase(':memory:');
+    try {
+      seedArchive(handle);
+      // Deck A contributes one slot whose batch stalls 400ms (a long combo
+      // game); deck B queues eight fast slots. With parallel 2 the second
+      // loop must keep resolving B's batches while A's straggler runs.
+      seedExperiment(handle, { scenarioCount: 1, target: 1, digestSuffix: '-a' });
+      seedExperiment(handle, { scenarioCount: 1, target: 8, digestSuffix: '-b' });
+      const adapter = workerFakeAdapter({ slowFirstCallMs: 400 });
+      const result = await runExperimentWorker(handle, adapter, {
+        parallel: 2,
+        batchSize: 4,
+        runDir: '/tmp/worker-test-g',
+        pollIntervalMs: 10,
+      });
+      expect(result.slotsRecorded).toBe(9);
+      expect(result.slotsFailed).toBe(0);
+      expect(slotRows(handle).every((row) => row.state === 'resolved')).toBe(true);
+      // The pool's peak concurrency proves the straggler did not serialize
+      // the workers: both loops held batches at the same time.
+      expect(adapter.maxConcurrent()).toBe(2);
     } finally {
       closeDatabase(handle);
     }

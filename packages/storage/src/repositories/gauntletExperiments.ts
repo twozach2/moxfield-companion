@@ -7,7 +7,12 @@ import type {
   GauntletExperimentRow,
   GauntletExperimentSlotRow,
 } from '../schema.js';
-import { gauntletBatchLeases, gauntletExperimentSlots, gauntletExperiments } from '../schema.js';
+import {
+  benchmarkScenarios,
+  gauntletBatchLeases,
+  gauntletExperimentSlots,
+  gauntletExperiments,
+} from '../schema.js';
 
 export type GauntletExperimentStatus = 'active' | 'paused' | 'canceled';
 export type GauntletSlotState = 'pending' | 'leased' | 'resolved' | 'failed';
@@ -574,4 +579,90 @@ export function experimentProgress(
       )
       .get()?.n ?? 0;
   return { experiment, slots, outcomes, seatCoverage, resolvedLastHour };
+}
+
+/** One resolved worker slot shaped like a trial for standings/evidence
+ * aggregation. The pod composition is reconstructed from the pack's
+ * scenario definition (role 0 = focal, role r = scenario opponent r-1)
+ * and the slot's recorded seat order; provenance columns mirror the
+ * gauntlet_trials shape so the reporting layer can union both streams
+ * without ever merging incompatible evidence. */
+export interface GauntletSlotJoin {
+  slotId: string;
+  packId: string;
+  focalDeckId: string | null;
+  seatsJson: string;
+  outcome: string;
+  focalOutcome: string | null;
+  focalSeat: number | null;
+  scheduleVersion: string | null;
+  qualityFlags: string | null;
+  evidenceClass: string;
+  experimentKey: string;
+  winnerSeat: number | null;
+  resolvedAt: string | null;
+}
+
+export function listGauntletSlotJoins(db: DbExecutor): GauntletSlotJoin[] {
+  const rows = db
+    .select({
+      slotId: gauntletExperimentSlots.id,
+      packId: gauntletExperiments.packId,
+      focalDeckId: gauntletExperiments.focalDeckId,
+      scenarioId: gauntletExperimentSlots.scenarioId,
+      seatOrderJson: gauntletExperimentSlots.seatOrderJson,
+      outcome: gauntletExperimentSlots.outcome,
+      focalOutcome: gauntletExperimentSlots.focalOutcome,
+      focalSeat: gauntletExperimentSlots.focalSeat,
+      scheduleVersion: gauntletExperiments.seatPolicy,
+      qualityFlags: sql<string | null>`NULL`,
+      experimentKey: gauntletExperiments.experimentKey,
+      winnerSeat: gauntletExperimentSlots.winnerSeat,
+      resolvedAt: gauntletExperimentSlots.resolvedAt,
+    })
+    .from(gauntletExperimentSlots)
+    .innerJoin(
+      gauntletExperiments,
+      eq(gauntletExperimentSlots.experimentId, gauntletExperiments.id),
+    )
+    .innerJoin(benchmarkScenarios, eq(gauntletExperimentSlots.scenarioId, benchmarkScenarios.id))
+    .where(eq(gauntletExperimentSlots.state, 'resolved'))
+    .all();
+  const opponentsByScenario = new Map<string, Array<{ deckId: string }>>();
+  for (const scenario of db
+    .select({
+      id: benchmarkScenarios.id,
+      opponentsJson: benchmarkScenarios.opponentsJson,
+    })
+    .from(benchmarkScenarios)
+    .all()) {
+    opponentsByScenario.set(
+      scenario.id,
+      JSON.parse(scenario.opponentsJson) as Array<{ deckId: string }>,
+    );
+  }
+  const joins: GauntletSlotJoin[] = [];
+  for (const row of rows) {
+    const seatOrder = JSON.parse(row.seatOrderJson) as number[];
+    const opponents = opponentsByScenario.get(row.scenarioId) ?? [];
+    const seats = seatOrder.map((role) => ({
+      deckId: role === 0 ? (row.focalDeckId ?? '') : (opponents[role - 1]?.deckId ?? ''),
+    }));
+    joins.push({
+      slotId: row.slotId,
+      packId: row.packId,
+      focalDeckId: row.focalDeckId,
+      seatsJson: JSON.stringify(seats),
+      outcome: row.outcome ?? '',
+      focalOutcome: row.focalOutcome,
+      focalSeat: row.focalSeat,
+      scheduleVersion: row.scheduleVersion,
+      qualityFlags: row.qualityFlags,
+      evidenceClass: 'certified',
+      experimentKey: row.experimentKey,
+      winnerSeat: row.winnerSeat,
+      resolvedAt: row.resolvedAt,
+    });
+  }
+  return joins;
 }

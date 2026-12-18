@@ -105,6 +105,8 @@ export interface GauntletTrialJoin {
   scheduleVersion: string | null;
   qualityFlags: string | null;
   evidenceClass: string | null;
+  /** Allocation-independent compatibility identity; null for legacy runs. */
+  experimentKey: string | null;
   winnerSeat: number | null;
 }
 
@@ -120,6 +122,7 @@ export function listGauntletTrialJoins(db: DbExecutor): GauntletTrialJoin[] {
       scheduleVersion: gauntletTrials.scheduleVersion,
       qualityFlags: gauntletTrials.qualityFlags,
       evidenceClass: gauntletRuns.evidenceClass,
+      experimentKey: gauntletRuns.experimentKey,
       winnerSeat: gauntletTrials.winnerSeat,
     })
     .from(gauntletTrials)

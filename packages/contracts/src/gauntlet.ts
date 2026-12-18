@@ -71,6 +71,9 @@ export type GauntletBenchmarkReport = z.infer<typeof gauntletBenchmarkReportSche
 export type StandingTally = z.infer<typeof standingTallySchema>;
 export type DeckStanding = z.infer<typeof deckStandingSchema>;
 export type GauntletStandingsReport = z.infer<typeof gauntletStandingsReportSchema>;
+export type DeckMatchup = z.infer<typeof deckMatchupSchema>;
+export type DeckEvidenceExperiment = z.infer<typeof deckEvidenceExperimentSchema>;
+export type GauntletEvidenceReport = z.infer<typeof gauntletEvidenceReportSchema>;
 
 export const gauntletPackSummarySchema = z.strictObject({
   packId: z.string().min(1),
@@ -144,6 +147,15 @@ export const deckStandingSchema = z.strictObject({
   focal: standingTallySchema,
   /** Evidence from riding in other decks' benchmark pods; never merged into focal. */
   opponent: standingTallySchema,
+  /**
+   * Allocation-independent compatibility identity of the runs behind this
+   * row (engine build, rules profile, seat policy, adapter version); null
+   * for legacy trials recorded before the key existed. Rows never merge
+   * across different keys.
+   */
+  compatibilityKey: z.string().nullable(),
+  /** certified | historical_pilot; null when the run predates the column. */
+  evidenceClass: z.string().nullable(),
 });
 
 export const gauntletStandingsReportSchema = z.strictObject({
@@ -151,6 +163,66 @@ export const gauntletStandingsReportSchema = z.strictObject({
   command: z.literal('gauntlet-standings'),
   ok: z.boolean(),
   standings: z.array(deckStandingSchema),
+  warnings: z.array(z.string()),
+});
+
+export const deckMatchupSchema = z.strictObject({
+  /** Deck id occupying another seat in the focal deck's pods. */
+  opponentDeckId: z.string().min(1),
+  games: z.number().int().nonnegative(),
+  wins: z.number().int().nonnegative(),
+  losses: z.number().int().nonnegative(),
+  draws: z.number().int().nonnegative(),
+  timeouts: z.number().int().nonnegative(),
+  /** Evidence-class partition of these games; rows never merge across. */
+  evidenceClass: z.string().nullable(),
+  compatibilityKey: z.string().nullable(),
+  /** Display name resolved by the CLI. */
+  opponentDeckName: z.string().min(1),
+});
+
+export const deckEvidenceExperimentSchema = z.strictObject({
+  experimentId: z.string().min(1),
+  experimentKey: z.string().min(1),
+  status: z.string().min(1),
+  priority: z.number().int(),
+  targetGamesPerArchetype: z.number().int().positive(),
+  packId: z.string().min(1),
+  engineBuild: z.string().min(1),
+  seatPolicy: z.string().min(1),
+  timeLimitPerGameMs: z.number().int().positive().nullable(),
+  adapterVersion: z.string().min(1),
+  rulesetId: z.string().min(1),
+  rulesetStatus: z.string().min(1),
+  slotsPending: z.number().int().nonnegative(),
+  slotsLeased: z.number().int().nonnegative(),
+  slotsResolved: z.number().int().nonnegative(),
+  slotsFailed: z.number().int().nonnegative(),
+});
+
+export const gauntletEvidenceReportSchema = z.strictObject({
+  schemaVersion: z.literal(REPORT_SCHEMA_VERSION),
+  command: z.literal('gauntlet-evidence'),
+  ok: z.boolean(),
+  deckId: z.string().min(1),
+  deckName: z.string().min(1),
+  /** Focal tallies partitioned by evidence class and compatibility key. */
+  tallies: z.array(
+    z.strictObject({
+      evidenceClass: z.string().nullable(),
+      compatibilityKey: z.string().nullable(),
+      games: z.number().int().nonnegative(),
+      wins: z.number().int().nonnegative(),
+      losses: z.number().int().nonnegative(),
+      draws: z.number().int().nonnegative(),
+      timeouts: z.number().int().nonnegative(),
+      errors: z.number().int().nonnegative(),
+    }),
+  ),
+  /** Focal-perspective matchup outcomes per opponent deck. */
+  matchups: z.array(deckMatchupSchema),
+  /** Durable experiments behind this deck: remaining work + compatibility. */
+  experiments: z.array(deckEvidenceExperimentSchema),
   warnings: z.array(z.string()),
 });
 

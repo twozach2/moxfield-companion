@@ -36,6 +36,15 @@ export interface StandingTrial {
   focalSeat?: number | null;
   /** Seat-schedule version; null = legacy batch-indexed rotation. */
   scheduleVersion?: string | null;
+  /**
+   * Allocation-independent compatibility identity of the producing runs
+   * (engine build, rules profile, seat policy, adapter version). Null for
+   * legacy trials recorded before the key existed. Trials with different
+   * keys must never merge into one tally (remediation brief Phase D).
+   */
+  compatibilityKey?: string | null;
+  /** certified | historical_pilot; null when the run predates the column. */
+  evidenceClass?: string | null;
 }
 
 export interface StandingTally {
@@ -51,6 +60,15 @@ export interface StandingTally {
 export interface DeckStanding {
   packId: string;
   deckId: string;
+  /**
+   * Compatibility identity of the trials behind this row (null = legacy
+   * trials). One deck may hold several rows under the same pack when its
+   * evidence spans incompatible configurations; consumers must never sum
+   * across rows.
+   */
+  compatibilityKey: string | null;
+  /** certified | historical_pilot; null when the runs predate the column. */
+  evidenceClass: string | null;
   focal: StandingTally;
   opponent: StandingTally;
 }
@@ -61,18 +79,35 @@ function emptyTally(): StandingTally {
 
 export function computeStandings(trials: StandingTrial[]): DeckStanding[] {
   const byKey = new Map<string, DeckStanding>();
-  const rowFor = (packId: string, deckId: string): DeckStanding => {
-    const key = `${packId}\u0000${deckId}`;
+  const rowFor = (
+    packId: string,
+    deckId: string,
+    compatibilityKey: string | null,
+    evidenceClass: string | null,
+  ): DeckStanding => {
+    const key = `${packId}\u0000${deckId}\u0000${compatibilityKey ?? ''}\u0000${evidenceClass ?? ''}`;
     let row = byKey.get(key);
     if (row === undefined) {
-      row = { packId, deckId, focal: emptyTally(), opponent: emptyTally() };
+      row = {
+        packId,
+        deckId,
+        compatibilityKey,
+        evidenceClass,
+        focal: emptyTally(),
+        opponent: emptyTally(),
+      };
       byKey.set(key, row);
     }
     return row;
   };
 
   for (const trial of trials) {
-    const focal = rowFor(trial.packId, trial.focalDeckId);
+    const focal = rowFor(
+      trial.packId,
+      trial.focalDeckId,
+      trial.compatibilityKey ?? null,
+      trial.evidenceClass ?? null,
+    );
     focal.focal.games += 1;
     if (trial.outcome === 'timeout') {
       focal.focal.timeouts += 1;
@@ -110,7 +145,12 @@ export function computeStandings(trials: StandingTrial[]): DeckStanding[] {
       if (deckId === undefined || deckId === trial.focalDeckId) {
         continue;
       }
-      const opponent = rowFor(trial.packId, deckId);
+      const opponent = rowFor(
+        trial.packId,
+        deckId,
+        trial.compatibilityKey ?? null,
+        trial.evidenceClass ?? null,
+      );
       opponent.opponent.games += 1;
       if (trial.outcome === 'draw') {
         opponent.opponent.draws += 1;
