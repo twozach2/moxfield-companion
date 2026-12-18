@@ -1,0 +1,135 @@
+{
+  "schemaVersion": 1,
+  "packId": "pack-bracket4-core-v1",
+  "name": "Bracket 4 core pack v1 - 6 archetypes x 3 curated opponents (balanced-24-v1)",
+  "bracket": 4,
+  "seatPolicy": "balanced-24-v1",
+  "scenarios": [
+    {
+      "slug": "aggro-1",
+      "archetype": "aggro",
+      "opponents": [
+        {
+          "deckId": "6f3692ba-0cd9-4744-a843-bd72a0b3067c",
+          "revisionId": "08adce57-9191-4fc6-a0a4-c8d07c0ad737",
+          "functionalHash": "0a6bf689bd3df6f0875544d2de38ff33b8a33454707bcadb4a9ab6f79225cf98"
+        },
+        {
+          "deckId": "60ef0753-9c67-48f2-b0e6-26988ad6d152",
+          "revisionId": "a8803bea-7dfc-4b3c-9fdc-710c3fff5726",
+          "functionalHash": "cc85dc2abcb34eef2b0942e01023c20b651e5d66db996eb6c2a27b7c77b37aa3"
+        },
+        {
+          "deckId": "95b5b6f1-5816-4cbc-b945-1a94e855f707",
+          "revisionId": "56d8b158-43a6-424c-9639-14678c790923",
+          "functionalHash": "5dab5cd5caee25c608e6d2e98c5bf46c21eae38a34be809b015e16a452d0592b"
+        }
+      ]
+    },
+    {
+      "slug": "midrange-1",
+      "archetype": "midrange",
+      "opponents": [
+        {
+          "deckId": "927c0688-dd3d-47db-9fca-1584e53fea9d",
+          "revisionId": "c27510f2-2617-4194-9a98-ac7fec045ca1",
+          "functionalHash": "6729a020ad5debefec9b5f35310b40e92c7176b1f482dcc2df34e4517b28df59"
+        },
+        {
+          "deckId": "2806fc95-ea09-46f7-8422-e2e88aa1d6cf",
+          "revisionId": "65a206c6-2b7a-4a1d-816e-48c8f9f2136d",
+          "functionalHash": "be92b4b7b42383113dc72f1fd1e96a2b1390c86bb02da9dd883cd3b3d880e566"
+        },
+        {
+          "deckId": "5d2963a3-853f-45d3-b6f5-93b3cb03d176",
+          "revisionId": "3ad3081d-6b1d-4545-89e3-e1a3e4970ea1",
+          "functionalHash": "42650fa7bd392a748c17337688b9875e435012215b9afe8cb95183cca69bb704"
+        }
+      ]
+    },
+    {
+      "slug": "control-1",
+      "archetype": "control",
+      "opponents": [
+        {
+          "deckId": "de86aa3d-08c1-4ab2-8dbc-4b0dd788a99d",
+          "revisionId": "35909a28-0d7d-4df7-8532-c58293f9e324",
+          "functionalHash": "3dad6c6185839a005dab9e8bd171e20bd31ff5d0f7fd5f0eef1ae3199cce79b6"
+        },
+        {
+          "deckId": "f7781823-039b-403c-87d2-ec85ec54bbba",
+          "revisionId": "c353a966-0517-414b-9989-b2111ddb448c",
+          "functionalHash": "d321d5f673632bec34ee540ea60a2998441323a6105535aacc7e31433c361744"
+        },
+        {
+          "deckId": "3a68bcfb-1192-4d15-99f5-71815cda6b10",
+          "revisionId": "f5500f3c-f313-4bc7-b4cb-4d010255e373",
+          "functionalHash": "dd235c5fe746de39100980c36fec4de4993623650a509e7ad7f4747c616ceb6f"
+        }
+      ]
+    },
+    {
+      "slug": "combo-1",
+      "archetype": "combo",
+      "opponents": [
+        {
+          "deckId": "1c08224b-709b-4b30-a2aa-276ae1d44547",
+          "revisionId": "1e8cd1c2-9648-4c62-b6f7-635697143a30",
+          "functionalHash": "d916f4e36da1582259d09caa919b6a82a0bc4cb3dafefe36b22ac9782455b9fd"
+        },
+        {
+          "deckId": "f57f1c3b-9acc-4013-9255-fd38327a6a2e",
+          "revisionId": "bd220e58-f955-41cb-803b-ebc55a9996e2",
+          "functionalHash": "436b13447d51fed1b6e86c04b5bc65ac3fa02fd8de58ee2f1d17c66c1613edbb"
+        },
+        {
+          "deckId": "6bbb2ac7-e87f-469d-b9c1-f87149fe5f1f",
+          "revisionId": "d1ab96c1-edad-4737-aba2-18eaac46d5a5",
+          "functionalHash": "457242da07af808da5c715b88e7137b0cd6cdac6057b6acc4a1145ef5f3b1340"
+        }
+      ]
+    },
+    {
+      "slug": "stax-1",
+      "archetype": "stax",
+      "opponents": [
+        {
+          "deckId": "b5c9b273-d52b-4d63-a67e-5fb561277122",
+          "revisionId": "a8523f11-01b9-4095-b490-ee2c832e7e34",
+          "functionalHash": "f43078113b4519e85e5a9c92041ac05323a96de3bd40dacf1aa686887c465ae3"
+        },
+        {
+          "deckId": "f045cf21-72fc-4cb9-9ce6-48c0a75559aa",
+          "revisionId": "ff2e4231-9610-4eef-8582-9a740b707c72",
+          "functionalHash": "d56ab4f4ca86fe2cdcbf48895aee30740b3d18d304ed9fd15fde113c1abe796a"
+        },
+        {
+          "deckId": "6ca4e3fe-f45a-476c-96b3-122a1888ff94",
+          "revisionId": "e7a689dc-38b3-49d7-a74c-8afcfc65568f",
+          "functionalHash": "7c09ab931ea1a8e1e180e4b8dd177a6ffcb933afc64f569e062357415468846c"
+        }
+      ]
+    },
+    {
+      "slug": "graveyard-1",
+      "archetype": "graveyard",
+      "opponents": [
+        {
+          "deckId": "92f0c903-0595-40b1-8599-bacea7e3c7df",
+          "revisionId": "6ca86884-1fc6-497c-99ad-9a037a8d2373",
+          "functionalHash": "561d19e6fc6ab502c985f0020ea8111adb109e327dcf1a81fce5373af6f23efa"
+        },
+        {
+          "deckId": "33a5e104-2aca-4398-8b66-9e90bfdca149",
+          "revisionId": "19d23646-cf39-4cdf-b391-eb589f24e6ae",
+          "functionalHash": "ed3c02a52d2f1b671be16225a5c5d134407d3ead55bc4c6a5d5ef728ed2c42c8"
+        },
+        {
+          "deckId": "d88015d7-cad9-4326-a71e-d1163ba3d7a9",
+          "revisionId": "020915f3-30ea-45d2-8718-984737368b33",
+          "functionalHash": "fe7f4d592e4cc81c1b69ff9a08f794957733b2df2119b8ae5c03af108c3db4c6"
+        }
+      ]
+    }
+  ]
+}

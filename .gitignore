@@ -16,3 +16,9 @@ exports/
 # Tooling
 coverage/
 .DS_Store
+
+# Pack manifests are the reproducibility anchor for experiment keys
+# (ADR-0008 §4.2): their digests partition evidence, so they are version
+# controlled even though the rest of data/ is not.
+!data/gauntlet/packs/
+!data/gauntlet/packs/*.json

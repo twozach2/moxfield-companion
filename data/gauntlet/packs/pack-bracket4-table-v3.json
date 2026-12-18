@@ -1,0 +1,72 @@
+{
+  "schemaVersion": 1,
+  "packId": "pack-bracket4-table-v3",
+  "name": "Bracket 4 mixed-table pack v3 - 3 tables x 3 archetype-diverse opponents (balanced-24-v2)",
+  "bracket": 4,
+  "seatPolicy": "trial-balanced-24-v2",
+  "scenarios": [
+    {
+      "slug": "table-1",
+      "archetype": "table",
+      "opponents": [
+        {
+          "deckId": "1e10dbad-2892-4da9-a203-1286835e9b01",
+          "revisionId": "8094d544-4add-4085-8f9b-812172cf8483",
+          "functionalHash": "36e081a3ab0d91b7788d3b352135c554178a3ff699d43679e81f7d36a1bad54a"
+        },
+        {
+          "deckId": "ded7a271-b970-49e9-87a0-e02f5a03c73d",
+          "revisionId": "8d817507-edd0-4caf-a369-a3a268d8f7a4",
+          "functionalHash": "c338173a543d35055a05f139c04d2dbe9a1def1282eea5c5732d2fb7c4f704ca"
+        },
+        {
+          "deckId": "a095438f-ed79-4873-a5f6-1b2c44291f79",
+          "revisionId": "0b09a4c6-3124-4d5e-9f13-0e0ccd8dd44c",
+          "functionalHash": "4a482fbd8ee768b54e2f3e560016fc326dfceac90aa8aef25ae1119f4eb2646e"
+        }
+      ]
+    },
+    {
+      "slug": "table-2",
+      "archetype": "table",
+      "opponents": [
+        {
+          "deckId": "9395b5d4-b5d1-43c0-bf56-8ba83fb488aa",
+          "revisionId": "1912ada1-5c0b-4762-87f2-6df9c6e615ba",
+          "functionalHash": "ac86de113a396ad137ebb520a8e1216b3ffaebb6899a521fb86cb4e1f49852b7"
+        },
+        {
+          "deckId": "3f284b2e-fabd-48e5-b9d4-e820457e357a",
+          "revisionId": "00d38f45-811f-46b2-bffd-a8bb88e73f10",
+          "functionalHash": "0909933a241883ac4df9f4fee8aa20c565a356c3a42f99ab8f31b2bb3c084f84"
+        },
+        {
+          "deckId": "35400c3f-b401-459d-ba56-dc38d92c03c0",
+          "revisionId": "c39721ff-fb1a-47f4-a8d2-8f8d8e25fcab",
+          "functionalHash": "47ccae087f3bd358a1a0337335c44b8021863e0c89061f201b86239281a9dd7c"
+        }
+      ]
+    },
+    {
+      "slug": "table-3",
+      "archetype": "table",
+      "opponents": [
+        {
+          "deckId": "1e10dbad-2892-4da9-a203-1286835e9b01",
+          "revisionId": "8094d544-4add-4085-8f9b-812172cf8483",
+          "functionalHash": "36e081a3ab0d91b7788d3b352135c554178a3ff699d43679e81f7d36a1bad54a"
+        },
+        {
+          "deckId": "35400c3f-b401-459d-ba56-dc38d92c03c0",
+          "revisionId": "c39721ff-fb1a-47f4-a8d2-8f8d8e25fcab",
+          "functionalHash": "47ccae087f3bd358a1a0337335c44b8021863e0c89061f201b86239281a9dd7c"
+        },
+        {
+          "deckId": "3f284b2e-fabd-48e5-b9d4-e820457e357a",
+          "revisionId": "00d38f45-811f-46b2-bffd-a8bb88e73f10",
+          "functionalHash": "0909933a241883ac4df9f4fee8aa20c565a356c3a42f99ab8f31b2bb3c084f84"
+        }
+      ]
+    }
+  ]
+}

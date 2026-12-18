@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "packId": "pack-pilot-25fb0c53",
+  "name": "Phase 1 pilot pack (single aggro scenario, fully engine-supported decks) (bracket 4)",
+  "seatPolicy": "balanced-24-v1",
+  "scenarios": [
+    {
+      "slug": "aggro-1",
+      "archetype": "aggro",
+      "opponents": [
+        {
+          "deckId": "883da4b9-69d1-47b0-823c-e863f980015f",
+          "revisionId": "ab48e232-c1ac-4568-975d-c8abda94826e",
+          "functionalHash": "4c01e828455365c7ca3f2f62f4d2bd415b940f330371718a9fc0340f6979dc15"
+        },
+        {
+          "deckId": "d88015d7-cad9-4326-a71e-d1163ba3d7a9",
+          "revisionId": "020915f3-30ea-45d2-8718-984737368b33",
+          "functionalHash": "fe7f4d592e4cc81c1b69ff9a08f794957733b2df2119b8ae5c03af108c3db4c6"
+        },
+        {
+          "deckId": "1c08224b-709b-4b30-a2aa-276ae1d44547",
+          "revisionId": "1e8cd1c2-9648-4c62-b6f7-635697143a30",
+          "functionalHash": "d916f4e36da1582259d09caa919b6a82a0bc4cb3dafefe36b22ac9782455b9fd"
+        }
+      ]
+    }
+  ],
+  "bracket": 4
+}

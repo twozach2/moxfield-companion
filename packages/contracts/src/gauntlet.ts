@@ -4,7 +4,10 @@ import { REPORT_SCHEMA_VERSION } from './version.js';
 /** Shared schema version for gauntlet manifests (GAUNTLET-PLAN.md §6.1). */
 export const PACK_SCHEMA_VERSION = 1;
 
-/** The six benchmark archetypes (GAUNTLET-PLAN.md §5.2). */
+/** The six benchmark archetypes plus the mixed-table scenario class
+ * (GAUNTLET-PLAN.md §5.2; table pods draw one opponent per archetype
+ * family so decks are tested at realistic Commander tables, not just
+ * single-archetype pressure pods). */
 export const GAUNTLET_ARCHETYPES = [
   'aggro',
   'midrange',
@@ -12,6 +15,7 @@ export const GAUNTLET_ARCHETYPES = [
   'combo',
   'stax',
   'graveyard',
+  'table',
 ] as const;
 
 export const gauntletArchetypeSchema = z.enum(GAUNTLET_ARCHETYPES);
