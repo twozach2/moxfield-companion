@@ -624,7 +624,34 @@ function evaluateDeckEligibility(
     return refuse(`deck cannot be audited: ${audit.skippedReason}`);
   }
   if (!audit.report.ok) {
-    return refuse('deck fails its ruleset audit; fix the deck or pass --allow-draft deliberately');
+    const report = audit.report;
+    const findings: string[] = [];
+    if (report.deckSize.outcome !== 'pass') {
+      findings.push(
+        `deck-size ${report.deckSize.outcome} (${report.deckSize.count}/${report.deckSize.expected} cards)`,
+      );
+    }
+    if (report.singletonViolations.length > 0) {
+      findings.push(`${String(report.singletonViolations.length)} singleton violation(s)`);
+    }
+    if (report.banViolations.length > 0) {
+      findings.push(`${String(report.banViolations.length)} ban violation(s)`);
+    }
+    if (report.formatLegality !== 'pass') {
+      findings.push(`legality ${report.formatLegality}`);
+    }
+    if (report.companionIssue !== null) {
+      findings.push(`companion: ${report.companionIssue.message}`);
+    }
+    if (report.colorIdentity.violations.length > 0) {
+      findings.push(
+        `${String(report.colorIdentity.violations.length)} color-identity violation(s)`,
+      );
+    }
+    const detail = findings.length > 0 ? ` (${findings.join('; ')})` : '';
+    return refuse(
+      `deck fails its ruleset audit${detail}; fix the deck or pass --allow-draft deliberately`,
+    );
   }
   const mismatches: string[] = [];
   const label = audit.report.declaredBracket;
