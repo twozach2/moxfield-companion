@@ -366,14 +366,15 @@ function registerGauntletBenchmark(program: Command, gauntlet: Command): void {
           }
           const catalogVersion = catalogStatus(handle.db).activeVersion?.id ?? null;
           const packBracket = manifestOutcome.manifest.bracket;
-          // The bracket override aims the numeric audit at the PACK's
-          // bracket; the deck's own human label is echoed separately, so one
-          // audit serves both checks (GAUNTLET-PLAN.md §2.2).
+          // Eligibility audit with no bracket override: the audit's hard
+          // verdicts fold numeric bracket-fit failures in, and the user
+          // decided unlabeled decks warn and run — so the fit must aim at
+          // the deck's own label (or stay unknown), never the pack's.
           const audit: DeckAuditOutcome = auditDeckRow(
             handle,
             deckRow,
             loaded,
-            packBracket,
+            null,
             catalogVersion,
           );
           if (audit.report === null) {
@@ -387,23 +388,17 @@ function registerGauntletBenchmark(program: Command, gauntlet: Command): void {
           // Bracket gate: a deck measured against a pod outside its bracket
           // produces inflated results that say nothing about the deck (a
           // Bracket 3 deck loses to a cEDH pod nearly every game). A human
-          // label (deck_metadata.targetBracket) is authoritative; for
-          // unlabeled decks the numeric estimate is advisory — a floor, not
-          // a placement — so it draws a warning, never a block.
+          // label (deck_metadata.targetBracket) is authoritative and is the
+          // only hard gate; for unlabeled decks the numeric estimate is a
+          // floor, not a placement, so it draws a warning, never a block.
           const mismatches: string[] = [];
           const label = audit.report.declaredBracket;
-          if (label !== null) {
-            if (label !== packBracket) {
-              mismatches.push(
-                `deck is labeled bracket ${label} but pack "${opts.pack}" is bracket ${packBracket}`,
-              );
-            }
-            if (audit.report.numericBracketFit.outcome === 'fail') {
-              mismatches.push(
-                `deck exceeds bracket ${packBracket} numeric rules: ${audit.report.numericBracketFit.reasons.join('; ')}`,
-              );
-            }
-          } else {
+          if (label !== null && label !== packBracket) {
+            mismatches.push(
+              `deck is labeled bracket ${label} but pack "${opts.pack}" is bracket ${packBracket}`,
+            );
+          }
+          if (label === null) {
             if (audit.auditedDeck === null) {
               mismatches.push('deck bracket could not be evaluated');
             } else {
