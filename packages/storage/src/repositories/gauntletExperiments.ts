@@ -130,8 +130,13 @@ export function ensureExperimentSlots(
       });
     }
   }
-  if (rows.length > 0) {
-    db.insert(gauntletExperimentSlots).values(rows).run();
+  // Large allocations (standard scale = 6,048 slots) exceed SQLite's bind
+  // variable limit in a single INSERT, so materialize in fixed-size chunks.
+  const chunkSize = 1_000;
+  for (let start = 0; start < rows.length; start += chunkSize) {
+    db.insert(gauntletExperimentSlots)
+      .values(rows.slice(start, start + chunkSize))
+      .run();
   }
   return rows.length;
 }

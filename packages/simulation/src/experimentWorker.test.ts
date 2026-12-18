@@ -575,4 +575,32 @@ describe('runExperimentWorker', () => {
       closeDatabase(handle);
     }
   });
+
+  it('materializes standard-scale slot counts beyond the SQLite bind limit', () => {
+    // 2 scenarios × 2,000 slots = 4,000 rows ≈ 36,000 bind variables: a
+    // single INSERT would fail with "too many SQL variables"; chunked
+    // inserts must materialize every slot exactly once.
+    const handle = openDatabase(':memory:');
+    try {
+      seedArchive(handle);
+      const experimentId = seedExperiment(handle, { scenarioCount: 2, target: 2_000 });
+      expect(slotRows(handle)).toHaveLength(4_000);
+
+      // Idempotent: a second pass inserts nothing.
+      const experiment = getExperiment(handle.db, experimentId);
+      if (experiment === undefined) {
+        throw new Error('seed failed');
+      }
+      const again = ensureExperimentSlots(
+        handle.db,
+        experiment,
+        listBenchmarkScenarios(handle.db, experiment.packId),
+        '2026-01-01T01:00:00Z',
+      );
+      expect(again).toBe(0);
+      expect(slotRows(handle)).toHaveLength(4_000);
+    } finally {
+      closeDatabase(handle);
+    }
+  });
 });
