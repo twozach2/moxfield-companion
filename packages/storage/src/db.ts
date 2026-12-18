@@ -5,6 +5,7 @@ import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import { migrate } from 'drizzle-orm/better-sqlite3/migrator';
+import { flagLegacyGauntletEvidence } from './repositories/gauntletLegacy.js';
 import * as schema from './schema.js';
 
 /** SQL migration files live beside the built package (dist/../migrations). */
@@ -49,6 +50,7 @@ export function openDatabase(file: string, options: DatabaseOptions = {}): Datab
   const db = drizzle(sqlite, { schema });
   if (options.migrate !== false) {
     runMigrations(db);
+    flagLegacyGauntletEvidence(db);
   }
   return { db, sqlite };
 }

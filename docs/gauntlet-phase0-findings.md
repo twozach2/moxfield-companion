@@ -91,6 +91,21 @@ all opponents have lost`), turn count, duration in ms, per-seat match counts.
      still printed winner/loser lines. The adapter watchdog remains the only
      trustworthy timeout mechanism, and outcome lines must always be read
      together with the completion line.
+
+     **Remediation addendum (2026-12-18):** disassembling
+     `forge/view/SimulateMatch` in the pinned build pinpoints the mechanism.
+     The game Runnable executes under
+     `TimeLimitedCodeBlock.runWithTimeout(runnable, GameRules.getSimTimeout(), SECONDS)`
+     — a wall-clock limit of 120s by default. On expiry the catch block
+     prints `Stopping slow match as draw` to STDOUT, stops the stopwatch,
+     and calls `Game.setGameOver(GameEndReason.Draw)`; the subsequent
+     game-over report still prints per-seat outcome lines and a completion
+     line, whose winner is fabricated. Our archived trials confirm the
+     signature: rows with durations pinned at 120,073-120,154 ms recorded as
+     `outcome='win'` with `Ai(n)-... has won!` completion tails. 93 such
+     rows are now flagged `suspect_engine_clock` (see ADR-0008 remediation
+     amendment); the parser classifies any block containing the marker as
+     `end_reason='engine_clock'` → timeout, never a resolved win.
   6. Deck support sweep with the fixed validator: 33 of 37 synced decks have
      every card name implemented in Forge 2.0.16; the gaps are three Dune
      Universes-Beyond cards (Muad'Dib, Baron Vladimir Harkonnen, Princess

@@ -25,6 +25,17 @@ export interface StandingTrial {
   seats: Array<{ deckId: string }>;
   winnerSeat: number | null;
   outcome: GauntletOutcome;
+  /**
+   * Focal-centric classification recorded by the run that played the game
+   * (authoritative — it knew its own seat schedule). Legacy rows always
+   * carry it; when absent the seat table resolves the focal seat, which is
+   * only correct when the focal deck occupies a unique deck id.
+   */
+  focalOutcome?: GauntletOutcome | null;
+  /** 1-based focal seat recorded by the run; null for legacy trials. */
+  focalSeat?: number | null;
+  /** Seat-schedule version; null = legacy batch-indexed rotation. */
+  scheduleVersion?: string | null;
 }
 
 export interface StandingTally {
@@ -71,9 +82,19 @@ export function computeStandings(trials: StandingTrial[]): DeckStanding[] {
     } else if (trial.outcome === 'draw') {
       focal.focal.draws += 1;
     } else {
-      // A resolved win/loss from the focal deck's perspective.
-      const focalSeat = trial.seats.findIndex((seat) => seat.deckId === trial.focalDeckId);
-      const focalWon = trial.winnerSeat !== null && trial.winnerSeat === focalSeat + 1;
+      // A resolved win/loss from the focal deck's perspective. The run's
+      // own focal classification is authoritative; deriving the seat from
+      // the deck table is the fallback for rows missing it, and is only
+      // sound when the focal deck occupies a unique deck id in the pod
+      // (mirror copies would otherwise always match the first seat).
+      let focalWon: boolean;
+      if (trial.focalOutcome === 'win' || trial.focalOutcome === 'loss') {
+        focalWon = trial.focalOutcome === 'win';
+      } else {
+        const focalSeat =
+          trial.focalSeat ?? trial.seats.findIndex((seat) => seat.deckId === trial.focalDeckId) + 1;
+        focalWon = trial.winnerSeat !== null && trial.winnerSeat === focalSeat;
+      }
       if (focalWon) {
         focal.focal.wins += 1;
       } else {

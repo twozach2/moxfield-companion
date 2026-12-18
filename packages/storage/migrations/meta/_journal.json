@@ -29,6 +29,13 @@
       "when": 1797552734033,
       "tag": "0003_common_nova",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1797602513955,
+      "tag": "0004_nice_wallop",
+      "breakpoints": true
     }
   ]
 }

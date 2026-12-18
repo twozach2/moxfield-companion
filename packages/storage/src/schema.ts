@@ -320,6 +320,13 @@ export const gauntletRuns = sqliteTable(
     /** Ruleset id + draft allowance captured at run start. */
     rulesProfileJson: text('rules_profile_json').notNull().default('{}'),
     seatPolicy: text('seat_policy').notNull(),
+    /**
+     * Versioned compatibility identity over everything but the allocation
+     * size (remediation brief §4.2); null for pre-remediation legacy runs.
+     */
+    experimentKey: text('experiment_key'),
+    /** certified | historical_pilot; null legacy rows read as historical_pilot. */
+    evidenceClass: text('evidence_class'),
     /** Per-game adapter wall-clock watchdog; the engine clock flag is never used. */
     timeLimitPerGameMs: integer('time_limit_per_game_ms'),
     /** running | complete | partial | failed | canceled. */
@@ -349,6 +356,26 @@ export const gauntletTrials = sqliteTable(
     trialIndex: integer('trial_index').notNull(),
     /** Seat order this trial ran: [{seat, deckId, revisionId, functionalHash}]. */
     seatsJson: text('seats_json').notNull(),
+    /** 1-based seat occupied by the focal deck; null for legacy trials. */
+    focalSeat: integer('focal_seat'),
+    /**
+     * Seat-schedule version that assigned this trial's slot
+     * (`trial-balanced-24-v2` for certified rows; null = legacy
+     * `balanced-24-v1` batch-indexed rotation).
+     */
+    scheduleVersion: text('schedule_version'),
+    /**
+     * Why the game ended as observed: natural | engine_clock |
+     * adapter_watchdog | engine_crash | unknown. Null for legacy trials,
+     * whose classification predates the distinction.
+     */
+    endReason: text('end_reason'),
+    /**
+     * Comma-joined quality restrictions: legacy_pilot (pre-remediation
+     * scheduling/clock semantics), suspect_engine_clock (near-cap duration
+     * under the pre-classification parser). Null = no restriction.
+     */
+    qualityFlags: text('quality_flags'),
     /** win | loss | draw | timeout | error. */
     outcome: text('outcome').notNull(),
     /** Same enum from the focal deck's perspective. */

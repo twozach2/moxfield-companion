@@ -102,6 +102,7 @@ function parsedOutput(lines: string[], unsupported: string[] = []): ParsedSimOut
         turns: 10,
         durationMs: Number(match?.[2] ?? 1000),
         resultText: line,
+        endReason: 'natural',
       };
     }),
     unsupportedCards: unsupported.map((name) => ({ name, set: 'M21' })),

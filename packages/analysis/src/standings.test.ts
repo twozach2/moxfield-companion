@@ -92,4 +92,56 @@ describe('computeStandings', () => {
       'b-pack/z',
     ]);
   });
+
+  it('uses the recorded focal outcome for mirrors instead of the first deck match', () => {
+    // Mirror trial: the focal deck also fills every opponent seat. The
+    // first-match fallback would always read seat 1; the recorded focal
+    // outcome and focal seat are authoritative (remediation brief §3.2).
+    const mirrorSeats = [
+      { deckId: 'mirror-deck' },
+      { deckId: 'mirror-deck' },
+      { deckId: 'mirror-deck' },
+      { deckId: 'mirror-deck' },
+    ];
+    const standings = computeStandings([
+      trial({
+        focalDeckId: 'mirror-deck',
+        seats: mirrorSeats,
+        winnerSeat: 3,
+        focalOutcome: 'loss',
+        focalSeat: 2,
+        scheduleVersion: 'trial-balanced-24-v2',
+      }),
+      trial({
+        focalDeckId: 'mirror-deck',
+        seats: mirrorSeats,
+        winnerSeat: 2,
+        focalOutcome: 'win',
+        focalSeat: 2,
+        scheduleVersion: 'trial-balanced-24-v2',
+      }),
+      // Legacy-shaped mirror row with no recorded focal seat: the deck-id
+      // fallback would pick seat 1, so this row is classified from its own
+      // recorded focal outcome instead.
+      trial({ focalDeckId: 'mirror-deck', seats: mirrorSeats, winnerSeat: 1, focalOutcome: 'win' }),
+    ]);
+    const row = standings.find((entry) => entry.deckId === 'mirror-deck');
+    expect(row?.focal).toMatchObject({ games: 3, wins: 2, losses: 1 });
+    // Mirror copies are never opponent evidence for the deck itself.
+    expect(row?.opponent.games).toBe(0);
+  });
+
+  it('respects an explicit focal seat when the outcome is missing', () => {
+    const standings = computeStandings([
+      trial({
+        seats: [{ deckId: 'focal' }, { deckId: 'a' }, { deckId: 'b' }, { deckId: 'c' }],
+        winnerSeat: 2,
+        focalSeat: 2,
+        scheduleVersion: 'trial-balanced-24-v2',
+      }),
+    ]);
+    const focal = standings.find((row) => row.deckId === 'focal');
+    // The focal deck sat in seat 2 and seat 2 won.
+    expect(focal?.focal).toMatchObject({ games: 1, wins: 1, losses: 0 });
+  });
 });

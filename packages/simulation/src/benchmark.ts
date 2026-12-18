@@ -2,12 +2,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   BALANCED_24_SEAT_POLICY,
+  TRIAL_BALANCED_24_SEAT_POLICY,
   balanced24SeatOrder,
   computeGauntletConfigDigest,
+  computeGauntletExperimentKey,
   deriveGauntletSeed,
   internalError,
   invalidInput,
   sha256Hex,
+  trialBalanced24SeatOrder,
 } from '@moxfield-companion/domain';
 import type {
   GauntletBenchmarkReport,
@@ -198,9 +201,20 @@ export async function runBenchmark(
 ): Promise<BenchmarkRunResult> {
   const now = options.now ?? (() => new Date().toISOString());
   const gamesPerBatch = options.gamesPerBatch ?? DEFAULT_GAMES_PER_BATCH;
-  if (options.pack.seatPolicy !== BALANCED_24_SEAT_POLICY) {
+  if (
+    options.pack.seatPolicy !== BALANCED_24_SEAT_POLICY &&
+    options.pack.seatPolicy !== TRIAL_BALANCED_24_SEAT_POLICY
+  ) {
     throw invalidInput(`unsupported seat policy: "${String(options.pack.seatPolicy)}"`);
   }
+  // Scheduling semantics by policy (remediation brief §3.2):
+  // - balanced-24-v1 (legacy): seat order keyed by batch ordinal, resetting
+  //   per run — the pre-remediation behavior. Runs are recorded as
+  //   historical_pilot evidence.
+  // - trial-balanced-24-v2: seat order keyed by unique trial SLOT, stable
+  //   across batching, restart, and extension; batches group same-
+  //   permutation slots. Runs are recorded as certified evidence.
+  const seatPolicyV2 = options.pack.seatPolicy === TRIAL_BALANCED_24_SEAT_POLICY;
   if (!Number.isInteger(options.gamesPerArchetype) || options.gamesPerArchetype <= 0) {
     throw invalidInput(
       `gamesPerArchetype must be a positive integer, got ${String(options.gamesPerArchetype)}`,
@@ -264,6 +278,18 @@ export async function runBenchmark(
     rulesProfile: options.rulesProfile,
     adapterVersion: SIMULATION_ADAPTER_VERSION,
   });
+  // Compatibility identity without the allocation size: extending this
+  // experiment from 100 to 1,000 games keeps the same key (brief §4.2).
+  const experimentKey = computeGauntletExperimentKey({
+    packId: packRow.id,
+    packDigest: options.packDigest,
+    focalFunctionalHash: options.focal.functionalHash,
+    engineBuild: adapter.engineLocation.jarVersion ?? 'unknown',
+    seatPolicy: options.pack.seatPolicy,
+    timeLimitPerGameMs: options.timeLimitPerGameMs,
+    rulesProfile: options.rulesProfile,
+    adapterVersion: SIMULATION_ADAPTER_VERSION,
+  });
 
   const run = insertGauntletRun(handle.db, {
     packId: packRow.id,
@@ -272,6 +298,8 @@ export async function runBenchmark(
     focalFunctionalHash: options.focal.functionalHash,
     requestedGamesPerArchetype: options.gamesPerArchetype,
     configDigest,
+    experimentKey,
+    evidenceClass: seatPolicyV2 ? 'certified' : 'historical_pilot',
     engineBuild: adapter.engineLocation.jarVersion ?? 'unknown',
     engineHome: adapter.engineLocation.home,
     rulesProfile: options.rulesProfile,
@@ -346,9 +374,51 @@ export async function runBenchmark(
 
   const runScenarioTask = async (task: ScenarioTask): Promise<void> => {
     const { manifest: scenarioManifest, scenarioId, pod, aggregate } = task;
-    let nextTrialIndex = 0;
+    // Slot plan (remediation brief §3.2): an ordered list of engine batches,
+    // each holding same-permutation slots so one fixed deck order covers the
+    // whole batch. v2 groups slots by their trial-level permutation (slots
+    // for one permutation are spread every 24 slots, so a batch collects
+    // them across the allocation); v1 preserves the legacy fixed-size
+    // chunks with batch-indexed rotation for historical-pilot packs.
+    interface PlannedBatch {
+      seatOrder: number[];
+      slotIndexes: number[];
+    }
+    const plan: PlannedBatch[] = [];
+    if (seatPolicyV2) {
+      const byOrder = new Map<string, number[]>();
+      for (let slot = 0; slot < options.gamesPerArchetype; slot++) {
+        const order = trialBalanced24SeatOrder(slot);
+        const key = order.join(',');
+        const slots = byOrder.get(key);
+        if (slots !== undefined) {
+          slots.push(slot);
+        } else {
+          byOrder.set(key, [slot]);
+        }
+      }
+      for (const [key, slots] of byOrder) {
+        const seatOrder = key.split(',').map(Number);
+        for (let start = 0; start < slots.length; start += gamesPerBatch) {
+          plan.push({ seatOrder, slotIndexes: slots.slice(start, start + gamesPerBatch) });
+        }
+      }
+    } else {
+      for (let start = 0; start < options.gamesPerArchetype; start += gamesPerBatch) {
+        const end = Math.min(start + gamesPerBatch, options.gamesPerArchetype);
+        plan.push({
+          seatOrder: balanced24SeatOrder(plan.length),
+          slotIndexes: Array.from({ length: end - start }, (_, i) => start + i),
+        });
+      }
+    }
+
+    let trialsRecorded = 0;
     let batchIndex = 0;
-    while (nextTrialIndex < options.gamesPerArchetype && engineAbortMessage === null) {
+    for (const plannedBatch of plan) {
+      if (engineAbortMessage !== null) {
+        break;
+      }
       await gate.acquire();
       try {
         // Another scenario may have aborted while this task waited for a
@@ -356,7 +426,8 @@ export async function runBenchmark(
         if (engineAbortMessage !== null) {
           break;
         }
-        const games = Math.min(gamesPerBatch, options.gamesPerArchetype - nextTrialIndex);
+        const { seatOrder, slotIndexes } = plannedBatch;
+        const games = slotIndexes.length;
         const batch = insertGauntletBatch(handle.db, {
           runId: run.id,
           scenarioId,
@@ -364,7 +435,6 @@ export async function runBenchmark(
           requestedGames: games,
           startedAt: now(),
         });
-        const seatOrder = balanced24SeatOrder(batchIndex);
         const batchTimeoutMs = games * options.timeLimitPerGameMs + BATCH_BOOT_BUDGET_MS;
         let batchResult;
         try {
@@ -422,20 +492,37 @@ export async function runBenchmark(
           break;
         }
 
-        // Completed games: each trial's startedAt is the batch start; per-game
-        // durations are recorded separately from the engine's own timing.
-        for (const record of completedRecords) {
-          const trialIndex = nextTrialIndex;
-          // Raw game shape vs focal-centric classification.
-          const rawOutcome = record.winnerSeat === null ? 'draw' : 'win';
-          const focalSeat = seatOrder.indexOf(0) + 1;
-          const focalOutcome =
-            record.winnerSeat === null ? 'draw' : record.winnerSeat === focalSeat ? 'win' : 'loss';
+        // Resolved games map onto the batch's planned slots in play order.
+        // The engine-clock marker (parsed per game) classifies the game as
+        // a forced ending: outcome timeout, never the fabricated win/loss
+        // the game-over report may still print (remediation brief §3.1).
+        const focalSeat = seatOrder.indexOf(0) + 1;
+        for (let i = 0; i < completedRecords.length; i++) {
+          const record = completedRecords[i];
+          if (record === undefined) {
+            throw internalError('parsed game record missing while mapping planned slots');
+          }
+          const clockEnded = record.endReason === 'engine_clock';
+          const rawOutcome: 'win' | 'draw' | 'timeout' = clockEnded
+            ? 'timeout'
+            : record.winnerSeat === null
+              ? 'draw'
+              : 'win';
+          const focalOutcome: 'win' | 'loss' | 'draw' | 'timeout' = clockEnded
+            ? 'timeout'
+            : record.winnerSeat === null
+              ? 'draw'
+              : record.winnerSeat === focalSeat
+                ? 'win'
+                : 'loss';
           insertGauntletTrial(handle.db, {
             runId: run.id,
             scenarioId,
-            trialIndex,
+            trialIndex: slotIndexes[i] ?? -1,
             seats: seatRows(seatOrder, pod),
+            focalSeat,
+            scheduleVersion: seatPolicyV2 ? TRIAL_BALANCED_24_SEAT_POLICY : null,
+            endReason: record.endReason,
             outcome: rawOutcome,
             focalOutcome,
             winnerSeat: record.winnerSeat,
@@ -445,30 +532,40 @@ export async function runBenchmark(
             finishedAt: now(),
             message: record.resultText,
           });
-          aggregate.resolved += 1;
+          trialsRecorded += 1;
           if (focalOutcome === 'win') {
+            aggregate.resolved += 1;
             aggregate.wins += 1;
           } else if (focalOutcome === 'loss') {
+            aggregate.resolved += 1;
             aggregate.losses += 1;
-          } else {
+          } else if (focalOutcome === 'draw') {
+            aggregate.resolved += 1;
             aggregate.draws += 1;
+          } else {
+            aggregate.timeouts += 1;
           }
-          nextTrialIndex += 1;
         }
 
         // Anything the watchdog killed is a timeout; anything the engine lost
-        // mid-batch (crash, nonzero exit) is an error. Never fabricated.
-        const unfinished = games - completed;
-        if (unfinished > 0) {
-          const unfinishedOutcome: 'timeout' | 'error' = batchResult.killed ? 'timeout' : 'error';
-          for (let i = 0; i < unfinished; i++) {
+        // mid-batch (crash, nonzero exit) is an error. Never fabricated. The
+        // interrupted games' planned slots are known, so each unfinished row
+        // records its real slot index instead of fabricating game outcomes.
+        const unfinishedSlots = slotIndexes.slice(completed);
+        if (unfinishedSlots.length > 0) {
+          const endReason = batchResult.killed ? 'adapter_watchdog' : 'engine_crash';
+          const outcomeClass: 'timeout' | 'error' = batchResult.killed ? 'timeout' : 'error';
+          for (const slotIndex of unfinishedSlots) {
             insertGauntletTrial(handle.db, {
               runId: run.id,
               scenarioId,
-              trialIndex: nextTrialIndex,
+              trialIndex: slotIndex,
               seats: seatRows(seatOrder, pod),
-              outcome: unfinishedOutcome,
-              focalOutcome: unfinishedOutcome,
+              focalSeat,
+              scheduleVersion: seatPolicyV2 ? TRIAL_BALANCED_24_SEAT_POLICY : null,
+              endReason,
+              outcome: outcomeClass,
+              focalOutcome: outcomeClass,
               winnerSeat: null,
               turns: null,
               durationMs: null,
@@ -478,14 +575,14 @@ export async function runBenchmark(
                 ? 'batch watchdog breach'
                 : `engine exited with code ${String(batchResult.exitCode)} mid-batch`,
             });
-            if (unfinishedOutcome === 'timeout') {
+            trialsRecorded += 1;
+            if (outcomeClass === 'timeout') {
               aggregate.timeouts += 1;
             } else {
               aggregate.errors += 1;
             }
-            nextTrialIndex += 1;
           }
-          if (unfinishedOutcome === 'error') {
+          if (outcomeClass === 'error') {
             const message = `engine exited with code ${String(batchResult.exitCode)} mid-batch after ${completed} game(s)`;
             abortRun(message);
             warnings.push(message);
@@ -494,7 +591,7 @@ export async function runBenchmark(
 
         updateGauntletBatch(handle.db, batch.id, {
           status: 'complete',
-          completedGames: completed + unfinished,
+          completedGames: completed + unfinishedSlots.length,
           finishedAt: now(),
         });
         batchIndex += 1;
@@ -503,18 +600,18 @@ export async function runBenchmark(
       }
     }
 
-    if (nextTrialIndex > 0) {
+    if (trialsRecorded > 0) {
       anyTrialsRecorded = true;
     }
     scenarioProgress.push({
       scenarioId,
       archetype: scenarioManifest.archetype,
       batchesCompleted: batchIndex,
-      trialsRecorded: nextTrialIndex,
+      trialsRecorded,
     });
-    if (nextTrialIndex < options.gamesPerArchetype && engineAbortMessage === null) {
+    if (trialsRecorded < options.gamesPerArchetype && engineAbortMessage === null) {
       warnings.push(
-        `scenario "${scenarioManifest.slug}" recorded ${nextTrialIndex}/${options.gamesPerArchetype} trials`,
+        `scenario "${scenarioManifest.slug}" recorded ${trialsRecorded}/${options.gamesPerArchetype} trials`,
       );
     }
   };

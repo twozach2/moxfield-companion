@@ -8,11 +8,22 @@ import { sha256Hex, stableStringify } from './hashing.js';
  * the engine has no seed control, so balance comes from the schedule.
  */
 export const BALANCED_24_SEAT_POLICY = 'balanced-24-v1';
+/**
+ * Trial-level successor of `balanced-24-v1` (gauntlet remediation brief
+ * §3.2): the seat schedule indexes unique trial SLOTS rather than batches,
+ * so restarting, extending, or re-batching an allocation never resets the
+ * rotation. Slot i uses permutation `TRIAL_SEAT_ARRANGEMENT[i mod 24]`,
+ * where the arrangement lists all 24 permutations in an order that rotates
+ * the focal seat 1→2→3→4 every four slots; every full 24-slot cycle still
+ * covers each permutation exactly once, and every multiple-of-4 prefix
+ * (including 1,000 slots) puts the focal deck in each seat equally often.
+ */
+export const TRIAL_BALANCED_24_SEAT_POLICY = 'trial-balanced-24-v2';
 const POD_SIZE = 4;
 const CYCLE_LENGTH = 24;
 
 export function seatPolicyCycleLength(policy: string): number {
-  if (policy !== BALANCED_24_SEAT_POLICY) {
+  if (policy !== BALANCED_24_SEAT_POLICY && policy !== TRIAL_BALANCED_24_SEAT_POLICY) {
     return 0;
   }
   return CYCLE_LENGTH;
@@ -58,6 +69,59 @@ export function deriveGauntletSeed(runId: string, scenarioId: string, batchIndex
   return unsigned | 0;
 }
 
+/**
+ * The 24 permutation indices ordered so that consecutive slots rotate the
+ * focal seat. Built deterministically, never hand-written: rounds pick, for
+ * focal seat 1 then 2 then 3 then 4, the lowest-numbered unused permutation
+ * whose role-0 (focal) sits in that seat. Every 24-slot window covers all
+ * permutations exactly once; every 4-slot window covers all four focal
+ * seats exactly once; every multiple-of-4 prefix is perfectly balanced.
+ */
+const TRIAL_SEAT_ARRANGEMENT: readonly number[] = (() => {
+  const focalSeatOf = new Map<number, number>();
+  for (let k = 0; k < CYCLE_LENGTH; k++) {
+    focalSeatOf.set(k, balanced24SeatOrder(k).indexOf(0) + 1);
+  }
+  const used = new Set<number>();
+  const arrangement: number[] = [];
+  for (let round = 0; round < CYCLE_LENGTH / POD_SIZE; round++) {
+    for (let seat = 1; seat <= POD_SIZE; seat++) {
+      let picked: number | null = null;
+      for (let k = 0; k < CYCLE_LENGTH; k++) {
+        if (!used.has(k) && focalSeatOf.get(k) === seat) {
+          picked = k;
+          break;
+        }
+      }
+      if (picked === null) {
+        throw new Error('seat arrangement invariant violated: no unused permutation for seat');
+      }
+      used.add(picked);
+      arrangement.push(picked);
+    }
+  }
+  return arrangement;
+})();
+
+/**
+ * The zero-based trial SLOT index's seat order under the
+ * `trial-balanced-24-v2` policy: result[i] is the pod-role index
+ * (0 = focal deck, 1..3 = scenario opponents) sitting in seat i+1.
+ * Slot identity is stable across batching, pause/resume, and extension —
+ * the same slot always receives the same permutation.
+ */
+export function trialBalanced24SeatOrder(slotIndex: number): number[] {
+  if (!Number.isInteger(slotIndex) || slotIndex < 0) {
+    throw new Error(`slotIndex must be a non-negative integer, got ${String(slotIndex)}`);
+  }
+  const k = TRIAL_SEAT_ARRANGEMENT[slotIndex % CYCLE_LENGTH];
+  const permutation = k ?? -1;
+  if (permutation < 0 || permutation >= CYCLE_LENGTH) {
+    throw new Error('seat arrangement invariant violated: permutation index out of range');
+  }
+  return balanced24SeatOrder(permutation);
+}
+
 /** Inputs that fully determine a run's identity (GAUNTLET-PLAN.md §7.5). */
 export interface GauntletConfigDigestInput {
   packId: string;
@@ -82,6 +146,41 @@ export function computeGauntletConfigDigest(input: GauntletConfigDigestInput): s
     engineBuild: input.engineBuild,
     focalFunctionalHash: input.focalFunctionalHash,
     gamesPerArchetype: input.gamesPerArchetype,
+    packDigest: input.packDigest,
+    packId: input.packId,
+    rulesProfile: input.rulesProfile,
+    seatPolicy: input.seatPolicy,
+    timeLimitPerGameMs: input.timeLimitPerGameMs,
+  };
+  return sha256Hex(stableStringify(record));
+}
+
+/**
+ * Inputs that define which experiments are compatible — i.e. which recorded
+ * trials may pool into one cumulative evidence set (gauntlet remediation
+ * brief §4.2). Deliberately EXCLUDES the requested allocation size: a
+ * 100-game experiment extended to 1,000 games keeps its identity, because
+ * batch size and target counts are execution metadata, not game semantics.
+ * Bump `experimentKeyVersion` (and the schedule/adapter versions it binds)
+ * whenever gameplay-affecting semantics change.
+ */
+export interface GauntletExperimentKeyInput {
+  packId: string;
+  packDigest: string;
+  focalFunctionalHash: string;
+  engineBuild: string;
+  seatPolicy: string;
+  timeLimitPerGameMs: number | null;
+  rulesProfile: Record<string, unknown>;
+  adapterVersion: string;
+}
+
+export function computeGauntletExperimentKey(input: GauntletExperimentKeyInput): string {
+  const record = {
+    adapterVersion: input.adapterVersion,
+    engineBuild: input.engineBuild,
+    experimentKeyVersion: 'v1',
+    focalFunctionalHash: input.focalFunctionalHash,
     packDigest: input.packDigest,
     packId: input.packId,
     rulesProfile: input.rulesProfile,

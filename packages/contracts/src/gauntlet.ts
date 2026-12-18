@@ -19,9 +19,12 @@ export const gauntletArchetypeSchema = z.enum(GAUNTLET_ARCHETYPES);
 /**
  * Seat policy applied to every trial: deck order rotates across trials so no
  * deck systematically holds the advantage seat. `balanced-24-v1` covers all
- * 4! permutations in a 24-game cycle (GAUNTLET-PLAN.md §6.1).
+ * 4! permutations in a 24-game cycle keyed by batch ordinal (GAUNTLET-PLAN.md
+ * §6.1); `trial-balanced-24-v2` keys the same cycle by unique trial slot so
+ * the rotation survives batching, restarts, and extension (remediation
+ * brief §3.2). v2 runs are certified; v1 runs are historical pilot data.
  */
-export const gauntletSeatPolicySchema = z.literal('balanced-24-v1');
+export const gauntletSeatPolicySchema = z.enum(['balanced-24-v1', 'trial-balanced-24-v2']);
 
 /** Terminal game classes (GAUNTLET-PLAN.md §5.6); kept separate, never merged. */
 export const gauntletOutcomeSchema = z.enum(['win', 'loss', 'draw', 'timeout', 'error']);

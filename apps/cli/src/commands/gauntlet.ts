@@ -454,6 +454,7 @@ function registerGauntletBenchmark(program: Command, gauntlet: Command): void {
             focal,
             opponentDecks,
             gamesPerArchetype,
+            gamesPerBatch: config.gauntlet.gamesPerBatch,
             timeLimitPerGameMs: config.gauntlet.timeLimitPerGameMs,
             maxParallelBatches,
             rulesProfile: {
@@ -498,11 +499,19 @@ function registerGauntletStandings(program: Command, gauntlet: Command): void {
               seats: JSON.parse(row.seatsJson) as Array<{ deckId: string }>,
               winnerSeat: row.winnerSeat,
               outcome: row.outcome as GauntletOutcome,
+              focalOutcome: (row.focalOutcome ?? null) as GauntletOutcome | null,
+              focalSeat: row.focalSeat,
+              scheduleVersion: row.scheduleVersion,
             })),
           ).map((standing) => ({
             ...standing,
             deckName: names.get(standing.deckId) ?? standing.deckId,
           }));
+          const legacyTrials = rows.filter((row) => row.scheduleVersion === null).length;
+          const certifiedTrials = rows.length - legacyTrials;
+          const suspectTrials = rows.filter((row) =>
+            (row.qualityFlags ?? '').includes('suspect_engine_clock'),
+          ).length;
           const report: GauntletStandingsReport = {
             schemaVersion: 1,
             command: 'gauntlet-standings',
@@ -511,9 +520,20 @@ function registerGauntletStandings(program: Command, gauntlet: Command): void {
             warnings: [],
           };
           if (opts.json) {
-            printJson(report);
+            printJson({ ...report, legacyTrials, certifiedTrials, suspectTrials });
           } else {
-            const lines: string[] = [`Decks with recorded evidence: ${standings.length}`];
+            const lines: string[] = [
+              `Decks with recorded evidence: ${standings.length}`,
+              `Evidence: ${certifiedTrials} certified (trial-balanced-24-v2) · ` +
+                `${legacyTrials} legacy pilot · ${suspectTrials} suspect engine-clock`,
+            ];
+            if (certifiedTrials === 0 && legacyTrials > 0) {
+              lines.push(
+                '  NOTE: all evidence below is historical pilot data — unbalanced seat',
+                '  rotation (focal pinned to seat 1) and pre-classification clock handling.',
+                '  Treat rankings as screening signals, not certified measurements.',
+              );
+            }
             let currentPack = '';
             for (const standing of standings) {
               if (standing.packId !== currentPack) {

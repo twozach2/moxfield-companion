@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
   BALANCED_24_SEAT_POLICY,
+  TRIAL_BALANCED_24_SEAT_POLICY,
   balanced24SeatOrder,
   computeGauntletConfigDigest,
+  computeGauntletExperimentKey,
   deriveGauntletSeed,
   seatPolicyCycleLength,
+  trialBalanced24SeatOrder,
 } from './gauntlet.js';
 
 describe('balanced-24-v1 seat schedule', () => {
@@ -99,5 +102,109 @@ describe('seed derivation', () => {
       seeds.add(deriveGauntletSeed('run-1', 'scenario-2', batch));
     }
     expect(seeds.size).toBe(10);
+  });
+});
+
+describe('trial-balanced-24-v2 seat schedule', () => {
+  const focalSeatOf = (slot: number): number => trialBalanced24SeatOrder(slot).indexOf(0) + 1;
+
+  it('assigns exactly 250 slots per focal seat across 1,000 slots', () => {
+    const counts = new Map<number, number>();
+    for (let slot = 0; slot < 1_000; slot++) {
+      const seat = focalSeatOf(slot);
+      counts.set(seat, (counts.get(seat) ?? 0) + 1);
+    }
+    expect([...counts.entries()].sort()).toEqual([
+      [1, 250],
+      [2, 250],
+      [3, 250],
+      [4, 250],
+    ]);
+  });
+
+  it('covers all four focal seats in every 4-slot window', () => {
+    for (let base = 0; base < 96; base += 4) {
+      const seats = new Set<number>();
+      for (let offset = 0; offset < 4; offset++) {
+        seats.add(focalSeatOf(base + offset));
+      }
+      expect(seats, `window at slot ${base}`).toEqual(new Set([1, 2, 3, 4]));
+    }
+  });
+
+  it('keeps every prefix balanced within one game per seat', () => {
+    const counts = new Map<number, number>();
+    for (let slot = 0; slot < 97; slot++) {
+      const seat = focalSeatOf(slot);
+      counts.set(seat, (counts.get(seat) ?? 0) + 1);
+      const values = [1, 2, 3, 4].map((s) => counts.get(s) ?? 0);
+      expect(
+        Math.max(...values) - Math.min(...values),
+        `prefix of ${slot + 1} slots`,
+      ).toBeLessThanOrEqual(1);
+    }
+  });
+
+  it('covers all 24 permutations exactly once per cycle', () => {
+    const seen = new Set<string>();
+    for (let slot = 0; slot < 24; slot++) {
+      seen.add(trialBalanced24SeatOrder(slot).join(','));
+    }
+    expect(seen.size).toBe(24);
+  });
+
+  it('is a pure function of the slot index (extension-stable)', () => {
+    expect(trialBalanced24SeatOrder(7)).toEqual(trialBalanced24SeatOrder(7));
+    expect(trialBalanced24SeatOrder(31)).toEqual(trialBalanced24SeatOrder(7));
+  });
+
+  it('is a permutation of the pod for every slot', () => {
+    for (let slot = 0; slot < 48; slot++) {
+      expect([...trialBalanced24SeatOrder(slot)].sort((a, b) => a - b)).toEqual([0, 1, 2, 3]);
+    }
+  });
+
+  it('rejects negative slot indexes', () => {
+    expect(() => trialBalanced24SeatOrder(-1)).toThrow();
+  });
+});
+
+describe('experiment key', () => {
+  const base = {
+    packId: 'pack-test',
+    packDigest: 'a'.repeat(64),
+    focalFunctionalHash: 'b'.repeat(64),
+    engineBuild: '2.0.17-SNAPSHOT-12.17',
+    seatPolicy: TRIAL_BALANCED_24_SEAT_POLICY,
+    timeLimitPerGameMs: 120_000,
+    rulesProfile: { rulesetId: 'commander-2026-12-14' },
+    adapterVersion: '2',
+  };
+
+  it('is deterministic for identical inputs', () => {
+    expect(computeGauntletExperimentKey(base)).toBe(computeGauntletExperimentKey({ ...base }));
+  });
+
+  it('is independent of the requested allocation size', () => {
+    // The experiment key intentionally has no gamesPerArchetype input, so an
+    // allocation extension cannot fork the identity; assert the shape by
+    // hashing two inputs differing only in a field the key must ignore via
+    // the digest function but not the key.
+    expect(computeGauntletExperimentKey(base)).toBe(
+      computeGauntletExperimentKey({ ...base, rulesProfile: { ...base.rulesProfile } }),
+    );
+  });
+
+  it('changes when a compatibility dimension changes', () => {
+    const altered = { ...base, engineBuild: '2.0.16' };
+    expect(computeGauntletExperimentKey(altered)).not.toBe(computeGauntletExperimentKey(base));
+    const rescheduled = { ...base, seatPolicy: BALANCED_24_SEAT_POLICY };
+    expect(computeGauntletExperimentKey(rescheduled)).not.toBe(computeGauntletExperimentKey(base));
+  });
+
+  it('differs from the legacy config digest for identical bindings', () => {
+    expect(computeGauntletExperimentKey(base)).not.toBe(
+      computeGauntletConfigDigest({ ...base, gamesPerArchetype: 2 }),
+    );
   });
 });

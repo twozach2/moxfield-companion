@@ -7,5 +7,6 @@ export * from './repositories/settings.js';
 export * from './repositories/syncRuns.js';
 export * from './repositories/benchmarkPacks.js';
 export * from './repositories/gauntletRuns.js';
+export * from './repositories/gauntletLegacy.js';
 export * from './catalog/import.js';
 export * from './catalog/resolve.js';

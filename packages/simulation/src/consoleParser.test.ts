@@ -106,4 +106,75 @@ describe('parseSimOutput', () => {
     expect(parsed.games).toEqual([]);
     expect(parsed.incompleteBlocks).toBe(0);
   });
+
+  it('classifies natural completions as natural', () => {
+    const parsed = parseSimOutput(`${BANNER}\n${DECISIVE_GAME}`);
+    expect(parsed.games[0]?.endReason).toBe('natural');
+  });
+
+  it('classifies a clock-terminated game as engine_clock even when a winner prints', () => {
+    // Shape derived from the pinned build's bytecode (forge/view/
+    // SimulateMatch): the sim clock fires mid-game, the marker prints on
+    // stdout, GameEndReason.Draw is set internally, and the subsequent
+    // game-over report STILL prints outcome lines and a completion line
+    // carrying a fabricated winner. Legacy rows exactly like this
+    // (durations 120,073-120,154 ms with "has won!" tails) were recorded
+    // as resolved wins before the classification existed.
+    const clockGame = [
+      'Game Outcome: Match Duration 2m : 0s',
+      'Game Outcome: Turn 31',
+      'Game Outcome: Ai(1)-Grinder Deck has lost because life total reached 0',
+      'Game Outcome: Ai(2)-Slow Pod has won because all opponents have lost',
+      'Stopping slow match as draw',
+      'Game Result: Game 1 ended in 120082 ms. Ai(2)-Slow Pod has won!',
+    ].join('\n');
+    const parsed = parseSimOutput(`${BANNER}\n${clockGame}`);
+    expect(parsed.games).toHaveLength(1);
+    const game = parsed.games[0];
+    expect(game?.endReason).toBe('engine_clock');
+    // The fabricated winner stays recorded as raw evidence, but nothing
+    // may consume it as a resolved outcome (benchmark maps this to
+    // outcome/focal_outcome 'timeout').
+    expect(game?.winnerSeat).toBe(2);
+    expect(game?.durationMs).toBe(120_082);
+  });
+
+  it('classifies the clock marker when it arrives after the outcome lines', () => {
+    const clockGame = [
+      'Game Outcome: Match Duration 2m : 0s',
+      'Game Outcome: Turn 29',
+      'Game Outcome: Ai(3)-Stall Deck has won because all opponents have lost',
+      'Stopping slow match as draw',
+      'Game Result: Game 2 ended in 120100 ms. Ai(3)-Stall Deck has won!',
+    ].join('\n');
+    const parsed = parseSimOutput(clockGame);
+    expect(parsed.games[0]?.endReason).toBe('engine_clock');
+  });
+
+  it('attributes an inter-block marker to the following completion (fail closed)', () => {
+    // The marker only prints inside the timed-out game's report, but if one
+    // ever landed between blocks, the parser attaches it to the next
+    // completion line — demoting a possibly-real win rather than risking a
+    // fabricated one (fail closed).
+    const twoGames = [
+      DECISIVE_GAME,
+      'Stopping slow match as draw',
+      'Game Result: Game 2 ended in 60000 ms. Ai(1)-Clean Game has won!',
+    ].join('\n');
+    const parsed = parseSimOutput(twoGames);
+    expect(parsed.games).toHaveLength(2);
+    expect(parsed.games[0]?.endReason).toBe('natural');
+    expect(parsed.games[1]?.endReason).toBe('engine_clock');
+  });
+
+  it('collects unsupported-card warnings from stderr', () => {
+    // Phase 0: the unsupported-card warning prints on stderr; deck
+    // validation gates pre-spawn, but a runtime warning must still be seen.
+    const parsed = parseSimOutput(
+      `${BANNER}\n${DECISIVE_GAME}`,
+      'An unsupported card was requested: "Bogus Card" from "XXX". \n',
+    );
+    expect(parsed.games).toHaveLength(1);
+    expect(parsed.unsupportedCards).toEqual([{ name: 'Bogus Card', set: 'XXX' }]);
+  });
 });

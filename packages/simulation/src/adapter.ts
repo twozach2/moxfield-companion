@@ -171,7 +171,7 @@ export class ForgeSimAdapter implements SimulationEngineAdapter {
     };
     try {
       const result = await this.spawnJvmAndWait(['sim', '-q'], 120_000);
-      const parsed = parseSimOutput(result.stdout);
+      const parsed = parseSimOutput(result.stdout, result.stderr);
       const cardDatabase = this.cardDatabase();
       const ok = result.exitCode === 0 && !result.killed;
       return {
@@ -204,11 +204,13 @@ export class ForgeSimAdapter implements SimulationEngineAdapter {
   /**
    * Run one multi-game batch. Resolves with everything the engine produced
    * before a watchdog kill; callers classify unfinished games as timeouts.
+   * Both output streams are parsed: unsupported-card warnings print on
+   * stderr (Phase 0), and the engine-clock marker can appear on stdout.
    */
   async runBatch(request: RunBatchRequest): Promise<BatchRunResult> {
     const args = buildSimArgs(request);
     const result = await this.spawnJvmAndWait(args, request.timeoutMs);
-    return { ...result, parsed: parseSimOutput(result.stdout) };
+    return { ...result, parsed: parseSimOutput(result.stdout, result.stderr) };
   }
 
   private spawnJvm(args: string[]): ReturnType<typeof spawn> {

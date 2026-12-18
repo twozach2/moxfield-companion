@@ -2,6 +2,51 @@
 
 Date: 2026-12-17 · Status: accepted (Phase 1) · Plan: [GAUNTLET-PLAN.md](../../GAUNTLET-PLAN.md)
 
+> **Remediation amendment (2026-12-18):** the overnight archive review
+> (gauntlet-throughput-and-correctness-remediation brief) confirmed the
+> batch-granularity seat rotation below produced unbalanced evidence — with
+> the two-game allocations actually used, every run restarted at permutation
+> #0, pinning the focal deck to seat 1 — and that near-cap game durations
+> (119-120.2 s, 93 rows) carried engine-clock-fabricated winners recorded as
+> resolved wins. Decisions superseded/extended:
+>
+> 5. (superseded for new runs) **Seat schedule `trial-balanced-24-v2`:** the
+>    24-permutation cycle now indexes unique trial SLOTS, not batch
+>    ordinals. Slot i runs permutation `TRIAL_SEAT_ARRANGEMENT[i mod 24]`,
+>    a deterministic arrangement rotating the focal seat 1→2→3→4 every four
+>    slots: every 24-slot window covers all permutations exactly once, and
+>    1,000 slots assign exactly 250 per focal seat. Batches group
+>    same-permutation slots (one fixed deck order per engine process), so
+>    batch size stays an execution choice. `balanced-24-v1` packs remain
+>    runnable but their runs are recorded as historical pilot evidence.
+> 6. (extended) **Outcome semantics v2:** the parser now captures the
+>    engine's internal sim-clock termination (`Stopping slow match as draw`,
+>    verified by disassembling `forge/view/SimulateMatch` in the pinned
+>    build: the game Runnable runs under a wall-clock `TimeLimitedCodeBlock`
+>    at `GameRules.getSimTimeout()` seconds; on expiry the engine prints the
+>    marker to stdout, force-ends the game as `GameEndReason.Draw`, and the
+>    game-over report still prints outcome lines — any winner they carry is
+>    fabricated). Clock-terminated games are recorded with
+>    `outcome = focal_outcome = 'timeout'` and `end_reason = 'engine_clock'`,
+>    never as a resolved win/loss or genuine draw. The parser also scans
+>    stderr for unsupported-card warnings (Phase 0: they print on stderr).
+> 7. (added) **Evidence classes and experiment identity:** runs record an
+>    allocation-independent `experiment_key` (compatibility dimensions:
+>    pack identity, focal functional hash, engine build, seat policy,
+>    time limit, rules profile, adapter version) and an `evidence_class`
+>    (`certified` for v2 runs, `historical_pilot` for legacy). Legacy rows
+>    are flagged `legacy_pilot` (plus `suspect_engine_clock` for near-cap
+>    wins) by an idempotent, non-destructive backfill that runs on database
+>    open; raw outcomes are never rewritten. Standings aggregate from the
+>    run's recorded focal outcome/seat, not first-match deck lookup, so
+>    mirror pods classify by role.
+> 11. (added) **Throughput note:** the observed ~335 slots/hour ceiling came
+>     from scenario-count-capped concurrency plus two-game batches paying
+>     the full JVM boot cost per game. Phase B replaces per-deck scenario
+>     tasks with a global bounded worker pool over durable slot leases;
+>     certified runs use allocations large enough (≥100 games/archetype)
+>     that seat-grouped batches amortize boot cost.
+
 > **Amendment (2026-12-17, same day):** the pinned engine moved from stable
 > `forge-2.0.16` to the dated daily snapshot `2.0.17-SNAPSHOT-12.17`
 > (sha-256 `614a6923…149ae4`, build.txt `2026-12-17 18:13:41`). Reason: the

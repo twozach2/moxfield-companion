@@ -27,6 +27,10 @@ export interface InsertGauntletRunInput {
   focalFunctionalHash: string | null;
   requestedGamesPerArchetype: number;
   configDigest: string;
+  /** Versioned compatibility identity; null only for legacy-shaped runs. */
+  experimentKey?: string | null;
+  /** certified | historical_pilot; null reads as historical_pilot. */
+  evidenceClass?: string | null;
   engineBuild: string;
   engineHome: string;
   rulesProfile: Record<string, unknown>;
@@ -44,6 +48,8 @@ export function insertGauntletRun(db: DbExecutor, input: InsertGauntletRunInput)
     focalFunctionalHash: input.focalFunctionalHash,
     requestedGamesPerArchetype: input.requestedGamesPerArchetype,
     configDigest: input.configDigest,
+    experimentKey: input.experimentKey ?? null,
+    evidenceClass: input.evidenceClass ?? null,
     engineBuild: input.engineBuild,
     engineHome: input.engineHome,
     rulesProfileJson: JSON.stringify(input.rulesProfile),
@@ -86,12 +92,19 @@ export function getGauntletRun(db: DbExecutor, runId: string): GauntletRunRow | 
 
 /** One trial with its run's pack and focal identity, for standings-style
  * aggregation (the seats JSON already records every deck in the game).
- * focalDeckId is null only for placeholder runs with no focal deck. */
+ * focalDeckId is null only for placeholder runs with no focal deck.
+ * Provenance columns (focal seat/schedule/evidence class) let callers
+ * segregate legacy pilot data from certified runs. */
 export interface GauntletTrialJoin {
   packId: string;
   focalDeckId: string | null;
   seatsJson: string;
   outcome: string;
+  focalOutcome: string | null;
+  focalSeat: number | null;
+  scheduleVersion: string | null;
+  qualityFlags: string | null;
+  evidenceClass: string | null;
   winnerSeat: number | null;
 }
 
@@ -102,6 +115,11 @@ export function listGauntletTrialJoins(db: DbExecutor): GauntletTrialJoin[] {
       focalDeckId: gauntletRuns.focalDeckId,
       seatsJson: gauntletTrials.seatsJson,
       outcome: gauntletTrials.outcome,
+      focalOutcome: gauntletTrials.focalOutcome,
+      focalSeat: gauntletTrials.focalSeat,
+      scheduleVersion: gauntletTrials.scheduleVersion,
+      qualityFlags: gauntletTrials.qualityFlags,
+      evidenceClass: gauntletRuns.evidenceClass,
       winnerSeat: gauntletTrials.winnerSeat,
     })
     .from(gauntletTrials)
@@ -127,6 +145,14 @@ export interface InsertGauntletTrialInput {
   scenarioId: string;
   trialIndex: number;
   seats: TrialSeatRef[];
+  /** 1-based focal seat; null only for legacy trials. */
+  focalSeat?: number | null;
+  /** Seat-schedule version; null only for legacy trials. */
+  scheduleVersion?: string | null;
+  /** natural | engine_clock | adapter_watchdog | engine_crash | unknown. */
+  endReason?: string | null;
+  /** Comma-joined quality restrictions; null = unrestricted. */
+  qualityFlags?: string | null;
   outcome: GauntletOutcome;
   focalOutcome: GauntletOutcome | null;
   winnerSeat: number | null;
@@ -147,6 +173,10 @@ export function insertGauntletTrial(
     scenarioId: input.scenarioId,
     trialIndex: input.trialIndex,
     seatsJson: JSON.stringify(input.seats),
+    focalSeat: input.focalSeat ?? null,
+    scheduleVersion: input.scheduleVersion ?? null,
+    endReason: input.endReason ?? null,
+    qualityFlags: input.qualityFlags ?? null,
     outcome: input.outcome,
     focalOutcome: input.focalOutcome,
     winnerSeat: input.winnerSeat,

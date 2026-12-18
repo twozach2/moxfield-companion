@@ -23,6 +23,16 @@ export interface EngineGameRecord {
   durationMs: number | null;
   /** Free-text outcome summary from the `Game Result` line. */
   resultText: string;
+  /**
+   * Why the game ended as observed (remediation brief §3.1):
+   * `natural` = completion line without a forced-ending marker;
+   * `engine_clock` = the engine's internal sim clock fired ("Stopping slow
+   * match as draw", bytecode-verified in the pinned build's
+   * SimulateMatch: the game is force-ended with GameEndReason.Draw, yet the
+   * subsequent game-over report still prints outcome lines — any winner
+   * they carry is fabricated and must never count as a resolved win/loss).
+   */
+  endReason: 'natural' | 'engine_clock';
 }
 
 export interface ParsedSimOutput {
@@ -40,6 +50,14 @@ const OUTCOME_TURN_PATTERN = /Game Outcome: Turn (\d+)/;
 const OUTCOME_SEAT_PATTERN = /^Game Outcome: Ai\((\d+)\)-(.+?) (has won|has lost) ?(.*)$/;
 const RESULT_PATTERN = /^Game Result: Game (\d+) ended in (\d+) ms\. (.*)$/;
 const UNSUPPORTED_PATTERN = /An unsupported card was requested: "([^"]+)"(?: from "([^"]*)")?/;
+/**
+ * Bytecode-verified marker (forge/view/SimulateMatch): printed on STDOUT by
+ * the TimeLimitedCodeBlock catch when a match exceeds the engine's internal
+ * sim-timeout seconds. The engine then force-ends the game as a draw and
+ * still prints the game-over report — so the marker, not the outcome lines,
+ * decides the classification.
+ */
+const SLOW_MATCH_PATTERN = /Stopping slow match as draw/;
 
 /**
  * Parse the quiet-mode simulation output of the pinned engine build.
@@ -49,9 +67,13 @@ const UNSUPPORTED_PATTERN = /An unsupported card was requested: "([^"]+)"(?: fro
  * (killed or truncated), and a completion line whose tail is neither a win
  * nor a recognizable draw raises — silently inventing outcomes is the one
  * failure mode this project must never have.
+ *
+ * Both streams are parsed (Phase 0: unsupported-card warnings print on
+ * stderr); the engine-clock marker marks its game block as clock-terminated
+ * no matter what outcome lines the report prints afterwards.
  */
-export function parseSimOutput(output: string): ParsedSimOutput {
-  const lines = output.split('\n');
+export function parseSimOutput(output: string, errorOutput = ''): ParsedSimOutput {
+  const lines = [...output.split('\n'), ...errorOutput.split('\n')];
   const result: ParsedSimOutput = {
     engineBuild: null,
     games: [],
@@ -61,6 +83,7 @@ export function parseSimOutput(output: string): ParsedSimOutput {
 
   let turns: number | null = null;
   let durationMs: number | null = null;
+  let slowMatchSeen = false;
   const seatLabels = new Map<number, string>();
   let blockOpen = false;
 
@@ -72,6 +95,7 @@ export function parseSimOutput(output: string): ParsedSimOutput {
     blockOpen = false;
     turns = null;
     durationMs = null;
+    slowMatchSeen = false;
     seatLabels.clear();
   };
 
@@ -79,6 +103,11 @@ export function parseSimOutput(output: string): ParsedSimOutput {
     const banner = BANNER_PATTERN.exec(line);
     if (banner) {
       result.engineBuild = banner[1] ?? null;
+      continue;
+    }
+    if (SLOW_MATCH_PATTERN.test(line)) {
+      slowMatchSeen = true;
+      blockOpen = true;
       continue;
     }
     const unsupported = UNSUPPORTED_PATTERN.exec(line);
@@ -130,10 +159,12 @@ export function parseSimOutput(output: string): ParsedSimOutput {
         // outcome block only rounds to minutes and seconds.
         durationMs: duration ?? durationMs,
         resultText: tail,
+        endReason: slowMatchSeen ? 'engine_clock' : 'natural',
       });
       blockOpen = false;
       turns = null;
       durationMs = null;
+      slowMatchSeen = false;
       seatLabels.clear();
     }
   }
