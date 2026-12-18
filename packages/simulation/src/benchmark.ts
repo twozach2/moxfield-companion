@@ -55,6 +55,12 @@ export interface RunBenchmarkOptions {
   /** Directory where this run's deck files are staged (created if missing). */
   runDir: string;
   gamesPerBatch?: number;
+  /**
+   * Maximum engine processes running at once (GAUNTLET-PLAN.md §5.4).
+   * Batches still play their games sequentially inside one JVM; parallelism
+   * is across batches. Default 1 (fully sequential).
+   */
+  maxParallelBatches?: number;
   now?: () => string;
 }
 
@@ -74,6 +80,35 @@ export interface BenchmarkRunResult {
 interface StagedDeck {
   fileName: string;
   input: GauntletDeckInput;
+}
+
+/**
+ * Counting semaphore bounding concurrent engine processes. Slot ownership
+ * transfers directly to the next waiter on release, so the active-plus-
+ * waiting count never exceeds the limit.
+ */
+class BoundedGate {
+  private active = 0;
+  private readonly waiters: Array<() => void> = [];
+
+  constructor(private readonly limit: number) {}
+
+  async acquire(): Promise<void> {
+    if (this.active + this.waiters.length < this.limit) {
+      this.active += 1;
+      return;
+    }
+    await new Promise<void>((resolve) => this.waiters.push(resolve));
+  }
+
+  release(): void {
+    const next = this.waiters.shift();
+    if (next !== undefined) {
+      next();
+      return;
+    }
+    this.active -= 1;
+  }
 }
 
 interface ArchetypeAggregate {
@@ -174,6 +209,12 @@ export async function runBenchmark(
   if (options.timeLimitPerGameMs <= 0) {
     throw invalidInput('timeLimitPerGameMs must be positive');
   }
+  const maxParallelBatches = options.maxParallelBatches ?? 1;
+  if (!Number.isInteger(maxParallelBatches) || maxParallelBatches <= 0) {
+    throw invalidInput(
+      `maxParallelBatches must be a positive integer, got ${String(maxParallelBatches)}`,
+    );
+  }
 
   // Fail closed before any spawn: every pod deck's card names must resolve
   // in the engine's card database (Forge silently drops unknown cards).
@@ -255,10 +296,17 @@ export async function runBenchmark(
   // Real epoch wall clock for the report's wallMs; now() is for records.
   const wallStartEpoch = Date.now();
 
+  // Pre-stage every scenario pod up front so all deck files exist before the
+  // first engine process spawns, and create every aggregate up front so the
+  // concurrent tasks never mutate the same map entry's identity race.
+  interface ScenarioTask {
+    manifest: GauntletScenarioManifest;
+    scenarioId: string;
+    pod: StagedDeck[];
+    aggregate: ArchetypeAggregate;
+  }
+  const tasks: ScenarioTask[] = [];
   for (const scenarioManifest of options.pack.scenarios) {
-    if (engineAbortMessage !== null) {
-      break;
-    }
     const scenarioId = `${packRow.id}:${scenarioManifest.slug}`;
     const { pod } = resolveScenarioPod(
       scenarioManifest,
@@ -266,164 +314,193 @@ export async function runBenchmark(
       absoluteDecksDir,
       focalStaged,
     );
-    const aggregate: ArchetypeAggregate = {
-      requested: options.gamesPerArchetype,
-      resolved: 0,
-      wins: 0,
-      losses: 0,
-      draws: 0,
-      timeouts: 0,
-      errors: 0,
-      wallMs: 0,
-    };
-    const existing = aggregates.get(scenarioManifest.archetype);
-    if (existing) {
-      existing.requested += options.gamesPerArchetype;
-    } else {
+    let aggregate = aggregates.get(scenarioManifest.archetype);
+    if (aggregate === undefined) {
+      aggregate = {
+        requested: 0,
+        resolved: 0,
+        wins: 0,
+        losses: 0,
+        draws: 0,
+        timeouts: 0,
+        errors: 0,
+        wallMs: 0,
+      };
       aggregates.set(scenarioManifest.archetype, aggregate);
     }
+    aggregate.requested += options.gamesPerArchetype;
+    tasks.push({ manifest: scenarioManifest, scenarioId, pod, aggregate });
+  }
 
+  // Bounded process pool (GAUNTLET-PLAN.md §5.4): at most maxParallelBatches
+  // engine processes run at once, and each batch still plays its games
+  // sequentially inside one JVM. Scenarios are independent — seeds and seat
+  // rotation are keyed by (run, scenario, batch) — and every database write
+  // happens on this single process, so SQLite sees one writer.
+  const gate = new BoundedGate(maxParallelBatches);
+  const abortRun = (message: string): void => {
+    if (engineAbortMessage === null) {
+      engineAbortMessage = message;
+    }
+  };
+
+  const runScenarioTask = async (task: ScenarioTask): Promise<void> => {
+    const { manifest: scenarioManifest, scenarioId, pod, aggregate } = task;
     let nextTrialIndex = 0;
     let batchIndex = 0;
     while (nextTrialIndex < options.gamesPerArchetype && engineAbortMessage === null) {
-      const games = Math.min(gamesPerBatch, options.gamesPerArchetype - nextTrialIndex);
-      const batch = insertGauntletBatch(handle.db, {
-        runId: run.id,
-        scenarioId,
-        batchIndex,
-        requestedGames: games,
-        startedAt: now(),
-      });
-      const seatOrder = balanced24SeatOrder(batchIndex);
-      const batchTimeoutMs = games * options.timeLimitPerGameMs + BATCH_BOOT_BUDGET_MS;
-      let batchResult;
+      await gate.acquire();
       try {
-        batchResult = await adapter.runBatch({
-          deckDir: absoluteDecksDir,
-          deckFiles: seatOrder.map((role) => roleDeck(role, pod).fileName),
-          format: 'Commander',
-          games,
-          seed: deriveGauntletSeed(run.id, scenarioId, batchIndex),
-          timeoutMs: batchTimeoutMs,
-        });
-      } catch (error) {
-        engineAbortMessage = (error as Error).message;
-        updateGauntletBatch(handle.db, batch.id, {
-          status: 'failed',
-          finishedAt: now(),
-          errorCode: 'engine_spawn_failed',
-          message: engineAbortMessage,
-        });
-        break;
-      }
-      aggregate.wallMs += batchResult.wallMs;
-
-      if (batchResult.parsed.unsupportedCards.length > 0) {
-        const names = batchResult.parsed.unsupportedCards.map((c) => `"${c.name}"`).join(', ');
-        engineAbortMessage = `engine reported unsupported cards in batch ${batchIndex}: ${names}`;
-        updateGauntletBatch(handle.db, batch.id, {
-          status: 'failed',
-          finishedAt: now(),
-          errorCode: 'unsupported_cards',
-          message: engineAbortMessage,
-        });
-        break;
-      }
-
-      const completedRecords = batchResult.parsed.games.slice(0, games);
-      const completed = completedRecords.length;
-      if (!batchResult.killed && completed === 0) {
-        // Zero completed games without a watchdog kill means the engine
-        // never played (bad arguments, missing decks, engine failure) —
-        // its exit code can still be 0 (usage error path).
-        engineAbortMessage =
-          `engine completed no games in batch ${batchIndex} ` +
-          `(exit code ${String(batchResult.exitCode)}); ` +
-          `stdout: ${batchResult.stdout.slice(-2500)}`;
-        updateGauntletBatch(handle.db, batch.id, {
-          status: 'failed',
-          finishedAt: now(),
-          errorCode: 'engine_no_games',
-          message: engineAbortMessage,
-        });
-        break;
-      }
-
-      // Completed games: each trial's startedAt is the batch start; per-game
-      // durations are recorded separately from the engine's own timing.
-      for (const record of completedRecords) {
-        const trialIndex = nextTrialIndex;
-        // Raw game shape vs focal-centric classification.
-        const rawOutcome = record.winnerSeat === null ? 'draw' : 'win';
-        const focalSeat = seatOrder.indexOf(0) + 1;
-        const focalOutcome =
-          record.winnerSeat === null ? 'draw' : record.winnerSeat === focalSeat ? 'win' : 'loss';
-        insertGauntletTrial(handle.db, {
+        // Another scenario may have aborted while this task waited for a
+        // process slot; never start new work after an abort.
+        if (engineAbortMessage !== null) {
+          break;
+        }
+        const games = Math.min(gamesPerBatch, options.gamesPerArchetype - nextTrialIndex);
+        const batch = insertGauntletBatch(handle.db, {
           runId: run.id,
           scenarioId,
-          trialIndex,
-          seats: seatRows(seatOrder, pod),
-          outcome: rawOutcome,
-          focalOutcome,
-          winnerSeat: record.winnerSeat,
-          turns: record.turns,
-          durationMs: record.durationMs,
-          startedAt: batch.startedAt,
-          finishedAt: now(),
-          message: record.resultText,
+          batchIndex,
+          requestedGames: games,
+          startedAt: now(),
         });
-        aggregate.resolved += 1;
-        if (focalOutcome === 'win') {
-          aggregate.wins += 1;
-        } else if (focalOutcome === 'loss') {
-          aggregate.losses += 1;
-        } else {
-          aggregate.draws += 1;
+        const seatOrder = balanced24SeatOrder(batchIndex);
+        const batchTimeoutMs = games * options.timeLimitPerGameMs + BATCH_BOOT_BUDGET_MS;
+        let batchResult;
+        try {
+          batchResult = await adapter.runBatch({
+            deckDir: absoluteDecksDir,
+            deckFiles: seatOrder.map((role) => roleDeck(role, pod).fileName),
+            format: 'Commander',
+            games,
+            seed: deriveGauntletSeed(run.id, scenarioId, batchIndex),
+            timeoutMs: batchTimeoutMs,
+          });
+        } catch (error) {
+          const message = (error as Error).message;
+          abortRun(message);
+          updateGauntletBatch(handle.db, batch.id, {
+            status: 'failed',
+            finishedAt: now(),
+            errorCode: 'engine_spawn_failed',
+            message,
+          });
+          break;
         }
-        nextTrialIndex += 1;
-      }
+        aggregate.wallMs += batchResult.wallMs;
 
-      // Anything the watchdog killed is a timeout; anything the engine lost
-      // mid-batch (crash, nonzero exit) is an error. Never fabricated.
-      const unfinished = games - completed;
-      if (unfinished > 0) {
-        const unfinishedOutcome: 'timeout' | 'error' = batchResult.killed ? 'timeout' : 'error';
-        for (let i = 0; i < unfinished; i++) {
+        if (batchResult.parsed.unsupportedCards.length > 0) {
+          const names = batchResult.parsed.unsupportedCards.map((c) => `"${c.name}"`).join(', ');
+          const message = `engine reported unsupported cards in batch ${batchIndex}: ${names}`;
+          abortRun(message);
+          updateGauntletBatch(handle.db, batch.id, {
+            status: 'failed',
+            finishedAt: now(),
+            errorCode: 'unsupported_cards',
+            message,
+          });
+          break;
+        }
+
+        const completedRecords = batchResult.parsed.games.slice(0, games);
+        const completed = completedRecords.length;
+        if (!batchResult.killed && completed === 0) {
+          // Zero completed games without a watchdog kill means the engine
+          // never played (bad arguments, missing decks, engine failure) —
+          // its exit code can still be 0 (usage error path).
+          const message =
+            `engine completed no games in batch ${batchIndex} ` +
+            `(exit code ${String(batchResult.exitCode)}); ` +
+            `stdout: ${batchResult.stdout.slice(-2500)}`;
+          abortRun(message);
+          updateGauntletBatch(handle.db, batch.id, {
+            status: 'failed',
+            finishedAt: now(),
+            errorCode: 'engine_no_games',
+            message,
+          });
+          break;
+        }
+
+        // Completed games: each trial's startedAt is the batch start; per-game
+        // durations are recorded separately from the engine's own timing.
+        for (const record of completedRecords) {
+          const trialIndex = nextTrialIndex;
+          // Raw game shape vs focal-centric classification.
+          const rawOutcome = record.winnerSeat === null ? 'draw' : 'win';
+          const focalSeat = seatOrder.indexOf(0) + 1;
+          const focalOutcome =
+            record.winnerSeat === null ? 'draw' : record.winnerSeat === focalSeat ? 'win' : 'loss';
           insertGauntletTrial(handle.db, {
             runId: run.id,
             scenarioId,
-            trialIndex: nextTrialIndex,
+            trialIndex,
             seats: seatRows(seatOrder, pod),
-            outcome: unfinishedOutcome,
-            focalOutcome: unfinishedOutcome,
-            winnerSeat: null,
-            turns: null,
-            durationMs: null,
-            startedAt: now(),
+            outcome: rawOutcome,
+            focalOutcome,
+            winnerSeat: record.winnerSeat,
+            turns: record.turns,
+            durationMs: record.durationMs,
+            startedAt: batch.startedAt,
             finishedAt: now(),
-            message: batchResult.killed
-              ? 'batch watchdog breach'
-              : `engine exited with code ${String(batchResult.exitCode)} mid-batch`,
+            message: record.resultText,
           });
-          if (unfinishedOutcome === 'timeout') {
-            aggregate.timeouts += 1;
+          aggregate.resolved += 1;
+          if (focalOutcome === 'win') {
+            aggregate.wins += 1;
+          } else if (focalOutcome === 'loss') {
+            aggregate.losses += 1;
           } else {
-            aggregate.errors += 1;
+            aggregate.draws += 1;
           }
           nextTrialIndex += 1;
         }
-        if (unfinishedOutcome === 'error') {
-          engineAbortMessage = `engine exited with code ${String(batchResult.exitCode)} mid-batch after ${completed} game(s)`;
-          warnings.push(engineAbortMessage);
-        }
-      }
 
-      updateGauntletBatch(handle.db, batch.id, {
-        status: 'complete',
-        completedGames: completed + unfinished,
-        finishedAt: now(),
-      });
-      batchIndex += 1;
+        // Anything the watchdog killed is a timeout; anything the engine lost
+        // mid-batch (crash, nonzero exit) is an error. Never fabricated.
+        const unfinished = games - completed;
+        if (unfinished > 0) {
+          const unfinishedOutcome: 'timeout' | 'error' = batchResult.killed ? 'timeout' : 'error';
+          for (let i = 0; i < unfinished; i++) {
+            insertGauntletTrial(handle.db, {
+              runId: run.id,
+              scenarioId,
+              trialIndex: nextTrialIndex,
+              seats: seatRows(seatOrder, pod),
+              outcome: unfinishedOutcome,
+              focalOutcome: unfinishedOutcome,
+              winnerSeat: null,
+              turns: null,
+              durationMs: null,
+              startedAt: now(),
+              finishedAt: now(),
+              message: batchResult.killed
+                ? 'batch watchdog breach'
+                : `engine exited with code ${String(batchResult.exitCode)} mid-batch`,
+            });
+            if (unfinishedOutcome === 'timeout') {
+              aggregate.timeouts += 1;
+            } else {
+              aggregate.errors += 1;
+            }
+            nextTrialIndex += 1;
+          }
+          if (unfinishedOutcome === 'error') {
+            const message = `engine exited with code ${String(batchResult.exitCode)} mid-batch after ${completed} game(s)`;
+            abortRun(message);
+            warnings.push(message);
+          }
+        }
+
+        updateGauntletBatch(handle.db, batch.id, {
+          status: 'complete',
+          completedGames: completed + unfinished,
+          finishedAt: now(),
+        });
+        batchIndex += 1;
+      } finally {
+        gate.release();
+      }
     }
 
     if (nextTrialIndex > 0) {
@@ -440,7 +517,9 @@ export async function runBenchmark(
         `scenario "${scenarioManifest.slug}" recorded ${nextTrialIndex}/${options.gamesPerArchetype} trials`,
       );
     }
-  }
+  };
+
+  await Promise.all(tasks.map((task) => runScenarioTask(task)));
 
   const status: BenchmarkRunResult['status'] =
     engineAbortMessage !== null ? (anyTrialsRecorded ? 'partial' : 'failed') : 'complete';

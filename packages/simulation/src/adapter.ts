@@ -106,11 +106,21 @@ interface RawProcessResult {
 
 const STOP_GRACE_MS = 5_000;
 
+type Killable = { kill(signal: NodeJS.Signals): boolean };
+
+/** SIGTERM first, then SIGKILL after the grace window. */
+function terminateProcess(target: Killable): void {
+  target.kill('SIGTERM');
+  const hardTimer = setTimeout(() => target.kill('SIGKILL'), STOP_GRACE_MS);
+  hardTimer.unref();
+}
+
 /**
  * Forge simulation adapter: spawns one JVM per batch with an argument array
  * (never a shell), enforces its own watchdog (the engine's clock flag
  * fabricates winners, so it is never passed), and parses engine output into
- * structured records for trial recording.
+ * structured records for trial recording. Multiple batches may run
+ * concurrently; every process is tracked and terminated individually.
  */
 export class ForgeSimAdapter implements SimulationEngineAdapter {
   private readonly location: EngineLocation;
@@ -118,7 +128,7 @@ export class ForgeSimAdapter implements SimulationEngineAdapter {
   private readonly spawnFn: typeof spawn;
   private readonly now: () => number;
   private cardIndex: ForgeCardIndex | null = null;
-  private active: { kill(signal: NodeJS.Signals): boolean } | null = null;
+  private readonly activeProcesses = new Set<Killable>();
 
   constructor(options: ForgeAdapterOptions = {}) {
     this.location = resolveEngineLocation({
@@ -184,15 +194,11 @@ export class ForgeSimAdapter implements SimulationEngineAdapter {
     return Promise.resolve(validateForgeDeck(this.cardDatabase(), request.deckName, request.slots));
   }
 
-  /** Kill the active engine process, if any (SIGTERM, then SIGKILL). */
+  /** Kill every active engine process (SIGTERM, then SIGKILL). */
   stop(): void {
-    const active = this.active;
-    if (active === null) {
-      return;
+    for (const process of this.activeProcesses) {
+      terminateProcess(process);
     }
-    active.kill('SIGTERM');
-    const hardTimer = setTimeout(() => active.kill('SIGKILL'), STOP_GRACE_MS);
-    hardTimer.unref();
   }
 
   /**
@@ -218,14 +224,21 @@ export class ForgeSimAdapter implements SimulationEngineAdapter {
   private spawnJvmAndWait(args: string[], timeoutMs: number): Promise<RawProcessResult> {
     return new Promise((resolve, reject) => {
       const child = this.spawnJvm(args);
+      this.activeProcesses.add(child);
       let stdout = '';
       let stderr = '';
       let killed = false;
       const started = this.now();
+      // The watchdog terminates only this batch's process; concurrent
+      // batches keep theirs.
       const timer = setTimeout(() => {
         killed = true;
-        this.stop();
+        terminateProcess(child);
       }, timeoutMs);
+      const release = () => {
+        clearTimeout(timer);
+        this.activeProcesses.delete(child);
+      };
       child.stdout?.on('data', (chunk: Buffer) => {
         stdout += chunk.toString('utf8');
       });
@@ -233,15 +246,13 @@ export class ForgeSimAdapter implements SimulationEngineAdapter {
         stderr += chunk.toString('utf8');
       });
       child.on('error', (error) => {
-        clearTimeout(timer);
-        this.active = null;
+        release();
         reject(
           internalError(`failed to start the engine process: ${error.message}`, { cause: error }),
         );
       });
       child.on('close', (code) => {
-        clearTimeout(timer);
-        this.active = null;
+        release();
         resolve({
           stdout,
           stderr,
@@ -250,7 +261,6 @@ export class ForgeSimAdapter implements SimulationEngineAdapter {
           wallMs: this.now() - started,
         });
       });
-      this.active = child;
     });
   }
 }

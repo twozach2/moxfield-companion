@@ -32,6 +32,13 @@ export interface GauntletConfig {
   gamesPerBatch: number;
   timeLimitPerGameMs: number;
   memoryMb: number;
+  /**
+   * Maximum concurrent engine processes per benchmark run (GAUNTLET-PLAN.md
+   * §5.4). Each worker still plays its batch sequentially inside one JVM;
+   * memory use is roughly this × FORGE_MEMORY_MB, so keep workers × memory
+   * inside the machine's RAM.
+   */
+  maxParallelBatches: number;
 }
 
 export function resolveGauntletConfig(): GauntletConfig {
@@ -45,6 +52,7 @@ export function resolveGauntletConfig(): GauntletConfig {
     gamesPerBatch: envInt('GAUNTLET_GAMES_PER_BATCH', 50),
     timeLimitPerGameMs: envInt('GAUNTLET_TIME_LIMIT_PER_GAME_MS', 120_000),
     memoryMb: envInt('FORGE_MEMORY_MB', 4096),
+    maxParallelBatches: envInt('GAUNTLET_MAX_PARALLEL_BATCHES', 1),
   };
 }
 

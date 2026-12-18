@@ -291,6 +291,10 @@ function registerGauntletBenchmark(program: Command, gauntlet: Command): void {
     .requiredOption('--deck <id>', 'focal deck (deck id, "import:<localKey>", or local key)')
     .requiredOption('--pack <packId>', 'benchmark pack id (manifest in the packs directory)')
     .option('--games <n>', 'games per archetype for this run (default 20)')
+    .option(
+      '--parallel <n>',
+      'max concurrent engine processes for this run (default GAUNTLET_MAX_PARALLEL_BATCHES, itself default 1)',
+    )
     .option('--allow-draft', 'accept a draft-ruleset audit for eligibility', false)
     .option('--json', 'machine-readable report on stdout', false)
     .action((options) =>
@@ -299,6 +303,7 @@ function registerGauntletBenchmark(program: Command, gauntlet: Command): void {
           deck: string;
           pack: string;
           games?: string;
+          parallel?: string;
           allowDraft: boolean;
           json: boolean;
         };
@@ -315,6 +320,14 @@ function registerGauntletBenchmark(program: Command, gauntlet: Command): void {
             throw invalidInput(`--games must be a positive integer, got "${opts.games}"`);
           }
           gamesPerArchetype = parsed;
+        }
+        let maxParallelBatches = config.gauntlet.maxParallelBatches;
+        if (opts.parallel !== undefined) {
+          const parsedParallel = Number.parseInt(opts.parallel, 10);
+          if (!Number.isInteger(parsedParallel) || parsedParallel <= 0) {
+            throw invalidInput(`--parallel must be a positive integer, got "${opts.parallel}"`);
+          }
+          maxParallelBatches = parsedParallel;
         }
         const manifestPath = path.join(config.gauntlet.packsDir, `${opts.pack}.json`);
         const manifestOutcome = readPackManifest(manifestPath);
@@ -385,6 +398,7 @@ function registerGauntletBenchmark(program: Command, gauntlet: Command): void {
             opponentDecks,
             gamesPerArchetype,
             timeLimitPerGameMs: config.gauntlet.timeLimitPerGameMs,
+            maxParallelBatches,
             rulesProfile: {
               rulesetId: loaded.ruleset.id,
               rulesetDigest: loaded.ruleset.digest,

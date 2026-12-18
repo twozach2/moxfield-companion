@@ -196,6 +196,128 @@ function runOptions(): Parameters<typeof runBenchmark>[2] {
 }
 
 describe('runBenchmark', () => {
+  /** Wrap a fake adapter to track how many batches overlapped. */
+  function withConcurrencyTracking(
+    adapter: SimulationEngineAdapter & { calls: RunBatchRequest[] },
+  ): SimulationEngineAdapter & { calls: RunBatchRequest[]; maxActive: () => number } {
+    let active = 0;
+    let maxActive = 0;
+    const original = adapter.runBatch.bind(adapter);
+    adapter.runBatch = async (request: RunBatchRequest) => {
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      try {
+        return await original(request);
+      } finally {
+        active -= 1;
+      }
+    };
+    return { ...adapter, maxActive: () => maxActive };
+  }
+
+  /** Three scenarios sharing one pod so parallel scheduling can be observed. */
+  function multiScenarioOptions(): Parameters<typeof runBenchmark>[2] {
+    const base = runOptions() as Parameters<typeof runBenchmark>[2] & {
+      pack: import('@moxfield-companion/contracts').GauntletPackManifest;
+    };
+    const opponents = base.pack.scenarios[0]?.opponents ?? [];
+    base.pack = {
+      ...base.pack,
+      scenarios: [
+        { slug: 'aggro-1', archetype: 'aggro', opponents },
+        { slug: 'midrange-1', archetype: 'midrange', opponents },
+        { slug: 'control-1', archetype: 'control', opponents },
+      ],
+    };
+    return base;
+  }
+
+  it('runs scenarios concurrently but never more than maxParallelBatches processes', async () => {
+    const handle = openDatabase(':memory:');
+    try {
+      seedPod(handle);
+      const tracked = withConcurrencyTracking(fakeAdapter());
+      const options = multiScenarioOptions();
+      options.maxParallelBatches = 2;
+      options.gamesPerArchetype = 6;
+      const result = await runBenchmark(handle, tracked, options);
+      expect(result.status).toBe('complete');
+      expect(tracked.maxActive()).toBe(2);
+      // All three scenarios fully recorded: 3 × 6 trials.
+      expect(result.scenarioProgress).toHaveLength(3);
+      for (const progress of result.scenarioProgress) {
+        expect(progress.trialsRecorded).toBe(6);
+      }
+      expect(result.report.archetypes).toHaveLength(3);
+      for (const archetype of result.report.archetypes) {
+        expect(archetype.resolved).toBe(6);
+      }
+    } finally {
+      closeDatabase(handle);
+    }
+  });
+
+  it('stays fully sequential with the default maxParallelBatches of 1', async () => {
+    const handle = openDatabase(':memory:');
+    try {
+      seedPod(handle);
+      const tracked = withConcurrencyTracking(fakeAdapter());
+      const options = multiScenarioOptions();
+      options.gamesPerArchetype = 4;
+      const result = await runBenchmark(handle, tracked, options);
+      expect(result.status).toBe('complete');
+      expect(tracked.maxActive()).toBe(1);
+      expect(result.scenarioProgress).toHaveLength(3);
+    } finally {
+      closeDatabase(handle);
+    }
+  });
+
+  it('stops scheduling new batches after one scenario aborts, letting in-flight batches finish', async () => {
+    const handle = openDatabase(':memory:');
+    try {
+      seedPod(handle);
+      const tracked = withConcurrencyTracking(fakeAdapter());
+      let callsSeen = 0;
+      const innerRunBatch = tracked.runBatch.bind(tracked);
+      tracked.runBatch = async (request: RunBatchRequest) => {
+        callsSeen += 1;
+        if (callsSeen === 1) {
+          throw new Error('engine died');
+        }
+        return await innerRunBatch(request);
+      };
+      const options = multiScenarioOptions();
+      options.maxParallelBatches = 2;
+      options.gamesPerArchetype = 6;
+      options.gamesPerBatch = 2;
+      const result = await runBenchmark(handle, tracked, options);
+      // First call aborts the run; the second scenario's in-flight batch
+      // still records its games, and nothing else is scheduled.
+      expect(callsSeen).toBe(2);
+      expect(result.status).toBe('partial');
+      expect(result.report.warnings.some((w) => w.includes('engine died'))).toBe(true);
+      const recorded = result.scenarioProgress.reduce((sum, p) => sum + p.trialsRecorded, 0);
+      expect(recorded).toBe(2);
+    } finally {
+      closeDatabase(handle);
+    }
+  });
+
+  it('rejects a non-positive maxParallelBatches', async () => {
+    const handle = openDatabase(':memory:');
+    try {
+      seedPod(handle);
+      const options = runOptions();
+      options.maxParallelBatches = 0;
+      await expect(runBenchmark(handle, fakeAdapter(), options)).rejects.toThrow(
+        /maxParallelBatches must be a positive integer/,
+      );
+    } finally {
+      closeDatabase(handle);
+    }
+  });
+
   it('records trials with seat rotation and focal-centric outcomes', async () => {
     const handle = openDatabase(':memory:');
     try {
