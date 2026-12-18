@@ -160,6 +160,46 @@ describe('auditDeck (regression cases from PLAN.md §16.2)', () => {
     expect(result.ok).toBe(true);
   });
 
+  it('Legendary Spacecraft and Vehicle commanders are legal (2025 rules update)', () => {
+    // Hearthhull, the Worldseed — Legendary Artifact — Spacecraft — is the
+    // Edge of Eternities Commander precon face card; the 2025 rules update
+    // allows Legendary Vehicles and Spacecraft from the command zone.
+    const hearthhull = commander({
+      name: 'Hearthhull, the Worldseed',
+      colorIdentity: ['B', 'R', 'G'],
+      typeLine: 'Legendary Artifact — Spacecraft',
+      oracleText: 'Station (…)',
+    });
+    const skysovereign = commander({
+      name: 'Skysovereign, Consortium Flagship',
+      colorIdentity: ['R'],
+      typeLine: 'Legendary Artifact — Vehicle',
+    });
+    const main = Array.from({ length: 99 }, (_, i) => card({ name: `Filler ${i}` }));
+    for (const commanderCard of [hearthhull, skysovereign]) {
+      const result = runAudit([commanderCard, ...main], RULESET_2026, { bracket: 4 });
+      expect(result.commanders[0]?.issues).toEqual([]);
+      expect(result.ok).toBe(true);
+    }
+    // The exceptions stay narrow: a non-legendary Vehicle and a plain
+    // Legendary Artifact (no creature/Vehicle/Spacecraft type) remain
+    // illegal commanders.
+    for (const illegal of [
+      commander({
+        name: 'Smugglers Copter',
+        typeLine: 'Vehicle',
+      }),
+      commander({
+        name: 'Legendary Do-nothing',
+        typeLine: 'Legendary Artifact — Equipment',
+      }),
+    ]) {
+      const result = runAudit([illegal, ...main], RULESET_2026, { bracket: 4 });
+      expect(result.ok).toBe(false);
+      expect(result.commanders[0]?.issues[0]?.code).toBe('invalid_commander');
+    }
+  });
+
   it('D03: regular and extended-art printings of one Oracle ID are flagged as duplicates', () => {
     const explorer = card({ name: 'Icetill Explorer', colorIdentity: ['U', 'G'] });
     const explorerExtended = card({

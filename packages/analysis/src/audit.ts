@@ -146,8 +146,12 @@ function checkCommanderEligibility(card: AuditedCard): AuditIssue | null {
   const legendary = typeLine.includes('Legendary');
   const creature = typeLine.includes('Creature');
   const planeswalker = typeLine.includes('Planeswalker');
+  // WOTC's 2025 rules update allows Legendary Vehicles and Spacecraft to
+  // start the game in the command zone (e.g. Hearthhull, the Worldseed).
+  const vehicle = typeLine.includes('Vehicle');
+  const spacecraft = typeLine.includes('Spacecraft');
   const backgroundEnchantment = typeLine.includes('Enchantment') && /Background/.test(text);
-  if (legendary && creature) return null;
+  if (legendary && (creature || vehicle || spacecraft)) return null;
   if (legendary && planeswalker && /can be your commander/.test(text)) return null;
   if (backgroundEnchantment && /can be your commander/.test(text)) return null;
   if (planeswalker && !legendary && /can be your commander/.test(text)) return null;
