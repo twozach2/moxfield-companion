@@ -197,3 +197,27 @@ fast pods deliver ~1,300/h at the same parallelism. Throughput claims
 must therefore be per pack mix, not a single blended number: a fast-mix
 standard-scale run at parallel 8 projects ~1,700-1,800/h, while
 mixed-table evidence costs 4-6x more wall time per slot.
+
+## 2026-12-19: overnight standard-scale drain (closing numbers)
+
+The parallel-8 profile with FORGE_ACTIVE_PROCESSORS=2 and seat-cycle-aligned
+allocations ran one continuous 7.5-hour session (worker PID 84296,
+22:27-06:00 UTC) and drained 12,162 slots with zero failures (8 lease-TTL
+requeues re-ran exactly once; stoppedBecause: drained, exit 0). Certified
+at completion: Irulan old build 6,048/6,048, Irulan new build 6,048/6,048,
+Muad'Dib core-v2 1,152/1,152, Muad'Dib table-v3 288/288.
+
+Sustained rate over the session was ~1,450-1,600/h on the fast core-v2 mix
+at parallel 8 (vs 1,341/h at parallel 6 in the Phase C baseline), with
+load average staying in the 20s and no swap growth. Per-scenario game
+duration again dominated the slow stretches (table pods ~127s/game).
+
+First full-deck A/B across two builds (Princess Irulan Corrino, 6,048
+games per build, same pack/engine/seat schedule, differing only in
+functional hash): aggro 41.0->47.8 (+6.8), graveyard 69.8->75.8 (+6.0),
+midrange 61.7->63.8 (+2.1), stax 38.8->40.9 (+2.1), control 58.9->56.5
+(-2.4), combo 80.3->78.6 (-1.7). Overall ~58.4%->~60.6% (+2.2). The
+pillow-fort edit (Ghostly Prison, Propaganda, Gleaming Splendor, Sting,
+Krang, Tataru in for the signets, Swiftfoot, Generous Gift, Fate
+Unraveler) is a net improvement whose cost shows only in the two
+slowest-matchup scenarios. Stax remains the deck's weak point (40.9%).
