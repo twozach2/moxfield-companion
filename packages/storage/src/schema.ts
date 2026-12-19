@@ -207,7 +207,7 @@ export const catalogCards = sqliteTable(
     scryfallGameChangerCategory: text('scryfall_game_changer_category'),
     releasedAt: text('released_at'),
   },
-  (t) => [uniqueIndex('catalog_cards_name_key_uq').on(t.nameKey)],
+  (t) => [index('catalog_cards_name_key_idx').on(t.nameKey)],
 );
 
 /**

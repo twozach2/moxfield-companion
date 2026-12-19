@@ -54,7 +54,7 @@ export function registerCatalog(program: Command): void {
                 : ['this catalog version was already active; nothing was rewritten']),
               ...(summary.ambiguousNameCount > 0
                 ? [
-                    `${summary.ambiguousNameCount} display name(s) belong to more than one oracle card; name resolution keeps the earliest printing deterministically (printing-id resolution is unaffected)`,
+                    `${summary.ambiguousNameCount} display name(s) belong to more than one oracle card; every oracle keeps its own card row and the name index prefers the commander-legal oracle (printing and set/collector resolution reach every twin)`,
                   ]
                 : []),
               ...(summary.outsideContentCount > 0
@@ -74,7 +74,7 @@ export function registerCatalog(program: Command): void {
             `Oracle cards: ${report.cardCount} · names: ${report.nameCount} · printings: ${report.printingCount}`,
             ...(report.ambiguousNameCount > 0
               ? [
-                  `Ambiguous display names: ${report.ambiguousNameCount} (earliest printing wins; see the JSON report)`,
+                  `Ambiguous display names: ${report.ambiguousNameCount} (commander-legal oracle wins the name; printing resolution reaches every twin)`,
                 ]
               : []),
             ...(report.excludedPrintingCount > 0

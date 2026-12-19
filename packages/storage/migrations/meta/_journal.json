@@ -43,6 +43,13 @@
       "when": 1797604482575,
       "tag": "0005_fearless_nicolaos",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1797705540444,
+      "tag": "0006_material_lake",
+      "breakpoints": true
     }
   ]
 }

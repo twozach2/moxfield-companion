@@ -237,10 +237,12 @@ function prepareOracleCards(records: ScryfallOracleCard[]): {
 } {
   // Group by display name first: distinct oracle cards can share a name
   // (Mystery Booster playtest cards such as Everythingamajig ship six
-  // different oracle ids under one name). Keep a deterministic winner per
-  // name — earlier release, then lower oracle id in code-unit order — and
-  // report the ambiguity instead of silently picking; printing-id
-  // resolution still reaches every card.
+  // different oracle ids under one name). Every oracle keeps its own card
+  // row so printing-id and set/collector resolution reach the real card;
+  // the canonical NAME index keeps a deterministic winner per name — a
+  // commander-legal oracle beats a not_legal playtest twin, then earlier
+  // release, then lower oracle id in code-unit order. Ambiguity is
+  // reported, not silently resolved.
   const byKey = new Map<string, ScryfallOracleCard[]>();
   for (const card of records) {
     const key = nameKey(card.name);
@@ -257,7 +259,7 @@ function prepareOracleCards(records: ScryfallOracleCard[]): {
   for (const [key, bucket] of byKey) {
     let winner = bucket[0]!;
     for (const challenger of bucket.slice(1)) {
-      if (earlierRelease(challenger, winner)) {
+      if (canonicalBeats(challenger, winner)) {
         winner = challenger;
       }
     }
@@ -281,29 +283,46 @@ function prepareOracleCards(records: ScryfallOracleCard[]): {
         printingId: null,
       });
     }
-    const faces = faceRecords(winner).map((face) => ({
-      name: face.name,
-      oracleId: face.oracle_id ?? null,
-      colorIdentity: face.color_identity ?? null,
-      typeLine: face.type_line ?? null,
-    }));
-    cards.push({
-      oracleId: winner.oracle_id,
-      name: winner.name,
-      nameKey: key,
-      manaValue: winner.cmc === null || winner.cmc === undefined ? null : String(winner.cmc),
-      colorIdentityJson: JSON.stringify(winner.color_identity),
-      typeLine: winner.type_line ?? null,
-      layout: winner.layout ?? null,
-      oracleText: winner.oracle_text ?? null,
-      facesJson: JSON.stringify(faces),
-      commanderLegality: winner.legalities?.commander ?? null,
-      scryfallGameChanger: winner.game_changer ?? null,
-      scryfallGameChangerCategory: winner.game_changer_category ?? null,
-      releasedAt: winner.released_at ?? null,
-    });
+    for (const card of bucket) {
+      const faces = faceRecords(card).map((face) => ({
+        name: face.name,
+        oracleId: face.oracle_id ?? null,
+        colorIdentity: face.color_identity ?? null,
+        typeLine: face.type_line ?? null,
+      }));
+      cards.push({
+        oracleId: card.oracle_id,
+        name: card.name,
+        nameKey: key,
+        manaValue: card.cmc === null || card.cmc === undefined ? null : String(card.cmc),
+        colorIdentityJson: JSON.stringify(card.color_identity),
+        typeLine: card.type_line ?? null,
+        layout: card.layout ?? null,
+        oracleText: card.oracle_text ?? null,
+        facesJson: JSON.stringify(faces),
+        commanderLegality: card.legalities?.commander ?? null,
+        scryfallGameChanger: card.game_changer ?? null,
+        scryfallGameChangerCategory: card.game_changer_category ?? null,
+        releasedAt: card.released_at ?? null,
+      });
+    }
   }
   return { cards, names: [...names.values()], ambiguousNameCount };
+}
+
+/**
+ * Canonical-name tiebreak for distinct oracle ids sharing one name: the
+ * oracle that is actually legal in Commander represents the name (a
+ * `not_legal` playtest twin must not shadow the real card), then earlier
+ * release, then lower oracle id for full determinism.
+ */
+function canonicalBeats(challenger: ScryfallOracleCard, winner: ScryfallOracleCard): boolean {
+  const challengerLegal = (challenger.legalities?.commander ?? 'not_legal') !== 'not_legal';
+  const winnerLegal = (winner.legalities?.commander ?? 'not_legal') !== 'not_legal';
+  if (challengerLegal !== winnerLegal) {
+    return challengerLegal;
+  }
+  return earlierRelease(challenger, winner);
 }
 
 function preparePrintings(

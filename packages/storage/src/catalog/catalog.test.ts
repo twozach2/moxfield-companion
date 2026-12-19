@@ -169,6 +169,89 @@ describe('catalog import (PLAN.md §8.1)', () => {
     }
   });
 
+  it('keeps every same-name oracle and lets commander-legality win the name (Pick Your Poison case)', () => {
+    // Regression: a not_legal Mystery Booster playtest twin used to shadow
+    // the real card both in the name index and by erasing the real card's
+    // printings. Both oracles must keep card rows, the commander-legal one
+    // must own the canonical name, and each twin must resolve by its own
+    // printing.
+    const playtestOracle = 'aaaaaaaa-0000-4000-8000-00000000bbbb';
+    const realOracle = 'aaaaaaaa-0000-4000-8000-00000000aaaa';
+    const oracleRecords = [
+      {
+        oracle_id: playtestOracle,
+        name: 'Twin Example',
+        cmc: 2,
+        color_identity: ['B', 'G'],
+        type_line: 'Instant',
+        layout: 'normal',
+        legalities: { commander: 'not_legal' },
+        released_at: '2019-11-07',
+      },
+      {
+        oracle_id: realOracle,
+        name: 'Twin Example',
+        cmc: 2,
+        color_identity: ['G'],
+        type_line: 'Instant',
+        layout: 'normal',
+        legalities: { commander: 'legal' },
+        released_at: '2024-02-09',
+      },
+    ];
+    const printingRecords = [
+      {
+        id: 'bbbbbbbb-0000-4000-8000-000000000001',
+        oracle_id: playtestOracle,
+        name: 'Twin Example',
+        set: 'cmb1',
+        collector_number: '97',
+        lang: 'en',
+        layout: 'normal',
+      },
+      {
+        id: 'aaaaaaaa-0000-4000-8000-000000000001',
+        oracle_id: realOracle,
+        name: 'Twin Example',
+        set: 'soa',
+        collector_number: '55',
+        lang: 'en',
+        layout: 'normal',
+      },
+    ];
+    const { db, sqlite } = openDatabase(':memory:');
+    try {
+      const summary = importCatalog(db, {
+        oracleFile: tempFile('o.json', JSON.stringify(oracleRecords)),
+        printingsFile: tempFile('p.json', JSON.stringify(printingRecords)),
+      });
+      expect(summary.promoted).toBe(true);
+      expect(summary.cardCount).toBe(2); // both oracles kept
+      expect(summary.ambiguousNameCount).toBe(1);
+      // The canonical name is owned by the commander-legal card.
+      const byName = resolveCatalogCard(db, { rawName: 'Twin Example' });
+      expect(byName.oracleId).toBe(realOracle);
+      expect(byName.colorIdentity).toEqual(['G']);
+      // Each twin stays reachable through its own printing.
+      const realPrinting = resolveCatalogCard(db, {
+        rawName: 'Twin Example',
+        setCode: 'soa',
+        collectorNumber: '55',
+      });
+      expect(realPrinting.oracleId).toBe(realOracle);
+      expect(realPrinting.colorIdentity).toEqual(['G']);
+      const playtestPrinting = resolveCatalogCard(db, {
+        rawName: 'Twin Example',
+        setCode: 'cmb1',
+        collectorNumber: '97',
+      });
+      expect(playtestPrinting.oracleId).toBe(playtestOracle);
+      expect(playtestPrinting.colorIdentity).toEqual(['B', 'G']);
+    } finally {
+      sqlite.close();
+    }
+  });
+
   it('a malformed JSON file aborts the import with a diagnostic error', () => {
     const { db, sqlite } = openDatabase(':memory:');
     try {
