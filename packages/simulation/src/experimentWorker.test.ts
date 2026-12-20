@@ -146,6 +146,8 @@ function seedExperiment(handle: DatabaseHandle, options: SeedOptions): string {
     timeLimitPerGameMs: 120_000,
     rulesProfile: {},
     adapterVersion: '1',
+    pilotProfile: 'default',
+    pilotMc: 'off',
     experimentKey: computeGauntletExperimentKey({
       packId: pack.id,
       packDigest: pack.digest,
@@ -155,6 +157,8 @@ function seedExperiment(handle: DatabaseHandle, options: SeedOptions): string {
       timeLimitPerGameMs: 120_000,
       rulesProfile: {},
       adapterVersion: '1',
+      pilotProfile: 'default',
+      pilotMonteCarlo: 'off',
     }),
     targetGamesPerArchetype: options.target,
     now: '2026-01-01T00:00:00Z',
@@ -197,6 +201,7 @@ function workerFakeAdapter(options: FakeAdapterOptions = {}): SimulationEngineAd
   const validation: DeckForgeValidation = { valid: true, unknownCards: [], unknownSets: [] };
   const adapter = {
     engineLocation: { home: '/fake', jar: '/fake/forge.jar', jarVersion: 'test-engine' },
+    pilotOptions: { profile: '', monteCarlo: 'off' as const },
     probe: async (): Promise<EngineProbeResult> => probe,
     validateDeck: async (_request: ValidateDeckRequest): Promise<DeckForgeValidation> => validation,
     runBatch: async (request: RunBatchRequest): Promise<BatchRunResult> => {
@@ -292,6 +297,8 @@ describe('runExperimentWorker', () => {
         batchSize: 2,
         runDir: '/tmp/worker-test-a',
         pollIntervalMs: 10,
+        pilotProfile: 'default',
+        pilotMc: 'off',
       });
       expect(result.stoppedBecause).toBe('drained');
       expect(result.slotsRecorded).toBe(8);
@@ -317,6 +324,8 @@ describe('runExperimentWorker', () => {
         batchSize: 1,
         runDir: '/tmp/worker-test-b',
         pollIntervalMs: 5,
+        pilotProfile: 'default',
+        pilotMc: 'off',
       });
       expect(result.slotsRecorded).toBe(24);
       // One scenario would cap a per-scenario scheduler at 1; the global
@@ -338,6 +347,8 @@ describe('runExperimentWorker', () => {
         batchSize: 50,
         runDir: '/tmp/worker-test-c',
         pollIntervalMs: 10,
+        pilotProfile: 'default',
+        pilotMc: 'off',
       });
       // 96 slots → 24 permutation groups × 4 slots each; batch size 50
       // never splits a group below its natural size here.
@@ -364,6 +375,8 @@ describe('runExperimentWorker', () => {
         batchSize: 50,
         runDir: '/tmp/worker-test-d',
         pollIntervalMs: 10,
+        pilotProfile: 'default',
+        pilotMc: 'off',
       });
       expect(result.slotsRecorded).toBe(96);
       expect(result.slotsRequeued).toBe(2);
@@ -391,6 +404,8 @@ describe('runExperimentWorker', () => {
         batchSize: 4,
         runDir: '/tmp/worker-test-g',
         pollIntervalMs: 10,
+        pilotProfile: 'default',
+        pilotMc: 'off',
       });
       expect(result.slotsRecorded).toBe(9);
       expect(result.slotsFailed).toBe(0);
@@ -418,6 +433,8 @@ describe('runExperimentWorker', () => {
           batchSize: 2,
           now: '2026-01-01T00:00:00Z',
           leaseTtlMs: 60_000,
+          pilotProfile: 'default',
+          pilotMc: 'off',
         });
         expect(claimed).not.toBeNull();
         const lease = claimed?.lease;
@@ -463,6 +480,37 @@ describe('runExperimentWorker', () => {
     }
   });
 
+  it('never claims experiments from a different AI pilot era (ADR-0010)', async () => {
+    const handle = openDatabase(':memory:');
+    try {
+      seedArchive(handle);
+      // seedExperiment stores pilot_profile 'default' / pilot_mc 'off'.
+      seedExperiment(handle, { scenarioCount: 1, target: 2 });
+      const otherEra = claimNextBatch(handle.db, {
+        workerId: 'hardest-worker',
+        batchSize: 2,
+        now: '2026-01-01T00:00:00Z',
+        leaseTtlMs: 60_000,
+        pilotProfile: 'Hardest',
+        pilotMc: 'off',
+      });
+      expect(otherEra).toBeNull();
+      const ownEra = claimNextBatch(handle.db, {
+        workerId: 'default-worker',
+        batchSize: 2,
+        now: '2026-01-01T00:00:00Z',
+        leaseTtlMs: 60_000,
+        pilotProfile: 'default',
+        pilotMc: 'off',
+      });
+      expect(ownEra).not.toBeNull();
+      // A same-era worker makes progress; the other-era worker got nothing.
+      expect(ownEra?.slots.length ?? 0).toBeGreaterThan(0);
+    } finally {
+      closeDatabase(handle);
+    }
+  });
+
   it('reclaims expired leases and leaves exactly one terminal result per slot', async () => {
     const handle = openDatabase(':memory:');
     try {
@@ -473,6 +521,8 @@ describe('runExperimentWorker', () => {
         batchSize: 1,
         now: '2026-01-01T00:00:00Z',
         leaseTtlMs: 1_000,
+        pilotProfile: 'default',
+        pilotMc: 'off',
       });
       expect(claimed).not.toBeNull();
       // Simulate the worker dying: time passes, the lease expires.
@@ -487,6 +537,8 @@ describe('runExperimentWorker', () => {
         batchSize: 1,
         runDir: '/tmp/worker-test-e',
         pollIntervalMs: 10,
+        pilotProfile: 'default',
+        pilotMc: 'off',
       });
       expect(result.slotsRecorded).toBe(1);
       const rows = slotRows(handle);
@@ -509,6 +561,8 @@ describe('runExperimentWorker', () => {
           batchSize: 1,
           runDir: '/tmp/worker-test-f',
           pollIntervalMs: 10,
+          pilotProfile: 'default',
+          pilotMc: 'off',
         });
       }
       const rows = slotRows(handle);
@@ -533,6 +587,8 @@ describe('runExperimentWorker', () => {
         batchSize: 2,
         runDir: '/tmp/worker-test-g',
         pollIntervalMs: 10,
+        pilotProfile: 'default',
+        pilotMc: 'off',
       });
       expect(result.batchesRun).toBe(0);
       expect(slotRows(handle).every((row) => row.state === 'pending')).toBe(true);

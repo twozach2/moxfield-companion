@@ -134,6 +134,7 @@ function fakeAdapter(
     : { valid: true, unknownCards: [], unknownSets: [] };
   return {
     engineLocation: { home: '/fake', jar: '/fake/forge.jar', jarVersion: '2.0.16-test' },
+    pilotOptions: { profile: '', monteCarlo: 'off' as const },
     probe: async () => probe,
     validateDeck: async (_request: ValidateDeckRequest) => validation,
     runBatch: async (request: RunBatchRequest): Promise<BatchRunResult> => {
@@ -408,6 +409,8 @@ describe('runBenchmark', () => {
         timeLimitPerGameMs: 1000,
         rulesProfile: { rulesetId: 'test-ruleset' },
         adapterVersion: SIMULATION_ADAPTER_VERSION,
+        pilotProfile: 'default',
+        pilotMonteCarlo: 'off',
       });
       expect(result.report.configDigest).toBe(expected);
     } finally {

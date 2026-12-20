@@ -279,6 +279,8 @@ export async function runBenchmark(
     timeLimitPerGameMs: options.timeLimitPerGameMs,
     rulesProfile: options.rulesProfile,
     adapterVersion: SIMULATION_ADAPTER_VERSION,
+    pilotProfile: adapter.pilotOptions.profile || 'default',
+    pilotMonteCarlo: adapter.pilotOptions.monteCarlo,
   });
   // Compatibility identity without the allocation size: extending this
   // experiment from 100 to 1,000 games keeps the same key (brief §4.2).
@@ -291,6 +293,8 @@ export async function runBenchmark(
     timeLimitPerGameMs: options.timeLimitPerGameMs,
     rulesProfile: options.rulesProfile,
     adapterVersion: SIMULATION_ADAPTER_VERSION,
+    pilotProfile: adapter.pilotOptions.profile || 'default',
+    pilotMonteCarlo: adapter.pilotOptions.monteCarlo,
   });
 
   const run = insertGauntletRun(handle.db, {

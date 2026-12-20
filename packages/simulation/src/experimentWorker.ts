@@ -46,6 +46,13 @@ export interface ExperimentWorkerOptions {
   pollIntervalMs?: number;
   workerId?: string;
   now?: () => string;
+  /**
+   * The worker's own AI pilot configuration (ADR-0010). claimNextBatch only
+   * claims experiments whose stored pilot era matches, so a Hardest-era
+   * worker can never contaminate default-era evidence by accident.
+   */
+  pilotProfile: string;
+  pilotMc: string;
 }
 
 export interface ExperimentWorkerResult {
@@ -245,6 +252,8 @@ export async function runExperimentWorker(
         batchSize: options.batchSize,
         now: now(),
         leaseTtlMs: LEASE_TTL_MS,
+        pilotProfile: options.pilotProfile,
+        pilotMc: options.pilotMc,
       });
       if (claimed === null) {
         if (drain) {

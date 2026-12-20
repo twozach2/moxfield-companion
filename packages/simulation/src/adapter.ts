@@ -18,6 +18,8 @@ import { assertEngineLayout, resolveEngineLocation, type EngineLocation } from '
 export interface SimulationEngineAdapter {
   /** Resolved engine location (home/jar/version) backing this adapter. */
   readonly engineLocation: EngineLocation;
+  /** The pilot configuration every batch from this adapter plays with. */
+  readonly pilotOptions: SimPilotOptions;
   probe(): Promise<EngineProbeResult>;
   validateDeck(request: ValidateDeckRequest): Promise<DeckForgeValidation>;
   runBatch(request: RunBatchRequest): Promise<BatchRunResult>;
@@ -82,10 +84,25 @@ export interface ForgeAdapterOptions {
   spawnFn?: typeof spawn;
   /** Injectable clock for tests. */
   now?: () => number;
+  /**
+   * AI pilot configuration (ADR-0010): engine profile name (one of the
+   * profiles shipped in res/ai on the pinned build, e.g. 'Hardest') or
+   * undefined for the engine default. Applies to every seat in the batch.
+   */
+  aiProfile?: string;
+  /** Monte-Carlo search refinement for every batch: off (default), on, max. */
+  aiMonteCarlo?: 'off' | 'on' | 'max';
+}
+
+/** Pilot flags appended after the base sim arguments (ADR-0010). */
+export interface SimPilotOptions {
+  /** Engine AI profile name, '' for the engine default. */
+  profile: string;
+  monteCarlo: 'off' | 'on' | 'max';
 }
 
 /** Pure argument builder so the exact engine contract is testable offline. */
-export function buildSimArgs(request: RunBatchRequest): string[] {
+export function buildSimArgs(request: RunBatchRequest, pilot?: SimPilotOptions): string[] {
   if (!Number.isInteger(request.games) || request.games <= 0) {
     throw invalidInput(`batch games must be a positive integer, got ${request.games}`);
   }
@@ -99,6 +116,18 @@ export function buildSimArgs(request: RunBatchRequest): string[] {
   args.push('-n', String(request.games));
   if (request.seed !== null) {
     args.push('-S', String(request.seed));
+  }
+  if (pilot !== undefined && pilot.profile.trim() !== '') {
+    // Exactly one profile name for every seat (engine usage: "-a Default
+    // Experimental"); profile names are single words in the pinned build.
+    const profile = pilot.profile.trim();
+    if (!/^[A-Za-z]+$/.test(profile)) {
+      throw invalidInput(`AI profile must be a single word, got "${profile}"`);
+    }
+    args.push('-a', ...request.deckFiles.map(() => profile));
+  }
+  if (pilot !== undefined && pilot.monteCarlo !== 'off') {
+    args.push('-mc', pilot.monteCarlo);
   }
   args.push('-q');
   return args;
@@ -134,6 +163,8 @@ export class ForgeSimAdapter implements SimulationEngineAdapter {
   private readonly location: EngineLocation;
   private readonly memoryMb: number;
   private readonly activeProcessors: number | null;
+  private readonly aiProfile: string | undefined;
+  private readonly aiMonteCarlo: 'off' | 'on' | 'max' | undefined;
   private readonly spawnFn: typeof spawn;
   private readonly now: () => number;
   private cardIndex: ForgeCardIndex | null = null;
@@ -150,12 +181,19 @@ export class ForgeSimAdapter implements SimulationEngineAdapter {
       options.activeProcessors !== undefined && options.activeProcessors > 0
         ? Math.floor(options.activeProcessors)
         : null;
+    this.aiProfile = options.aiProfile;
+    this.aiMonteCarlo = options.aiMonteCarlo;
     this.spawnFn = options.spawnFn ?? spawn;
     this.now = options.now ?? Date.now;
   }
 
   get engineLocation(): EngineLocation {
     return this.location;
+  }
+
+  /** The pilot configuration every batch from this adapter plays with. */
+  get pilotOptions(): SimPilotOptions {
+    return { profile: this.aiProfile ?? '', monteCarlo: this.aiMonteCarlo ?? 'off' };
   }
 
   private cardDatabase(): ForgeCardIndex {
@@ -221,7 +259,15 @@ export class ForgeSimAdapter implements SimulationEngineAdapter {
    * stderr (Phase 0), and the engine-clock marker can appear on stdout.
    */
   async runBatch(request: RunBatchRequest): Promise<BatchRunResult> {
-    const args = buildSimArgs(request);
+    const pilot: SimPilotOptions | undefined =
+      (this.aiProfile !== undefined && this.aiProfile.trim() !== '') ||
+      (this.aiMonteCarlo !== undefined && this.aiMonteCarlo !== 'off')
+        ? {
+            profile: this.aiProfile ?? '',
+            monteCarlo: this.aiMonteCarlo ?? 'off',
+          }
+        : undefined;
+    const args = buildSimArgs(request, pilot);
     const result = await this.spawnJvmAndWait(args, request.timeoutMs);
     return { ...result, parsed: parseSimOutput(result.stdout, result.stderr) };
   }

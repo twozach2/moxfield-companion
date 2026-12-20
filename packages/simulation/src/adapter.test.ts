@@ -46,6 +46,28 @@ describe('buildSimArgs', () => {
     expect(() => buildSimArgs({ ...base, games: 0 })).toThrow(/positive integer/);
     expect(() => buildSimArgs({ ...base, deckFiles: [] })).toThrow(/at least one deck/);
   });
+
+  it('appends one -a profile per seat and -mc only when configured (ADR-0010)', () => {
+    const deckCount = base.deckFiles.length;
+    const args = buildSimArgs(base, { profile: 'Hardest', monteCarlo: 'max' });
+    const at = args.indexOf('-a');
+    expect(at).toBeGreaterThan(0);
+    // One profile token per deck, in deck order, before -mc and -q.
+    expect(args.slice(at + 1, at + 1 + deckCount)).toEqual(base.deckFiles.map(() => 'Hardest'));
+    expect(args.slice(at + 1 + deckCount)).toEqual(['-mc', 'max', '-q']);
+    // The engine default configuration appends nothing: byte-identical args.
+    expect(buildSimArgs(base, { profile: '', monteCarlo: 'off' })).toEqual(buildSimArgs(base));
+    expect(buildSimArgs(base)).toEqual(buildSimArgs(base, { profile: '', monteCarlo: 'off' }));
+  });
+
+  it('rejects multi-word or malformed profile names', () => {
+    expect(() => buildSimArgs(base, { profile: 'Not A Name', monteCarlo: 'off' })).toThrow(
+      /single word/,
+    );
+    expect(() => buildSimArgs(base, { profile: 'Hardest1', monteCarlo: 'off' })).toThrow(
+      /single word/,
+    );
+  });
 });
 
 interface FakeSpawnCall {

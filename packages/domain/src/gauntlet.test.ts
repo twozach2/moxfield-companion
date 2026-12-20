@@ -66,6 +66,8 @@ describe('gauntlet config digest', () => {
     timeLimitPerGameMs: 120_000,
     rulesProfile: { rulesetId: 'commander-2026-12-14' },
     adapterVersion: '1',
+    pilotProfile: 'default',
+    pilotMonteCarlo: 'off',
   };
 
   it('is deterministic for identical inputs', () => {
@@ -200,10 +202,19 @@ describe('experiment key', () => {
     timeLimitPerGameMs: 120_000,
     rulesProfile: { rulesetId: 'commander-2026-12-14' },
     adapterVersion: '2',
+    pilotProfile: 'default',
+    pilotMonteCarlo: 'off',
   };
 
   it('is deterministic for identical inputs', () => {
     expect(computeGauntletExperimentKey(base)).toBe(computeGauntletExperimentKey({ ...base }));
+  });
+
+  it('partitions AI pilot eras (ADR-0009)', () => {
+    const hardest = { ...base, pilotProfile: 'Hardest' };
+    const mcMax = { ...base, pilotMonteCarlo: 'max' };
+    expect(computeGauntletExperimentKey(hardest)).not.toBe(computeGauntletExperimentKey(base));
+    expect(computeGauntletExperimentKey(mcMax)).not.toBe(computeGauntletExperimentKey(base));
   });
 
   it('is independent of the requested allocation size', () => {

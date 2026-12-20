@@ -32,6 +32,9 @@ export interface FindOrCreateExperimentInput {
   timeLimitPerGameMs: number | null;
   rulesProfile: Record<string, unknown>;
   adapterVersion: string;
+  /** AI pilot era markers (ADR-0010); the key binds them, the row records them. */
+  pilotProfile: string;
+  pilotMc: string;
   experimentKey: string;
   targetGamesPerArchetype: number;
   now: string;
@@ -77,6 +80,8 @@ export function findOrCreateExperiment(
     timeLimitPerGameMs: input.timeLimitPerGameMs,
     rulesProfileJson: JSON.stringify(input.rulesProfile),
     adapterVersion: input.adapterVersion,
+    pilotProfile: input.pilotProfile,
+    pilotMc: input.pilotMc,
     experimentKey: input.experimentKey,
     targetGamesPerArchetype: input.targetGamesPerArchetype,
     priority: 0,
@@ -159,6 +164,23 @@ export function listExperiments(db: DbExecutor, limit = 50): GauntletExperimentR
     .orderBy(sql`${gauntletExperiments.priority} DESC, ${gauntletExperiments.createdAt} ASC`)
     .limit(limit)
     .all();
+}
+
+/** Active experiments whose stored pilot era differs from the given config. */
+export function countPilotMismatchedExperiments(
+  db: DbExecutor,
+  pilot: { profile: string; mc: string },
+): number {
+  const row = db
+    .select({ n: sql<number>`count(*)` })
+    .from(gauntletExperiments)
+    .where(
+      sql`${gauntletExperiments.status} = 'active'
+          AND (${gauntletExperiments.pilotProfile} != ${pilot.profile}
+               OR ${gauntletExperiments.pilotMc} != ${pilot.mc})`,
+    )
+    .get();
+  return row?.n ?? 0;
 }
 
 export function setExperimentStatus(
@@ -259,7 +281,17 @@ export interface ClaimedBatch {
  */
 export function claimNextBatch(
   db: DbExecutor,
-  options: { workerId: string; batchSize: number; now: string; leaseTtlMs: number },
+  options: {
+    workerId: string;
+    batchSize: number;
+    now: string;
+    leaseTtlMs: number;
+    /** The worker's own AI pilot configuration (ADR-0010): experiments from
+     * a different pilot era are never claimed, so mixed-era evidence cannot
+     * happen by accident. */
+    pilotProfile: string;
+    pilotMc: string;
+  },
 ): ClaimedBatch | null {
   return db.transaction((tx) => {
     const executor = asExecutor(tx);
@@ -274,6 +306,8 @@ export function claimNextBatch(
         FROM gauntlet_experiment_slots s
         JOIN gauntlet_experiments e ON e.id = s.experiment_id
         WHERE s.state = 'pending' AND e.status = 'active'
+          AND e.pilot_profile = ${options.pilotProfile}
+          AND e.pilot_mc = ${options.pilotMc}
         GROUP BY s.experiment_id, s.scenario_id, s.seat_order_json
         ORDER BY e.priority DESC,
           (SELECT COUNT(*) FROM gauntlet_experiment_slots r

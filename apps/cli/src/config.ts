@@ -50,10 +50,50 @@ export interface GauntletConfig {
    * inside the machine's RAM.
    */
   maxParallelBatches: number;
+  /**
+   * AI pilot configuration (ADR-0010): engine profile name ('' = engine
+   * default) and Monte-Carlo refinement. These change how every seat plays
+   * and therefore define an evidence era; the experiment key binds them.
+   */
+  aiProfile: string;
+  aiMonteCarlo: 'off' | 'on' | 'max';
+}
+
+/**
+ * AI profiles shipped in res/ai on the pinned engine build
+ * (2.0.17-SNAPSHOT-12.17). The engine loads profiles from that directory at
+ * runtime; this list is the fail-closed validation surface for FORGE_AI_PROFILE.
+ */
+export const FORGE_AI_PROFILES = [
+  'Cautious',
+  'Default',
+  'Experimental',
+  'Hard',
+  'Hardest',
+  'Reckless',
+] as const;
+
+function envEnum<T extends string>(name: string, fallback: T, allowed: readonly T[]): T {
+  const raw = (process.env[name] ?? '').trim();
+  if (raw === '') {
+    return fallback;
+  }
+  if (!(allowed as readonly string[]).includes(raw)) {
+    throw invalidInput(
+      `${name}=${raw} is not one of: ${allowed.join(', ')} (keep it empty for the default)`,
+    );
+  }
+  return raw as T;
 }
 
 export function resolveGauntletConfig(): GauntletConfig {
   const enabled = (process.env.GAUNTLET_ENABLED ?? '').trim().toLowerCase() === 'true';
+  const aiProfile = (process.env.FORGE_AI_PROFILE ?? '').trim();
+  if (aiProfile !== '' && !(FORGE_AI_PROFILES as readonly string[]).includes(aiProfile)) {
+    throw invalidInput(
+      `FORGE_AI_PROFILE=${aiProfile} is not one of the profiles shipped in the pinned engine: ${FORGE_AI_PROFILES.join(', ')} (leave empty for the engine default)`,
+    );
+  }
   return {
     enabled,
     forgeHome: (process.env.FORGE_HOME ?? '').trim(),
@@ -65,6 +105,8 @@ export function resolveGauntletConfig(): GauntletConfig {
     memoryMb: envInt('FORGE_MEMORY_MB', 4096),
     forgeActiveProcessors: envInt('FORGE_ACTIVE_PROCESSORS', 0),
     maxParallelBatches: envInt('GAUNTLET_MAX_PARALLEL_BATCHES', 1),
+    aiProfile,
+    aiMonteCarlo: envEnum<'off' | 'on' | 'max'>('FORGE_AI_MC', 'off', ['off', 'on', 'max']),
   };
 }
 

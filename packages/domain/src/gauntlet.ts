@@ -148,6 +148,9 @@ export interface GauntletConfigDigestInput {
   timeLimitPerGameMs: number | null;
   rulesProfile: Record<string, unknown>;
   adapterVersion: string;
+  /** AI pilot configuration (ADR-0010); part of the run identity. */
+  pilotProfile: string;
+  pilotMonteCarlo: string;
 }
 
 /**
@@ -163,6 +166,8 @@ export function computeGauntletConfigDigest(input: GauntletConfigDigestInput): s
     gamesPerArchetype: input.gamesPerArchetype,
     packDigest: input.packDigest,
     packId: input.packId,
+    pilotMonteCarlo: input.pilotMonteCarlo,
+    pilotProfile: input.pilotProfile,
     rulesProfile: input.rulesProfile,
     seatPolicy: input.seatPolicy,
     timeLimitPerGameMs: input.timeLimitPerGameMs,
@@ -188,16 +193,25 @@ export interface GauntletExperimentKeyInput {
   timeLimitPerGameMs: number | null;
   rulesProfile: Record<string, unknown>;
   adapterVersion: string;
+  /**
+   * AI pilot configuration (ADR-0010): engine profile name or 'default'
+   * (no -a flag) and Monte-Carlo refinement 'off' | 'on' | 'max'. These
+   * change how every seat plays, so they are gameplay-affecting semantics:
+   * key version v2 partitions pilot eras exactly like engine builds do.
+   */
+  pilotProfile: string;
+  pilotMonteCarlo: string;
 }
 
 export function computeGauntletExperimentKey(input: GauntletExperimentKeyInput): string {
   const record = {
     adapterVersion: input.adapterVersion,
     engineBuild: input.engineBuild,
-    experimentKeyVersion: 'v1',
+    experimentKeyVersion: 'v2',
     focalFunctionalHash: input.focalFunctionalHash,
     packDigest: input.packDigest,
-    packId: input.packId,
+    pilotMonteCarlo: input.pilotMonteCarlo,
+    pilotProfile: input.pilotProfile,
     rulesProfile: input.rulesProfile,
     seatPolicy: input.seatPolicy,
     timeLimitPerGameMs: input.timeLimitPerGameMs,

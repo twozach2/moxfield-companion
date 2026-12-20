@@ -448,6 +448,14 @@ export const gauntletExperiments = sqliteTable(
     timeLimitPerGameMs: integer('time_limit_per_game_ms'),
     rulesProfileJson: text('rules_profile_json').notNull().default('{}'),
     adapterVersion: text('adapter_version').notNull(),
+    /**
+     * AI pilot configuration (ADR-0010): the engine profile name
+     * ('default' = no -a flag) and Monte-Carlo refinement ('off'|'on'|'max')
+     * this era was played with. The worker refuses to drain an experiment
+     * whose stored pilot differs from its own runtime configuration.
+     */
+    pilotProfile: text('pilot_profile').notNull().default('default'),
+    pilotMc: text('pilot_mc').notNull().default('off'),
     /** Allocation-independent compatibility identity; one row per key. */
     experimentKey: text('experiment_key').notNull(),
     /** Requested slot count per scenario; extendable without re-identifying. */

@@ -26,6 +26,7 @@ import {
   closeDatabase,
   openDatabase,
   catalogStatus,
+  countPilotMismatchedExperiments,
   ensureExperimentSlots,
   findOrCreateExperiment,
   getBenchmarkPack,
@@ -153,6 +154,8 @@ function registerGauntletDoctor(program: Command, gauntlet: Command): void {
               forgeJar: gauntlet.forgeJar || undefined,
               memoryMb: gauntlet.memoryMb,
               activeProcessors: gauntlet.forgeActiveProcessors || undefined,
+              aiProfile: gauntlet.aiProfile || undefined,
+              aiMonteCarlo: gauntlet.aiMonteCarlo,
             });
             const probe = await adapter.probe();
             engine = {
@@ -466,6 +469,8 @@ function registerGauntletBenchmark(program: Command, gauntlet: Command): void {
             forgeJar: config.gauntlet.forgeJar || undefined,
             memoryMb: config.gauntlet.memoryMb,
             activeProcessors: config.gauntlet.forgeActiveProcessors || undefined,
+            aiProfile: config.gauntlet.aiProfile || undefined,
+            aiMonteCarlo: config.gauntlet.aiMonteCarlo,
           });
           const result = await runBenchmark(handle, adapter, {
             pack: manifestOutcome.manifest,
@@ -951,6 +956,8 @@ function registerGauntletExperimentCommands(program: Command, gauntlet: Command)
             forgeJar: config.gauntlet.forgeJar || undefined,
             memoryMb: config.gauntlet.memoryMb,
             activeProcessors: config.gauntlet.forgeActiveProcessors || undefined,
+            aiProfile: config.gauntlet.aiProfile || undefined,
+            aiMonteCarlo: config.gauntlet.aiMonteCarlo,
           });
           const candidates = opts.all
             ? listDecks(handle.db).filter((deck) => deck.currentRevisionId !== null)
@@ -1013,6 +1020,8 @@ function registerGauntletExperimentCommands(program: Command, gauntlet: Command)
               timeLimitPerGameMs: config.gauntlet.timeLimitPerGameMs,
               rulesProfile,
               adapterVersion: SIMULATION_ADAPTER_VERSION,
+              pilotProfile: config.gauntlet.aiProfile || 'default',
+              pilotMonteCarlo: config.gauntlet.aiMonteCarlo,
             });
             const { experiment, created } = findOrCreateExperiment(handle.db, {
               packId: manifestOutcome.manifest.packId,
@@ -1026,6 +1035,8 @@ function registerGauntletExperimentCommands(program: Command, gauntlet: Command)
               timeLimitPerGameMs: config.gauntlet.timeLimitPerGameMs,
               rulesProfile,
               adapterVersion: SIMULATION_ADAPTER_VERSION,
+              pilotProfile: config.gauntlet.aiProfile || 'default',
+              pilotMc: config.gauntlet.aiMonteCarlo,
               experimentKey,
               targetGamesPerArchetype: targetGames,
               now,
@@ -1124,6 +1135,8 @@ function registerGauntletExperimentCommands(program: Command, gauntlet: Command)
             forgeJar: config.gauntlet.forgeJar || undefined,
             memoryMb: config.gauntlet.memoryMb,
             activeProcessors: config.gauntlet.forgeActiveProcessors || undefined,
+            aiProfile: config.gauntlet.aiProfile || undefined,
+            aiMonteCarlo: config.gauntlet.aiMonteCarlo,
           });
           const controller = new AbortController();
           let interrupted = false;
@@ -1136,6 +1149,19 @@ function registerGauntletExperimentCommands(program: Command, gauntlet: Command)
           };
           process.on('SIGINT', onSignal);
           try {
+            const pilotProfile = config.gauntlet.aiProfile || 'default';
+            const pilotMc = config.gauntlet.aiMonteCarlo;
+            const mismatched = countPilotMismatchedExperiments(handle.db, {
+              profile: pilotProfile,
+              mc: pilotMc,
+            });
+            if (mismatched > 0) {
+              diagnostic(
+                `warning: ${mismatched} active experiment(s) belong to a different AI pilot era ` +
+                  `(stored pilot != FORGE_AI_PROFILE=${pilotProfile || '(default)'} / FORGE_AI_MC=${pilotMc}); ` +
+                  'this worker will not drain them',
+              );
+            }
             const result = await runExperimentWorker(handle, adapter, {
               parallel,
               batchSize,
@@ -1143,6 +1169,8 @@ function registerGauntletExperimentCommands(program: Command, gauntlet: Command)
               signal: controller.signal,
               runDir: config.gauntlet.runsDir,
               pollIntervalMs,
+              pilotProfile,
+              pilotMc,
             });
             if (opts.json) {
               printJson({ schemaVersion: 1, command: 'gauntlet-worker', ok: true, ...result });
