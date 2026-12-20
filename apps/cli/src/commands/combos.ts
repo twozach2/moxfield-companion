@@ -434,6 +434,7 @@ function registerCombosDeck(program: Command, combos: Command): void {
           const librarySize = Math.max(40, 100 - surface.commanderCount);
           let matches = localReport.matches;
           let externalSummary: CombosDeckReport['external'] = null;
+          let providerVerifiedIds: Set<string> = new Set();
           if (opts.external) {
             if (
               deck.visibility === 'private' &&
@@ -515,6 +516,31 @@ function registerCombosDeck(program: Command, combos: Command): void {
             const externalRecipes = outcome.result.variants.map(comboRecipeFromNormalized);
             const externalReport = matchComboRecipes(externalRecipes, surface.snapshot);
             matches = mergeExternalMatches(localReport.matches, externalReport.matches);
+            // The provider's relevant flag is its engine's verdict that the
+            // combo is fully satisfiable by the submitted list — including
+            // the template slots a local list match cannot verify. Promote
+            // those matches to complete with explicit provenance; anything
+            // else keeps the local classification.
+            const providerVerified = new Set<string>();
+            for (const [variantId, flags] of outcome.result.relevance) {
+              if (flags.relevant) {
+                providerVerified.add(variantId);
+              }
+            }
+            matches = matches.map((match) => {
+              if (match.state === 'template-dependent' && providerVerified.has(match.recipe.id)) {
+                return {
+                  ...match,
+                  state: 'complete' as const,
+                  warnings: [
+                    ...match.warnings,
+                    'template requirements verified by the provider via external analysis',
+                  ],
+                };
+              }
+              return match;
+            });
+            providerVerifiedIds = providerVerified;
             externalSummary = {
               cached: outcome.cached,
               fetchedAt: outcome.fetchedAt,
@@ -561,13 +587,17 @@ function registerCombosDeck(program: Command, combos: Command): void {
           const bucket = (state: ComboMatch['state']) =>
             matches
               .filter((match) => match.state === state)
-              .map((match) =>
-                matchToContract(
+              .map((match) => {
+                const entry = matchToContract(
                   match,
                   variantCountsByCombo.get(match.recipe.comboId) ?? 1,
                   coverageByVariantId.get(match.recipe.id) ?? null,
-                ),
-              );
+                );
+                if (providerVerifiedIds.has(match.recipe.id)) {
+                  entry.verifiedBy = 'external-provider';
+                }
+                return entry;
+              });
 
           const report: CombosDeckReport = {
             schemaVersion: 1,
@@ -615,7 +645,8 @@ function registerCombosDeck(program: Command, combos: Command): void {
             lines.push(
               `  ✓ #${match.comboId} ${match.outcomes.join(', ') || '(no listed outcome)'}` +
                 `${match.manaNeeded ? ` · mana ${match.manaNeeded}` : ''}` +
-                `${(match.variantCount ?? 1) > 1 ? ` · ${match.variantCount} variants` : ''}` +
+                `${match.variantCount > 1 ? ` · ${match.variantCount} variants` : ''}` +
+                `${match.verifiedBy === 'external-provider' ? ' · provider-verified' : ''}` +
                 ` — ${match.sourceUrl}`,
             );
             const points = match.coveragePoints;

@@ -137,6 +137,12 @@ export interface CombosDeckMatch {
   sourceUrl: string;
   /** Variants of this combo included in the report (dedupe helper). */
   variantCount: number;
+  /**
+   * 'external-provider' when the provider's own engine verified the match
+   * (estimate-bracket relevant flag) — notably how template-dependent
+   * combos get promoted to complete under --external.
+   */
+  verifiedBy?: 'external-provider';
   /** Draw-coverage points for complete matches (null when not computed). */
   coveragePoints: Array<{ cardsSeen: number; probability: number }> | null;
 }
