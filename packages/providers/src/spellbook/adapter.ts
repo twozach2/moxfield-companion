@@ -31,8 +31,8 @@ export const SPELLBOOK_BULK_URL = 'https://json.commanderspellbook.com/variants.
 export const SPELLBOOK_SITE_URL = 'https://commanderspellbook.com';
 /** Provider ceiling from the live API documentation (80/min). */
 export const SPELLBOOK_MAX_REQUESTS_PER_MINUTE = 80;
-/** Safety cap for the bulk download (live document is ~34 MB gzipped). */
-export const SPELLBOOK_MAX_DOWNLOAD_BYTES = 512 * 1024 * 1024;
+/** Safety cap on streamed download bytes (live doc: 34 MB gz / 812 MB raw as of 2026-12-20). */
+export const SPELLBOOK_MAX_DOWNLOAD_BYTES = 1024 * 1024 * 1024;
 
 export interface SpellbookAdapterConfig {
   /** Bulk dataset origin (json.commanderspellbook.com). */
@@ -164,6 +164,8 @@ export interface DownloadResult {
   bytes: number;
   etag: string | null;
   lastModified: string | null;
+  /** True when the stored file is gzip data (sniffed magic bytes). */
+  gzip: boolean;
 }
 
 /**
@@ -235,26 +237,44 @@ export async function downloadSpellbookVariants(
     if (response.status !== 200) {
       throw transient(`spellbook download returned status ${response.status}`);
     }
-    const declared = response.headers.get('content-length');
-    if (declared !== null) {
-      const size = Number.parseInt(declared, 10);
-      if (!Number.isNaN(size) && size > SPELLBOOK_MAX_DOWNLOAD_BYTES) {
-        throw policyBlocked(
-          `spellbook bulk document is ${size} bytes, above the ${SPELLBOOK_MAX_DOWNLOAD_BYTES}-byte safety cap`,
-        );
+    if (response.body === null) {
+      throw transient('spellbook download returned an empty body');
+    }
+    // Stream the body to disk in bounded chunks instead of materializing it:
+    // undici may transparently decompress the response (the live server sets
+    // content-encoding: gzip on the .gz resource), so the received bytes can
+    // exceed the declared gzip size many times over (34 MB gz -> 812 MB raw
+    // as of 2026-12-20).
+    const handle = fs.openSync(destPath, 'w');
+    let total = 0;
+    try {
+      for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) {
+        total += chunk.byteLength;
+        if (total > SPELLBOOK_MAX_DOWNLOAD_BYTES) {
+          throw policyBlocked(
+            `spellbook bulk document streamed past the ${SPELLBOOK_MAX_DOWNLOAD_BYTES}-byte safety cap`,
+          );
+        }
+        fs.writeSync(handle, chunk);
       }
+    } finally {
+      fs.closeSync(handle);
     }
-    const body = Buffer.from(await response.arrayBuffer());
-    if (body.length > SPELLBOOK_MAX_DOWNLOAD_BYTES) {
-      throw policyBlocked(
-        `spellbook bulk document is ${body.length} bytes, above the ${SPELLBOOK_MAX_DOWNLOAD_BYTES}-byte safety cap`,
-      );
+    // Sniff the stored file: 0x1f 0x8b means gzip data (the transport either
+    // left the file encoding intact or the endpoint served it uncompressed).
+    const magic = Buffer.alloc(2);
+    const readFd = fs.openSync(destPath, 'r');
+    try {
+      fs.readSync(readFd, magic, 0, 2, 0);
+    } finally {
+      fs.closeSync(readFd);
     }
-    fs.writeFileSync(destPath, body);
+    const gzip = magic[0] === 0x1f && magic[1] === 0x8b;
     return {
-      bytes: body.length,
+      bytes: total,
       etag: response.headers.get('etag'),
       lastModified: response.headers.get('last-modified'),
+      gzip,
     };
   }
 }

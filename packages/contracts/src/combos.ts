@@ -135,6 +135,8 @@ export interface CombosDeckMatch {
   manaNeeded: string | null;
   commanderLegal: boolean | null;
   sourceUrl: string;
+  /** Variants of this combo included in the report (dedupe helper). */
+  variantCount: number;
   /** Draw-coverage points for complete matches (null when not computed). */
   coveragePoints: Array<{ cardsSeen: number; probability: number }> | null;
 }

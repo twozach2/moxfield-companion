@@ -43,7 +43,9 @@ import {
   loadExternalComboReport,
   openDatabase,
   requireActiveComboDataset,
+  resolveCatalogSlots,
   saveExternalComboReport,
+  type ResolvedCatalogCard,
 } from '@moxfield-companion/storage';
 import type { DeckCardRow } from '@moxfield-companion/storage';
 import { resolveDeckRow } from '@moxfield-companion/sync';
@@ -95,7 +97,11 @@ function registerCombosSync(program: Command, combos: Command): void {
           const metaRef: { value: { timestamp: string; version: string } | null } = { value: null };
           const variants: NormalizedComboVariant[] = [];
           const aliases: NormalizedComboAlias[] = [];
-          const source = fs.createReadStream(tempPath).pipe(createGunzip());
+          // The stored file may be gzip data (sniffed by the downloader) or
+          // already-decompressed JSON, depending on how the transport served
+          // the content-encoding; stream either straight into the scanner.
+          const stored = fs.createReadStream(tempPath);
+          const source = download.gzip ? stored.pipe(createGunzip()) : stored;
           await scanSpellbookDocument(source, {
             onMeta: (timestamp, version) => {
               metaRef.value = { timestamp, version };
@@ -238,30 +244,45 @@ interface DeckSurface {
   snapshot: ComboDeckSnapshot;
 }
 
-function buildDeckSurface(cards: DeckCardRow[]): DeckSurface {
+/**
+ * Deck surface via the same query-time catalog resolution audits use
+ * (deck_cards.oracle_id is stored null by the sync ingest path by design —
+ * c5667d2 — so resolution must happen here, not from the column).
+ */
+function buildDeckSurface(rows: DeckCardRow[], resolved: ResolvedCatalogCard[]): DeckSurface {
   const commanderOracleIds: string[] = [];
   const unresolvedNames: string[] = [];
   let unresolvedSlotCount = 0;
   let unresolvedCommanderCount = 0;
   let mainboardCount = 0;
   const cardQuantities = new Map<string, number>();
-  for (const card of cards) {
-    if (card.oracleId === null) {
+  for (let index = 0; index < rows.length; index += 1) {
+    const card = rows[index];
+    const catalog = resolved[index];
+    if (
+      card === undefined ||
+      catalog === undefined ||
+      catalog.status !== 'resolved' ||
+      catalog.oracleId === null
+    ) {
       unresolvedSlotCount += 1;
-      unresolvedNames.push(card.canonicalName ?? card.rawName);
-      if (card.board === 'commanders') {
+      unresolvedNames.push(card?.canonicalName ?? card?.rawName ?? '(unknown)');
+      if (card?.board === 'commanders') {
         unresolvedCommanderCount += 1;
       }
       continue;
     }
     if (card.board === 'commanders') {
-      commanderOracleIds.push(card.oracleId);
+      commanderOracleIds.push(catalog.oracleId);
     } else if (card.board === 'mainboard') {
       mainboardCount += 1;
     } else {
       continue;
     }
-    cardQuantities.set(card.oracleId, (cardQuantities.get(card.oracleId) ?? 0) + card.quantity);
+    cardQuantities.set(
+      catalog.oracleId,
+      (cardQuantities.get(catalog.oracleId) ?? 0) + card.quantity,
+    );
   }
   return {
     commanderOracleIds,
@@ -281,6 +302,7 @@ function buildDeckSurface(cards: DeckCardRow[]): DeckSurface {
 
 function matchToContract(
   match: ComboMatch,
+  variantCount: number,
   coveragePoints: Array<{ cardsSeen: number; probability: number }> | null,
 ): CombosDeckMatch {
   return {
@@ -293,8 +315,22 @@ function matchToContract(
     manaNeeded: match.recipe.manaNeeded,
     commanderLegal: match.recipe.commanderLegal,
     sourceUrl: match.recipe.sourceUrl,
+    variantCount,
     coveragePoints,
   };
+}
+
+/** Collapse same-combo variants into one entry (first variant wins; the
+ * variantCount carries how many shared it). Input must be pre-sorted. */
+function dedupeByCombo(matches: CombosDeckMatch[]): CombosDeckMatch[] {
+  const seen = new Set<string>();
+  return matches.filter((match) => {
+    if (seen.has(match.comboId)) {
+      return false;
+    }
+    seen.add(match.comboId);
+    return true;
+  });
 }
 
 /** Merge external-only matches into the local report, keyed by variant id. */
@@ -312,18 +348,31 @@ function mergeExternalMatches(
 }
 
 function registerCombosDeck(program: Command, combos: Command): void {
+  // The deck-matching flow lives on the parent command itself (PLAN.md
+  // §13.2 syntax: `combos --deck <id>`), with sync/status as subcommands.
+  // The option stays optional at parse time so subcommands never inherit the
+  // requirement; the action enforces it with a clear error instead.
   combos
-    .requiredOption('--deck <id>', 'deck id (or external id)')
+    .option('--deck <id>', 'deck id (or external id) to match against the local combo dataset')
     .option(
       '--external',
       'opt-in: send a minimal card list (names + quantities) to Commander Spellbook estimate-bracket',
       false,
     )
     .option('--json', 'machine-readable output on stdout', false)
-    .description('Match one deck against the local combo dataset (PLAN.md §11.1)')
-    .action((options) =>
-      runCommand(async () => {
-        const opts = options as { deck: string; external: boolean; json: boolean };
+    .action((options, command) => {
+      const invoked = command as Command;
+      if (invoked.args.length > 0) {
+        // A subcommand is running; let it own the invocation.
+        return;
+      }
+      return runCommand(async () => {
+        const opts = options as { deck?: string; external: boolean; json: boolean };
+        if (opts.deck === undefined) {
+          throw invalidInput(
+            'pass --deck <id> to match a deck, or use `combos sync` / `combos status`',
+          );
+        }
         const config = loadConfig(program.opts<{ db?: string }>().db);
         const handle = openDatabase(config.databasePath);
         try {
@@ -341,7 +390,20 @@ function registerCombosDeck(program: Command, combos: Command): void {
             throw notFound(`revision not found: ${deck.currentRevisionId}`);
           }
           const cards = getRevisionCards(handle.db, deck.currentRevisionId);
-          const surface = buildDeckSurface(cards);
+          const resolved = resolveCatalogSlots(
+            handle.db,
+            cards.map((row) => ({
+              board: row.board,
+              quantity: row.quantity,
+              rawName: row.rawName,
+              oracleId: row.oracleId,
+              printingId: row.printingId,
+              setCode: row.setCode,
+              collectorNumber: row.collectorNumber,
+              language: row.language,
+            })),
+          );
+          const surface = buildDeckSurface(cards, resolved);
           if (surface.commanderCount === 0) {
             throw invalidInput(
               `deck ${deck.id} has no resolved commander slots; resolve the catalog and re-sync first`,
@@ -404,18 +466,33 @@ function registerCombosDeck(program: Command, combos: Command): void {
             } else {
               // Minimal disclosure: resolved card names + quantities only,
               // no username, deck URL, comments or collection identity.
+              // Resolution mirrors the local matcher (query-time catalog).
               const requested = {
                 main: cards
-                  .filter((card) => card.board === 'mainboard' && card.oracleId !== null)
-                  .map((card) => ({
-                    card: card.canonicalName ?? card.rawName,
-                    quantity: card.quantity,
+                  .map((card, index) => ({ card, catalog: resolved[index] }))
+                  .filter(
+                    (entry): entry is { card: DeckCardRow; catalog: ResolvedCatalogCard } =>
+                      entry.card.board === 'mainboard' &&
+                      entry.catalog !== undefined &&
+                      entry.catalog.status === 'resolved' &&
+                      entry.catalog.oracleId !== null,
+                  )
+                  .map((entry) => ({
+                    card: entry.card.canonicalName ?? entry.card.rawName,
+                    quantity: entry.card.quantity,
                   })),
                 commanders: cards
-                  .filter((card) => card.board === 'commanders' && card.oracleId !== null)
-                  .map((card) => ({
-                    card: card.canonicalName ?? card.rawName,
-                    quantity: card.quantity,
+                  .map((card, index) => ({ card, catalog: resolved[index] }))
+                  .filter(
+                    (entry): entry is { card: DeckCardRow; catalog: ResolvedCatalogCard } =>
+                      entry.card.board === 'commanders' &&
+                      entry.catalog !== undefined &&
+                      entry.catalog.status === 'resolved' &&
+                      entry.catalog.oracleId !== null,
+                  )
+                  .map((entry) => ({
+                    card: entry.card.canonicalName ?? entry.card.rawName,
+                    quantity: entry.card.quantity,
                   })),
               };
               const fetched = await estimateBracket(globalThis.fetch, adapter, requested);
@@ -474,11 +551,22 @@ function registerCombosDeck(program: Command, combos: Command): void {
               coverageByVariantId.set(match.recipe.id, coverage.points);
             }
           }
+          const variantCountsByCombo = new Map<string, number>();
+          for (const match of matches) {
+            variantCountsByCombo.set(
+              match.recipe.comboId,
+              (variantCountsByCombo.get(match.recipe.comboId) ?? 0) + 1,
+            );
+          }
           const bucket = (state: ComboMatch['state']) =>
             matches
               .filter((match) => match.state === state)
               .map((match) =>
-                matchToContract(match, coverageByVariantId.get(match.recipe.id) ?? null),
+                matchToContract(
+                  match,
+                  variantCountsByCombo.get(match.recipe.comboId) ?? 1,
+                  coverageByVariantId.get(match.recipe.id) ?? null,
+                ),
               );
 
           const report: CombosDeckReport = {
@@ -518,14 +606,17 @@ function registerCombosDeck(program: Command, combos: Command): void {
               (surface.unresolvedSlotCount > 0
                 ? ` · ${surface.unresolvedSlotCount} unresolved`
                 : ''),
-            `Complete combos: ${summary.complete} · template-dependent: ${summary.templateDependent}` +
+            `Complete: ${summary.complete} matching variant(s) across ${dedupeByCombo(report.complete).length} distinct combo(s)` +
+              ` · template-dependent: ${summary.templateDependent}` +
               ` · missing-one: ${summary.missingOne} · missing-many: ${summary.missingMany}` +
               ` · unresolved: ${summary.unresolved}`,
           ];
-          for (const match of report.complete) {
+          for (const match of dedupeByCombo(report.complete)) {
             lines.push(
               `  ✓ #${match.comboId} ${match.outcomes.join(', ') || '(no listed outcome)'}` +
-                `${match.manaNeeded ? ` · mana ${match.manaNeeded}` : ''} — ${match.sourceUrl}`,
+                `${match.manaNeeded ? ` · mana ${match.manaNeeded}` : ''}` +
+                `${(match.variantCount ?? 1) > 1 ? ` · ${match.variantCount} variants` : ''}` +
+                ` — ${match.sourceUrl}`,
             );
             const points = match.coveragePoints;
             if (points && points.length > 0) {
@@ -538,15 +629,27 @@ function registerCombosDeck(program: Command, combos: Command): void {
               );
             }
           }
-          for (const match of report.templateDependent) {
+          for (const match of dedupeByCombo(report.templateDependent).slice(0, 20)) {
             lines.push(
               `  ≈ #${match.comboId} ${match.outcomes.join(', ') || '(no listed outcome)'}` +
-                ` · template requirements unverifiable from a list — ${match.sourceUrl}`,
+                ` · template requirements unverifiable from a list` +
+                `${(match.variantCount ?? 1) > 1 ? ` · ${match.variantCount} variants` : ''}` +
+                ` — ${match.sourceUrl}`,
             );
           }
-          for (const match of report.missingOne) {
+          if (report.templateDependent.length > 20) {
+            lines.push(
+              `  … and ${report.templateDependent.length - 20} more template-dependent combo(s) (--json for the full list)`,
+            );
+          }
+          for (const match of dedupeByCombo(report.missingOne).slice(0, 20)) {
             lines.push(
               `  −1 #${match.comboId} · missing: ${match.missing.join(', ')} — ${match.sourceUrl}`,
+            );
+          }
+          if (report.missingOne.length > 20) {
+            lines.push(
+              `  … and ${report.missingOne.length - 20} more missing-one combo(s) (--json for the full list)`,
             );
           }
           for (const match of report.unresolved) {
@@ -567,8 +670,8 @@ function registerCombosDeck(program: Command, combos: Command): void {
         } finally {
           closeDatabase(handle);
         }
-      }),
-    );
+      });
+    });
 }
 
 export function registerCombos(program: Command): void {
@@ -577,7 +680,7 @@ export function registerCombos(program: Command): void {
     .description(
       'Combo discovery (PLAN.md §11): match decks against the local Spellbook dataset; external analysis is opt-in',
     );
-  registerCombosSync(program, combos);
   registerCombosStatus(program, combos);
+  registerCombosSync(program, combos);
   registerCombosDeck(program, combos);
 }
