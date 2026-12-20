@@ -11,3 +11,5 @@ export * from './repositories/gauntletLegacy.js';
 export * from './repositories/gauntletExperiments.js';
 export * from './catalog/import.js';
 export * from './catalog/resolve.js';
+export * from './combos/import.js';
+export * from './combos/query.js';

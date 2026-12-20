@@ -10,6 +10,7 @@ import { registerAudit } from './commands/audit.js';
 import { registerDb } from './commands/db.js';
 import { registerDoctor } from './commands/doctor.js';
 import { registerGauntlet } from './commands/gauntlet.js';
+import { registerCombos } from './commands/combos.js';
 
 /**
  * Build the CLI program. `exitOverride` makes parse-time failures throw
@@ -41,5 +42,6 @@ export function buildProgram(): Command {
   registerDb(program);
   registerDoctor(program);
   registerGauntlet(program);
+  registerCombos(program);
   return program;
 }

@@ -50,6 +50,13 @@
       "when": 1797705540444,
       "tag": "0006_material_lake",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "6",
+      "when": 1797780253426,
+      "tag": "0007_public_riptide",
+      "breakpoints": true
     }
   ]
 }

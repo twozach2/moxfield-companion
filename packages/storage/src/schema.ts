@@ -554,6 +554,138 @@ export const gauntletBatchLeases = sqliteTable(
   ],
 );
 
+/**
+ * Combo dataset (PLAN.md §11, M7): Commander Spellbook's bulk variant
+ * document is imported atomically like the card catalog — content tables
+ * (combo_records, combo_cards, combo_aliases) always hold the active
+ * dataset's rows, and combo_datasets keeps the promotion history. Matching
+ * then runs entirely offline; no deck data is ever sent anywhere.
+ */
+export const comboDatasets = sqliteTable(
+  'combo_datasets',
+  {
+    /** Deterministic: `combos:<source>:<digest prefix>`. */
+    id: text('id').primaryKey(),
+    source: text('source').notNull(),
+    /** Provider build version embedded in the bulk document. */
+    version: text('version').notNull(),
+    /** Build timestamp embedded in the bulk document. */
+    datasetTimestamp: text('dataset_timestamp').notNull(),
+    /** sha256 of the exact downloaded file (compressed or not). */
+    digest: text('digest').notNull(),
+    variantCount: integer('variant_count').notNull().default(0),
+    aliasCount: integer('alias_count').notNull().default(0),
+    /** active | superseded */
+    status: text('status').notNull(),
+    sourceUrl: text('source_url').notNull(),
+    importedAt: text('imported_at').notNull(),
+  },
+  (t) => [
+    uniqueIndex('combo_datasets_source_version_digest_uq').on(t.source, t.version, t.digest),
+    index('combo_datasets_status_idx').on(t.status),
+  ],
+);
+
+export const comboRecords = sqliteTable(
+  'combo_records',
+  {
+    /** Provider variant id (unique within the active dataset). */
+    id: text('id').primaryKey(),
+    datasetId: text('dataset_id')
+      .notNull()
+      .references(() => comboDatasets.id, { onDelete: 'cascade' }),
+    /** Site-stable combo id (first dash segment of the variant id). */
+    comboId: text('combo_id').notNull(),
+    status: text('status').notNull(),
+    identity: text('identity'),
+    manaNeeded: text('mana_needed'),
+    manaValueNeeded: integer('mana_value_needed'),
+    easyPrerequisites: text('easy_prerequisites'),
+    notablePrerequisites: text('notable_prerequisites'),
+    description: text('description'),
+    notes: text('notes'),
+    popularity: integer('popularity'),
+    salt: text('salt'),
+    saltVoteCount: integer('salt_vote_count'),
+    spoiler: integer('spoiler', { mode: 'boolean' }).notNull().default(false),
+    bracketTag: text('bracket_tag'),
+    /** legalities.commander corroboration; the ruleset file still decides. */
+    commanderLegal: integer('commander_legal', { mode: 'boolean' }),
+    sourceUrl: text('source_url').notNull(),
+    /** Normalized [{featureId, name, uncountable, status, quantity}]. */
+    producesJson: text('produces_json').notNull().default('[]'),
+    /** Normalized template slots [{templateId, name, scryfallQuery, quantity}]. */
+    requiresJson: text('requires_json').notNull().default('[]'),
+    ofJson: text('of_json').notNull().default('[]'),
+    includesJson: text('includes_json').notNull().default('[]'),
+  },
+  (t) => [
+    index('combo_records_combo_idx').on(t.comboId),
+    index('combo_records_dataset_idx').on(t.datasetId),
+  ],
+);
+
+export const comboCards = sqliteTable(
+  'combo_cards',
+  {
+    /** Deterministic: `<variantId>#<index>`. */
+    id: text('id').primaryKey(),
+    variantId: text('variant_id')
+      .notNull()
+      .references(() => comboRecords.id, { onDelete: 'cascade' }),
+    /** Null when the provider could not pin the card to an oracle id. */
+    oracleId: text('oracle_id'),
+    cardName: text('card_name').notNull(),
+    quantity: integer('quantity').notNull().default(1),
+    zoneLocationsJson: text('zone_locations_json').notNull().default('[]'),
+    mustBeCommander: integer('must_be_commander', { mode: 'boolean' }).notNull().default(false),
+    usedFace: integer('used_face'),
+    /** Zone-state conditions [{battlefield, exile, library, graveyard}]. */
+    cardStatesJson: text('card_states_json').notNull().default('[]'),
+    cardIndex: integer('card_index').notNull(),
+  },
+  (t) => [
+    index('combo_cards_oracle_idx').on(t.oracleId),
+    index('combo_cards_variant_idx').on(t.variantId),
+  ],
+);
+
+export const comboAliases = sqliteTable(
+  'combo_aliases',
+  {
+    id: text('id').primaryKey(),
+    /** Null for orphan aliases in the provider data. */
+    variantId: text('variant_id').references(() => comboRecords.id, { onDelete: 'cascade' }),
+  },
+  (t) => [index('combo_aliases_variant_idx').on(t.variantId)],
+);
+
+/**
+ * Cache for opt-in external analysis (Spellbook estimate-bracket). Keyed by
+ * the deck revision's functional hash, the active catalog version and the
+ * provider version, per PLAN.md §11's caching rule. The cached payload holds
+ * what was SENT (card names + quantities only) so the disclosure is auditable.
+ */
+export const comboExternalReports = sqliteTable(
+  'combo_external_reports',
+  {
+    id: text('id').primaryKey(),
+    deckId: text('deck_id').notNull(),
+    functionalHash: text('functional_hash').notNull(),
+    catalogVersionId: text('catalog_version_id').notNull(),
+    providerVersion: text('provider_version').notNull(),
+    /** Normalized response payload from the provider. */
+    responseJson: text('response_json').notNull(),
+    /** The minimal card list that was disclosed, as JSON. */
+    requestJson: text('request_json').notNull(),
+    fetchedAt: text('fetched_at').notNull(),
+  },
+  (t) => [
+    index('combo_external_reports_deck_idx').on(t.deckId),
+    index('combo_external_reports_hash_idx').on(t.functionalHash),
+  ],
+);
+
 export type CatalogVersionRow = typeof catalogVersions.$inferSelect;
 export type CatalogCardRow = typeof catalogCards.$inferSelect;
 export type CatalogNameRow = typeof catalogNames.$inferSelect;
@@ -572,6 +704,11 @@ export type GauntletBatchRow = typeof gauntletBatches.$inferSelect;
 export type GauntletExperimentRow = typeof gauntletExperiments.$inferSelect;
 export type GauntletExperimentSlotRow = typeof gauntletExperimentSlots.$inferSelect;
 export type GauntletBatchLeaseRow = typeof gauntletBatchLeases.$inferSelect;
+export type ComboDatasetRow = typeof comboDatasets.$inferSelect;
+export type ComboRecordRow = typeof comboRecords.$inferSelect;
+export type ComboCardRow = typeof comboCards.$inferSelect;
+export type ComboAliasRow = typeof comboAliases.$inferSelect;
+export type ComboExternalReportRow = typeof comboExternalReports.$inferSelect;
 
 export type SyncRunRow = typeof syncRuns.$inferSelect;
 export type SyncItemRow = typeof syncItems.$inferSelect;

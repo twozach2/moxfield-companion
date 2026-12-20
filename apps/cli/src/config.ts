@@ -2,8 +2,10 @@ import dotenv from 'dotenv';
 import { invalidInput } from '@moxfield-companion/domain';
 import {
   MOXFIELD_MAX_REQUESTS_PER_MINUTE,
+  spellbookAdapterConfigFromEnv,
   validateMoxfieldBaseUrl,
   type MoxfieldAdapterConfig,
+  type SpellbookAdapterConfig,
 } from '@moxfield-companion/providers';
 
 export interface CompanionConfig {
@@ -69,9 +71,34 @@ export function resolveGauntletConfig(): GauntletConfig {
 /** Provider flags that must stay false until their milestone is implemented. */
 const STILL_DISABLED_FLAGS: Array<[string, string]> = [
   ['SCRYFALL_ENABLED', 'M2 (card catalog enrichment)'],
-  ['SPELLBOOK_ENABLED', 'M7 (external combo analysis)'],
   ['MCP_ENABLED', 'M5 (MCP read tools)'],
 ];
+
+/**
+ * Spellbook runtime gate (PLAN.md §11, M7). Importing the public bulk combo
+ * dataset downloads third-party data but discloses nothing; the external
+ * estimate-bracket path additionally requires an explicit per-query opt-in
+ * flag (`--external`) because sending a deck list to a third party is a
+ * separate data disclosure (PLAN.md §11: minimal card list only).
+ */
+export interface SpellbookRuntime {
+  state: 'disabled' | 'blocked' | 'approved';
+  reason: string | null;
+  adapter: SpellbookAdapterConfig | null;
+}
+
+export function resolveSpellbookRuntime(): SpellbookRuntime {
+  dotenv.config({ quiet: true });
+  const enabled = (process.env.SPELLBOOK_ENABLED ?? '').trim().toLowerCase() === 'true';
+  if (!enabled) {
+    return { state: 'disabled', reason: null, adapter: null };
+  }
+  const adapter = spellbookAdapterConfigFromEnv(process.env);
+  if (adapter === null) {
+    return { state: 'disabled', reason: null, adapter: null };
+  }
+  return { state: 'approved', reason: null, adapter };
+}
 
 export interface MoxfieldRuntime {
   state: 'disabled' | 'blocked' | 'approved';

@@ -26,9 +26,15 @@ engine-database validation rules are in ADR-0008.
 
 - **No network access in library code or tests.** Tests run fully offline on
   synthetic fixtures; network is injectable (transports, providers, clocks).
-  Default configuration (`MOXFIELD_ENABLED=false` and the other provider
-  flags `SCRYFALL_ENABLED`, `SPELLBOOK_ENABLED`, `MCP_ENABLED`) must stay
-  `false`; the config loader fails closed otherwise. Live Moxfield sync
+  Default configuration (`MOXFIELD_ENABLED=false`, `SCRYFALL_ENABLED=false`,
+  `MCP_ENABLED=false`) must stay `false`; the config loader fails closed
+  otherwise. `SPELLBOOK_ENABLED=true` is the shipped M7 gate: it permits the
+  public bulk combo-dataset download (`companion combos sync`, one request)
+  and per-query opt-in external analysis (`companion combos --deck <id>
+--external`, minimal card list only; private decks additionally require
+  `ALLOW_PRIVATE_EXTERNAL_ANALYSIS=true`). Local combo matching never
+  touches the network.
+  Live Moxfield sync
   additionally requires `MOXFIELD_ACCESS_APPROVED=true`,
   `MOXFIELD_APPROVED_USER_AGENT`, and `MOXFIELD_USERNAME` — see
   [docs/access-policy.md](docs/access-policy.md).

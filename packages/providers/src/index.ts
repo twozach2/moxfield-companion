@@ -14,3 +14,7 @@ export * from './imports/detect.js';
 export * from './moxfield/adapter.js';
 export * from './moxfield/http.js';
 export * from './moxfield/schemas.js';
+export * from './spellbook/schemas.js';
+export * from './spellbook/adapter.js';
+export * from './spellbook/stream.js';
+export * from './spellbook/external.js';

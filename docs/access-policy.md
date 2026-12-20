@@ -29,9 +29,12 @@ User-Agent and account username.
 
 ## Current enforcement in code
 
-- `apps/cli/src/config.ts` fails closed (exit 2) if `SCRYFALL_ENABLED`,
-  `SPELLBOOK_ENABLED`, or `MCP_ENABLED` is truthy, or if the Moxfield
-  runtime is enabled but not fully approved.
+- `apps/cli/src/config.ts` fails closed (exit 2) if `SCRYFALL_ENABLED` or
+  `MCP_ENABLED` is truthy, or if the Moxfield runtime is enabled but not
+  fully approved. `SPELLBOOK_ENABLED=true` is now a supported M7 gate:
+  it allows the public bulk dataset download and (per query, with an explicit
+  `--external` flag) external combo analysis; private decks additionally
+  require `ALLOW_PRIVATE_EXTERNAL_ANALYSIS=true`.
 - `sync --source moxfield` (live) and `doctor --live` refuse with exit 4
   unless the runtime state is `approved`; `sync --dry-run` plans locally
   without any request.
@@ -71,6 +74,30 @@ is a secret and lives nowhere in this repository):
    disclosure to Moxfield must stay accurate: it is a read-only archive and
    analysis companion — no create/edit/publish capability, no write access
    of any kind.
+
+## Commander Spellbook terms (M7, recorded 2026-12-20 from the live OpenAPI schema)
+
+Commander Spellbook publishes its API terms openly
+(backend.commanderspellbook.com/schema): unauthenticated access, the service
+named in the User-Agent header, a guideline ceiling of 80 requests/minute
+with mandatory 429 handling, and a preference for the **bulk variant
+document** (json.commanderspellbook.com/variants.json.gz, one request,
+self-versioned with timestamp + build version) over paginated exports.
+Consumers are asked to credit and link to commanderspellbook.com. This
+project's enforcement, stricter than the published terms:
+
+1. `companion combos sync` makes exactly one request per sync (the bulk
+   document), validates every variant against the recorded schema, and
+   promotes atomically like the card catalog. Deck data is never sent.
+2. Local combo matching (`companion combos --deck <id>`) is offline-only.
+3. External analysis (`--external`) sends a minimal card list — resolved
+   card names and quantities only, never usernames, deck URLs, comments or
+   collection identity — and requires the per-query `--external` flag plus
+   `SPELLBOOK_ENABLED=true`; private decks additionally require
+   `ALLOW_PRIVATE_EXTERNAL_ANALYSIS=true`. Results are cached locally by
+   functional hash, catalog version and provider version (PLAN.md §11).
+4. Provider drift (schema mismatches) quarantines as `schema_mismatch`
+   errors; nothing is guessed around.
 
 ## Before the first live sync
 
