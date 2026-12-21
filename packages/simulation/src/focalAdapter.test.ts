@@ -1,0 +1,206 @@
+import type { spawn } from 'node:child_process';
+import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { PassThrough } from 'node:stream';
+import { describe, expect, it, vi } from 'vitest';
+import { ForgeFocalAdapter, parseFocalResult } from './focalAdapter.js';
+
+const terminal = (patch: Record<string, unknown> = {}) =>
+  `PILOT_RESULT ${JSON.stringify({
+    arm: 'custom',
+    focalSeat: 3,
+    winnerSeat: 2,
+    outcome: 'loss',
+    policy: 'persist-mill-v9',
+    turns: 21,
+    oracleWin: false,
+    plans: ['test'],
+    decisions: [],
+    ...patch,
+  })}`;
+
+describe('Forge focal launcher', () => {
+  it('uses the actual winner seat even when the focal pilot loses', () => {
+    expect(parseFocalResult(`PILOT_TURN 20\n${terminal()}\n`, '', 'custom', 3, 2000)).toMatchObject(
+      {
+        winnerSeat: 2,
+        winnerLabel: 'Seat 2',
+        turns: 21,
+        endReason: 'natural',
+      },
+    );
+    expect(
+      parseFocalResult(terminal({ winnerSeat: 0, outcome: 'draw' }), '', 'custom', 3, 2000)
+        .winnerSeat,
+    ).toBeNull();
+  });
+
+  it.each([
+    'PILOT_TURN 20',
+    `PILOT_RESULT {`,
+    `${terminal()}\n${terminal()}`,
+    terminal({ focalSeat: 1 }),
+    terminal({ arm: 'stock' }),
+    terminal({ policy: 'forge-default' }),
+    terminal({ policy: 'guess' }),
+    terminal({ winnerSeat: 3 }),
+    terminal({ winnerSeat: undefined }),
+    terminal({ oracleWin: true }),
+    terminal({ decisions: [{ planId: 'unregistered', kind: 'x', card: 'x' }] }),
+  ])('fails closed for invalid result %#', (stdout) => {
+    expect(() => parseFocalResult(stdout, '', 'custom', 3, 100)).toThrow();
+  });
+
+  it('rejects stderr result markers, unsupported cards and engine-clock output', () => {
+    for (const stderr of [
+      terminal(),
+      'An unsupported card was requested: "x"',
+      'Stopping slow match as draw',
+    ]) {
+      expect(() => parseFocalResult(terminal(), stderr, 'custom', 3, 0)).toThrow();
+    }
+  });
+
+  it('keeps life-recast payoff evidence with the actual terminal winner', () => {
+    const decisions = [
+      { planId: 'test', kind: 'RECAST_CYCLE_RESOLVED', card: "Sensei's Divining Top" },
+      { planId: 'test', kind: 'RECAST_PAYOFF_RESOLVED', card: 'Aetherflux Reservoir' },
+    ];
+    const result = parseFocalResult(
+      terminal({ policy: 'life-recast-payoff-v11', outcome: 'win', winnerSeat: 3, decisions }),
+      '',
+      'custom',
+      3,
+      100,
+    );
+    expect(result.winnerSeat).toBe(3);
+    expect(JSON.parse(result.resultText ?? '{}')).toMatchObject({ decisions });
+  });
+
+  it('keeps sacrifice-drain evidence without implying a win', () => {
+    const decisions = [
+      { planId: 'test', kind: 'SAC_DRAIN_RESOLVED', card: 'Zulaport Cutthroat' },
+      { planId: 'test', kind: 'SAC_DRAIN_CYCLE_RESOLVED', card: 'Hapatra, Vizier of Poisons' },
+    ];
+    const result = parseFocalResult(
+      terminal({ policy: 'sacrifice-drain-v12', decisions }),
+      '',
+      'custom',
+      3,
+      100,
+    );
+    expect(result.winnerSeat).toBe(2);
+    expect(JSON.parse(result.resultText ?? '{}')).toMatchObject({ outcome: 'loss', decisions });
+  });
+
+  it('keeps native line progress separate from the terminal winner', () => {
+    const decisions = [
+      { planId: '2645-3043', kind: 'NATIVE_PROGRESS', card: 'Staff of Domination' },
+    ];
+    const result = parseFocalResult(
+      terminal({ policy: 'native-payoff-v13', plans: ['2645-3043'], decisions }),
+      '',
+      'custom',
+      3,
+      100,
+    );
+    expect(result.winnerSeat).toBe(2);
+    expect(JSON.parse(result.resultText ?? '{}')).toMatchObject({ outcome: 'loss', decisions });
+  });
+
+  it('freezes launcher and recipe bytes, uses isolated paths, and ignores results from failed or killed children', async () => {
+    vi.useFakeTimers();
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'companion-focal-test-'));
+    fs.mkdirSync(path.join(root, 'res', 'cardsfolder'), { recursive: true });
+    fs.mkdirSync(path.join(root, 'res', 'editions'));
+    fs.writeFileSync(path.join(root, 'res', 'cardsfolder', 'sample'), 'engine resource');
+    fs.writeFileSync(path.join(root, 'build.txt'), '2026-12-17 18:13:41\n');
+    fs.writeFileSync(
+      path.join(root, 'forge-gui-desktop-2.0.17-SNAPSHOT-jar-with-dependencies.jar'),
+      'engine',
+    );
+    const launcherJar = path.join(root, 'pilot.jar');
+    const recipeFile = path.join(root, 'recipes.tsv');
+    fs.writeFileSync(launcherJar, 'launcher');
+    fs.writeFileSync(recipeFile, 'original recipes');
+    const spawned: Array<{ args: string[]; cwd: string; env: Record<string, string> }> = [];
+    const spawnFn = vi.fn(
+      (_command: string, args: string[], options: { cwd: string; env: Record<string, string> }) => {
+        spawned.push({ args, cwd: options.cwd, env: options.env });
+        const child = Object.assign(new EventEmitter(), {
+          stdout: new PassThrough(),
+          stderr: new PassThrough(),
+        });
+        expect(args.filter((arg) => arg === '-c' || arg === '-S')).toEqual([]);
+        expect(args.slice(-7, -4)).toEqual(['custom', '3', path.join(root, 'a.dck')]);
+        expect(fs.readFileSync(args.at(-1)!, 'utf8')).toBe('original recipes');
+        return Object.assign(child, {
+          kill: vi.fn(() => {
+            child.emit('close', null);
+            return true;
+          }),
+        });
+      },
+    );
+    const options = {
+      forgeHome: root,
+      launcherJar,
+      recipeFile,
+      arm: 'custom' as const,
+      spawnFn: spawnFn as unknown as typeof spawn,
+    };
+    const adapter = new ForgeFocalAdapter(options);
+    try {
+      adapter.prepare();
+      fs.writeFileSync(recipeFile, 'changed recipes');
+      const changedRecipe = new ForgeFocalAdapter(options);
+      expect(changedRecipe.focalExecution.adapterVersion).toBe(
+        adapter.focalExecution.adapterVersion,
+      );
+      expect(changedRecipe.focalExecution.pilotProfile).not.toBe(
+        adapter.focalExecution.pilotProfile,
+      );
+      fs.writeFileSync(launcherJar, 'changed launcher');
+      expect(() => changedRecipe.prepare()).toThrow(/changed while preparing/);
+      const request = {
+        deckDir: root,
+        deckFiles: ['a.dck', 'b.dck', 'c.dck', 'd.dck'],
+        format: 'Commander',
+        games: 1,
+        seed: 123,
+        timeoutMs: 1000,
+        timeLimitPerGameMs: 300,
+        focalSeat: 3,
+      };
+      for (const exit of ['success', 'failure', 'watchdog'] as const) {
+        const result = adapter.runBatch(request);
+        const call = spawnFn.mock.results.at(-1);
+        if (call?.type !== 'return') throw new Error('focal child was not started');
+        const child = call.value;
+        child.stdout.write(`${terminal()}\n`);
+        if (exit === 'watchdog') await vi.advanceTimersByTimeAsync(300);
+        else child.emit('close', exit === 'success' ? 0 : 1);
+        const batch = await result;
+        expect(batch.parsed.games).toHaveLength(exit === 'success' ? 1 : 0);
+        expect(batch.slotWatchdogExpired).toBe(exit === 'watchdog');
+      }
+      expect(new Set(spawned.map(({ cwd }) => cwd)).size).toBe(3);
+      for (const { cwd, env } of spawned) {
+        expect(env.HOME).toBe(path.join(cwd, 'home'));
+        expect(Object.keys(env).sort()).toEqual([
+          'HOME',
+          'XDG_CACHE_HOME',
+          'XDG_CONFIG_HOME',
+          'XDG_DATA_HOME',
+        ]);
+        expect(fs.existsSync(cwd)).toBe(false);
+      }
+    } finally {
+      adapter.dispose();
+      fs.rmSync(root, { recursive: true, force: true });
+      vi.useRealTimers();
+    }
+  });
+});

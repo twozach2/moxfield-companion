@@ -20,6 +20,8 @@ export interface SimulationEngineAdapter {
   readonly engineLocation: EngineLocation;
   /** The pilot configuration every batch from this adapter plays with. */
   readonly pilotOptions: SimPilotOptions;
+  /** Only the single-game focal launcher carries a distinct execution era. */
+  readonly focalExecution?: { adapterVersion: string; pilotProfile: string };
   probe(): Promise<EngineProbeResult>;
   validateDeck(request: ValidateDeckRequest): Promise<DeckForgeValidation>;
   runBatch(request: RunBatchRequest): Promise<BatchRunResult>;
@@ -56,6 +58,10 @@ export interface RunBatchRequest {
   seed: number | null;
   /** Wall-clock cap for the whole batch; the engine clock flag is never used. */
   timeoutMs: number;
+  /** Durable seat schedule, 1-based. Stock sim ignores it. */
+  focalSeat?: number;
+  /** Per-slot watchdog for the isolated one-game launcher. */
+  timeLimitPerGameMs?: number;
 }
 
 export interface BatchRunResult {
@@ -65,6 +71,8 @@ export interface BatchRunResult {
   wallMs: number;
   stdout: string;
   stderr: string;
+  /** Observed wall-clock expiry in the one-game launcher, not an engine result. */
+  slotWatchdogExpired?: boolean;
 }
 
 export interface ForgeAdapterOptions {
@@ -146,10 +154,11 @@ const STOP_GRACE_MS = 5_000;
 type Killable = { kill(signal: NodeJS.Signals): boolean };
 
 /** SIGTERM first, then SIGKILL after the grace window. */
-function terminateProcess(target: Killable): void {
+export function terminateProcess(target: Killable): NodeJS.Timeout {
   target.kill('SIGTERM');
   const hardTimer = setTimeout(() => target.kill('SIGKILL'), STOP_GRACE_MS);
   hardTimer.unref();
+  return hardTimer;
 }
 
 /**

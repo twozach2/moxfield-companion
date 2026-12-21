@@ -15,6 +15,7 @@ import type {
 import { gauntletPackManifestSchema } from '@moxfield-companion/contracts';
 import { computeGauntletExperimentKey, nextSeatCycleCount } from '@moxfield-companion/domain';
 import {
+  ForgeFocalAdapter,
   ForgeSimAdapter,
   loadGauntletDeck,
   packManifestDigest,
@@ -51,6 +52,7 @@ import { diagnostic, print, printJson, runCommand } from '../io.js';
 import { loadRuleset } from '../rulesets.js';
 import { estimateDeckBracket } from '@moxfield-companion/analysis';
 import { auditDeckRow, type DeckAuditOutcome } from './audit.js';
+import { registerGauntletCompare } from './gauntletCompare.js';
 import { resolveDeckRow } from '@moxfield-companion/sync';
 
 /** Read and validate one pack manifest file; returns parse errors as text. */
@@ -884,312 +886,370 @@ function evaluateDeckEligibility(
 }
 
 function registerGauntletExperimentCommands(program: Command, gauntlet: Command): void {
-  gauntlet
-    .command('enqueue')
-    .description(
-      'Create or extend durable experiments (slot ledger; the worker pool executes them)',
-    )
-    .option('--all', 'enqueue every eligible personal deck in the archive', false)
-    .option('--deck <id>', 'enqueue one deck (deck id, "import:<localKey>", or local key)')
-    .requiredOption('--pack <packId>', 'benchmark pack id (manifest in the packs directory)')
-    .requiredOption('--games <n>', 'target games per archetype (allocation; extendable later)')
-    .option(
-      '--allow-bracket-mismatch',
-      'enqueue decks whose label mismatches the pack bracket',
-      false,
-    )
-    .option('--allow-draft', 'accept a draft-ruleset audit for eligibility', false)
-    .option('--json', 'machine-readable report on stdout', false)
-    .action((options) =>
-      runCommand(() => {
-        const opts = options as {
-          all: boolean;
-          deck?: string;
-          pack: string;
-          games: string;
-          allowBracketMismatch: boolean;
-          allowDraft: boolean;
-          json: boolean;
-        };
-        if (!opts.all && opts.deck === undefined) {
-          throw invalidInput('enqueue needs --all or --deck <id>');
-        }
-        const requestedGames = Number.parseInt(opts.games, 10);
-        if (!Number.isInteger(requestedGames) || requestedGames <= 0) {
-          throw invalidInput(`--games must be a positive integer, got "${opts.games}"`);
-        }
-        // Ragged seat-cycle groups produce tiny engine batches whose per-batch
-        // JVM boot cost dominates wall time; align the allocation to the
-        // 24-permutation cycle and say so.
-        const targetGames = nextSeatCycleCount(requestedGames);
-        if (targetGames !== requestedGames) {
-          diagnostic(
-            `--games ${String(requestedGames)} rounded up to ${String(targetGames)} per archetype: a multiple of the 24-seat permutation cycle keeps engine batches full`,
-          );
-        }
-        const config = loadConfig(program.opts<{ db?: string }>().db);
-        if (!config.gauntlet.enabled) {
-          throw providerBlocked(
-            'GAUNTLET_ENABLED=false: simulation runs the pinned engine locally; set GAUNTLET_ENABLED=true to allow it',
-          );
-        }
-        const manifestPath = path.join(config.gauntlet.packsDir, `${opts.pack}.json`);
-        const manifestOutcome = readPackManifest(manifestPath);
-        if ('error' in manifestOutcome) {
-          throw invalidInput(`pack "${opts.pack}": ${manifestOutcome.error}`);
-        }
-        if (manifestOutcome.manifest.seatPolicy !== 'trial-balanced-24-v2') {
+  type FocalFlags = { focalArm?: string; focalLauncher?: string; focalRecipes?: string };
+  const withFocalOptions = (command: Command): Command =>
+    command
+      .option('--focal-arm <arm>', 'use the isolated focal launcher: stock or custom')
+      .option(
+        '--focal-launcher <jar>',
+        'compiled companion launcher jar (required with --focal-arm)',
+      )
+      .option('--focal-recipes <tsv>', 'frozen reviewed recipe file (custom arm only)');
+
+  const configureAdapter = (config: ReturnType<typeof loadConfig>, opts: FocalFlags) => {
+    const base = {
+      forgeHome: config.gauntlet.forgeHome || undefined,
+      forgeJar: config.gauntlet.forgeJar || undefined,
+      memoryMb: config.gauntlet.memoryMb,
+      activeProcessors: config.gauntlet.forgeActiveProcessors || undefined,
+      aiProfile: config.gauntlet.aiProfile || undefined,
+      aiMonteCarlo: config.gauntlet.aiMonteCarlo,
+    };
+    if (
+      opts.focalArm === undefined &&
+      opts.focalLauncher === undefined &&
+      opts.focalRecipes === undefined
+    ) {
+      return { adapter: new ForgeSimAdapter(base), focal: undefined };
+    }
+    if (
+      (opts.focalArm !== 'stock' && opts.focalArm !== 'custom') ||
+      opts.focalLauncher === undefined
+    ) {
+      throw invalidInput(
+        'focal execution requires --focal-arm stock|custom and --focal-launcher <jar>',
+      );
+    }
+    const focal = new ForgeFocalAdapter({
+      ...base,
+      arm: opts.focalArm,
+      launcherJar: opts.focalLauncher,
+      recipeFile: opts.focalRecipes,
+    });
+    return { adapter: focal, focal };
+  };
+
+  withFocalOptions(
+    gauntlet
+      .command('enqueue')
+      .description(
+        'Create or extend durable experiments (slot ledger; the worker pool executes them)',
+      )
+      .option('--all', 'enqueue every eligible personal deck in the archive', false)
+      .option('--deck <id>', 'enqueue one deck (deck id, "import:<localKey>", or local key)')
+      .requiredOption('--pack <packId>', 'benchmark pack id (manifest in the packs directory)')
+      .requiredOption('--games <n>', 'target games per archetype (allocation; extendable later)')
+      .option(
+        '--allow-bracket-mismatch',
+        'enqueue decks whose label mismatches the pack bracket',
+        false,
+      )
+      .option('--allow-draft', 'accept a draft-ruleset audit for eligibility', false)
+      .option('--json', 'machine-readable report on stdout', false),
+  ).action((options) =>
+    runCommand(() => {
+      const opts = options as FocalFlags & {
+        all: boolean;
+        deck?: string;
+        pack: string;
+        games: string;
+        allowBracketMismatch: boolean;
+        allowDraft: boolean;
+        json: boolean;
+      };
+      if (!opts.all && opts.deck === undefined) {
+        throw invalidInput('enqueue needs --all or --deck <id>');
+      }
+      if (
+        opts.all &&
+        (opts.focalArm !== undefined ||
+          opts.focalLauncher !== undefined ||
+          opts.focalRecipes !== undefined)
+      ) {
+        throw invalidInput('focal launcher enqueue requires one explicit --deck, not --all');
+      }
+      const requestedGames = Number.parseInt(opts.games, 10);
+      if (!Number.isInteger(requestedGames) || requestedGames <= 0) {
+        throw invalidInput(`--games must be a positive integer, got "${opts.games}"`);
+      }
+      // Ragged seat-cycle groups produce tiny engine batches whose per-batch
+      // JVM boot cost dominates wall time; align the allocation to the
+      // 24-permutation cycle and say so.
+      const targetGames = nextSeatCycleCount(requestedGames);
+      if (targetGames !== requestedGames) {
+        diagnostic(
+          `--games ${String(requestedGames)} rounded up to ${String(targetGames)} per archetype: a multiple of the 24-seat permutation cycle keeps engine batches full`,
+        );
+      }
+      const config = loadConfig(program.opts<{ db?: string }>().db);
+      if (!config.gauntlet.enabled) {
+        throw providerBlocked(
+          'GAUNTLET_ENABLED=false: simulation runs the pinned engine locally; set GAUNTLET_ENABLED=true to allow it',
+        );
+      }
+      const manifestPath = path.join(config.gauntlet.packsDir, `${opts.pack}.json`);
+      const manifestOutcome = readPackManifest(manifestPath);
+      if ('error' in manifestOutcome) {
+        throw invalidInput(`pack "${opts.pack}": ${manifestOutcome.error}`);
+      }
+      if (manifestOutcome.manifest.seatPolicy !== 'trial-balanced-24-v2') {
+        throw invalidInput(
+          `pack "${opts.pack}" uses legacy seat policy "${manifestOutcome.manifest.seatPolicy}"; enqueue needs a trial-balanced-24-v2 pack`,
+        );
+      }
+      const handle = openDatabase(config.databasePath);
+      try {
+        const loaded = loadRuleset(config.rulesetsDir, config.rulesetId);
+        if (!loaded.verified && !opts.allowDraft) {
           throw invalidInput(
-            `pack "${opts.pack}" uses legacy seat policy "${manifestOutcome.manifest.seatPolicy}"; enqueue needs a trial-balanced-24-v2 pack`,
+            `ruleset "${loaded.ruleset.id}" is a ${loaded.ruleset.status} ruleset awaiting human review; pass --allow-draft to proceed anyway`,
           );
         }
-        const handle = openDatabase(config.databasePath);
-        try {
-          const loaded = loadRuleset(config.rulesetsDir, config.rulesetId);
-          if (!loaded.verified && !opts.allowDraft) {
-            throw invalidInput(
-              `ruleset "${loaded.ruleset.id}" is a ${loaded.ruleset.status} ruleset awaiting human review; pass --allow-draft to proceed anyway`,
+        const { adapter, focal: focalAdapter } = configureAdapter(config, opts);
+        const binding = focalAdapter?.focalExecution;
+        const adapterVersion = binding?.adapterVersion ?? SIMULATION_ADAPTER_VERSION;
+        const pilotProfile = binding?.pilotProfile ?? (config.gauntlet.aiProfile || 'default');
+        const candidates = opts.all
+          ? listDecks(handle.db).filter((deck) => deck.currentRevisionId !== null)
+          : [resolveDeckRow(handle, opts.deck ?? '')].filter(
+              (row): row is NonNullable<typeof row> => row !== null,
             );
-          }
-          const adapter = new ForgeSimAdapter({
-            forgeHome: config.gauntlet.forgeHome || undefined,
-            forgeJar: config.gauntlet.forgeJar || undefined,
-            memoryMb: config.gauntlet.memoryMb,
-            activeProcessors: config.gauntlet.forgeActiveProcessors || undefined,
-            aiProfile: config.gauntlet.aiProfile || undefined,
-            aiMonteCarlo: config.gauntlet.aiMonteCarlo,
-          });
-          const candidates = opts.all
-            ? listDecks(handle.db).filter((deck) => deck.currentRevisionId !== null)
-            : [resolveDeckRow(handle, opts.deck ?? '')].filter(
-                (row): row is NonNullable<typeof row> => row !== null,
-              );
-          if (candidates.length === 0) {
-            throw invalidInput(`deck not found: ${opts.deck ?? '(no candidates)'}`);
-          }
-          registerBenchmarkPack(handle.db, {
-            id: manifestOutcome.manifest.packId,
-            name: manifestOutcome.manifest.name,
-            digest: manifestOutcome.digest,
-            seatPolicy: manifestOutcome.manifest.seatPolicy,
-            createdAt: new Date().toISOString(),
-            scenarios: manifestOutcome.manifest.scenarios.map((scenario) => ({
-              slug: scenario.slug,
-              archetype: scenario.archetype,
-              opponentDeckIds: scenario.opponents.map((ref) => ref.deckId),
-              opponents: scenario.opponents.map((ref) => ({
-                deckId: ref.deckId,
-                revisionId: ref.revisionId,
-                functionalHash: ref.functionalHash,
-              })),
+        if (candidates.length === 0) {
+          throw invalidInput(`deck not found: ${opts.deck ?? '(no candidates)'}`);
+        }
+        registerBenchmarkPack(handle.db, {
+          id: manifestOutcome.manifest.packId,
+          name: manifestOutcome.manifest.name,
+          digest: manifestOutcome.digest,
+          seatPolicy: manifestOutcome.manifest.seatPolicy,
+          createdAt: new Date().toISOString(),
+          scenarios: manifestOutcome.manifest.scenarios.map((scenario) => ({
+            slug: scenario.slug,
+            archetype: scenario.archetype,
+            opponentDeckIds: scenario.opponents.map((ref) => ref.deckId),
+            opponents: scenario.opponents.map((ref) => ({
+              deckId: ref.deckId,
+              revisionId: ref.revisionId,
+              functionalHash: ref.functionalHash,
             })),
-          });
-          const scenarios = listBenchmarkScenarios(handle.db, manifestOutcome.manifest.packId);
-          const now = new Date().toISOString();
-          const rulesProfile = {
-            rulesetId: loaded.ruleset.id,
-            rulesetDigest: loaded.ruleset.digest,
-            rulesetStatus: loaded.ruleset.status,
-            allowDraft: opts.allowDraft,
-          };
-          const enqueued: Array<Record<string, unknown>> = [];
-          const skipped: Array<Record<string, unknown>> = [];
-          for (const deckRow of candidates) {
-            const decision = evaluateDeckEligibility(
-              handle,
-              deckRow,
-              loaded,
-              manifestOutcome.manifest.bracket,
-              {
-                allowDraft: opts.allowDraft,
-                allowBracketMismatch: opts.allowBracketMismatch,
-                packId: opts.pack,
-              },
-            );
-            if (!decision.ok) {
-              skipped.push({ deckId: deckRow.id, name: deckRow.name, reason: decision.reason });
-              continue;
-            }
-            const focal = loadGauntletDeck(handle.db, deckRow.id);
-            const experimentKey = computeGauntletExperimentKey({
-              packId: manifestOutcome.manifest.packId,
-              packDigest: manifestOutcome.digest,
-              focalFunctionalHash: focal.functionalHash,
-              engineBuild: adapter.engineLocation.jarVersion ?? 'unknown',
-              seatPolicy: manifestOutcome.manifest.seatPolicy,
-              timeLimitPerGameMs: config.gauntlet.timeLimitPerGameMs,
-              rulesProfile,
-              adapterVersion: SIMULATION_ADAPTER_VERSION,
-              pilotProfile: config.gauntlet.aiProfile || 'default',
-              pilotMonteCarlo: config.gauntlet.aiMonteCarlo,
-            });
-            const { experiment, created } = findOrCreateExperiment(handle.db, {
-              packId: manifestOutcome.manifest.packId,
-              packDigest: manifestOutcome.digest,
-              focalDeckId: deckRow.id,
-              focalRevisionId: focal.revisionId,
-              focalFunctionalHash: focal.functionalHash,
-              engineBuild: adapter.engineLocation.jarVersion ?? 'unknown',
-              engineHome: adapter.engineLocation.home,
-              seatPolicy: manifestOutcome.manifest.seatPolicy,
-              timeLimitPerGameMs: config.gauntlet.timeLimitPerGameMs,
-              rulesProfile,
-              adapterVersion: SIMULATION_ADAPTER_VERSION,
-              pilotProfile: config.gauntlet.aiProfile || 'default',
-              pilotMc: config.gauntlet.aiMonteCarlo,
-              experimentKey,
-              targetGamesPerArchetype: targetGames,
-              now,
-            });
-            const slotsInserted = ensureExperimentSlots(handle.db, experiment, scenarios, now);
-            enqueued.push({
-              experimentId: experiment.id,
-              deckId: deckRow.id,
-              deckName: deckRow.name,
-              created,
-              targetGamesPerArchetype: experiment.targetGamesPerArchetype,
-              slotsInserted,
-            });
+          })),
+        });
+        const scenarios = listBenchmarkScenarios(handle.db, manifestOutcome.manifest.packId);
+        const now = new Date().toISOString();
+        const rulesProfile = {
+          rulesetId: loaded.ruleset.id,
+          rulesetDigest: loaded.ruleset.digest,
+          rulesetStatus: loaded.ruleset.status,
+          allowDraft: opts.allowDraft,
+        };
+        const enqueued: Array<Record<string, unknown>> = [];
+        const skipped: Array<Record<string, unknown>> = [];
+        for (const deckRow of candidates) {
+          const decision = evaluateDeckEligibility(
+            handle,
+            deckRow,
+            loaded,
+            manifestOutcome.manifest.bracket,
+            {
+              allowDraft: opts.allowDraft,
+              allowBracketMismatch: opts.allowBracketMismatch,
+              packId: opts.pack,
+            },
+          );
+          if (!decision.ok) {
+            skipped.push({ deckId: deckRow.id, name: deckRow.name, reason: decision.reason });
+            continue;
           }
-          const summary = {
-            schemaVersion: 1,
-            command: 'gauntlet-enqueue',
-            ok: true,
+          const focal = loadGauntletDeck(handle.db, deckRow.id);
+          const experimentKey = computeGauntletExperimentKey({
             packId: manifestOutcome.manifest.packId,
+            packDigest: manifestOutcome.digest,
+            focalFunctionalHash: focal.functionalHash,
+            engineBuild: adapter.engineLocation.jarVersion ?? 'unknown',
+            seatPolicy: manifestOutcome.manifest.seatPolicy,
+            timeLimitPerGameMs: config.gauntlet.timeLimitPerGameMs,
+            rulesProfile,
+            adapterVersion,
+            pilotProfile,
+            pilotMonteCarlo: config.gauntlet.aiMonteCarlo,
+            ...(binding === undefined
+              ? {}
+              : { focalIdentity: { deckId: focal.deckId, revisionId: focal.revisionId } }),
+          });
+          const { experiment, created } = findOrCreateExperiment(handle.db, {
+            packId: manifestOutcome.manifest.packId,
+            packDigest: manifestOutcome.digest,
+            focalDeckId: deckRow.id,
+            focalRevisionId: focal.revisionId,
+            focalFunctionalHash: focal.functionalHash,
+            engineBuild: adapter.engineLocation.jarVersion ?? 'unknown',
+            engineHome: adapter.engineLocation.home,
+            seatPolicy: manifestOutcome.manifest.seatPolicy,
+            timeLimitPerGameMs: config.gauntlet.timeLimitPerGameMs,
+            rulesProfile,
+            adapterVersion,
+            pilotProfile,
+            pilotMc: config.gauntlet.aiMonteCarlo,
+            experimentKey,
             targetGamesPerArchetype: targetGames,
-            enqueued,
-            skipped,
-          };
+            now,
+          });
+          const slotsInserted = ensureExperimentSlots(handle.db, experiment, scenarios, now);
+          enqueued.push({
+            experimentId: experiment.id,
+            deckId: deckRow.id,
+            deckName: deckRow.name,
+            created,
+            targetGamesPerArchetype: experiment.targetGamesPerArchetype,
+            slotsInserted,
+          });
+        }
+        const summary = {
+          schemaVersion: 1,
+          command: 'gauntlet-enqueue',
+          ok: true,
+          packId: manifestOutcome.manifest.packId,
+          targetGamesPerArchetype: targetGames,
+          enqueued,
+          skipped,
+        };
+        if (opts.json) {
+          printJson(summary);
+        } else {
+          const lines = [
+            `Pack ${summary.packId}: target ${String(targetGames)} games/archetype`,
+            ...enqueued.map(
+              (row) =>
+                `  ✓ ${String(row.deckName)} — experiment ${String(row.experimentId).slice(0, 8)} ` +
+                `(target ${String(row.targetGamesPerArchetype)}/archetype, +${String(row.slotsInserted)} slots${row.created ? ', created' : ', extended'})`,
+            ),
+            ...skipped.map((row) => `  ✗ ${String(row.name)} — ${String(row.reason)}`),
+          ];
+          print(lines.join('\n'));
+        }
+        return 0;
+      } finally {
+        closeDatabase(handle);
+      }
+    }),
+  );
+
+  withFocalOptions(
+    gauntlet
+      .command('worker')
+      .description('Run the global experiment worker pool (drains the slot queue, then exits)')
+      .option('--parallel <n>', 'engine-process cap (default GAUNTLET_MAX_PARALLEL_BATCHES)')
+      .option('--batch-size <n>', 'max slots per engine batch (default GAUNTLET_GAMES_PER_BATCH)')
+      .option('--poll <ms>', 'poll interval when the queue is empty (default 5000)')
+      .option('--no-drain', 'keep polling forever instead of exiting on an empty queue')
+      .option('--json', 'machine-readable report on stdout', false),
+  ).action((options) =>
+    runCommand(async () => {
+      const opts = options as FocalFlags & {
+        parallel?: string;
+        batchSize?: string;
+        poll?: string;
+        drain: boolean;
+        json: boolean;
+      };
+      const config = loadConfig(program.opts<{ db?: string }>().db);
+      if (!config.gauntlet.enabled) {
+        throw providerBlocked(
+          'GAUNTLET_ENABLED=false: simulation runs the pinned engine locally; set GAUNTLET_ENABLED=true to allow it',
+        );
+      }
+      let parallel = config.gauntlet.maxParallelBatches;
+      if (opts.parallel !== undefined) {
+        const parsed = Number.parseInt(opts.parallel, 10);
+        if (!Number.isInteger(parsed) || parsed <= 0) {
+          throw invalidInput(`--parallel must be a positive integer, got "${opts.parallel}"`);
+        }
+        parallel = parsed;
+      }
+      let batchSize = config.gauntlet.gamesPerBatch;
+      if (opts.batchSize !== undefined) {
+        const parsed = Number.parseInt(opts.batchSize, 10);
+        if (!Number.isInteger(parsed) || parsed <= 0) {
+          throw invalidInput(`--batch-size must be a positive integer, got "${opts.batchSize}"`);
+        }
+        batchSize = parsed;
+      }
+      let pollIntervalMs = 5_000;
+      if (opts.poll !== undefined) {
+        const parsed = Number.parseInt(opts.poll, 10);
+        if (!Number.isInteger(parsed) || parsed <= 0) {
+          throw invalidInput(`--poll must be a positive integer, got "${opts.poll}"`);
+        }
+        pollIntervalMs = parsed;
+      }
+      const handle = openDatabase(config.databasePath);
+      try {
+        const { adapter, focal } = configureAdapter(config, opts);
+        if (focal !== undefined) {
+          if (opts.batchSize !== undefined && batchSize !== 1) {
+            throw invalidInput('the focal launcher needs --batch-size 1');
+          }
+          batchSize = 1;
+        }
+        const controller = new AbortController();
+        let interrupted = false;
+        const onSignal = (): void => {
+          if (interrupted) {
+            process.exit(130);
+          }
+          interrupted = true;
+          controller.abort();
+        };
+        process.on('SIGINT', onSignal);
+        process.on('SIGTERM', onSignal);
+        try {
+          const pilotProfile =
+            focal?.focalExecution.pilotProfile ?? (config.gauntlet.aiProfile || 'default');
+          const pilotMc = config.gauntlet.aiMonteCarlo;
+          const mismatched = countPilotMismatchedExperiments(handle.db, {
+            profile: pilotProfile,
+            mc: pilotMc,
+            ...(focal === undefined ? {} : { adapterVersion: focal.focalExecution.adapterVersion }),
+          });
+          if (mismatched > 0) {
+            diagnostic(
+              `warning: ${mismatched} active experiment(s) belong to a different AI pilot era ` +
+                `(worker pilot ${pilotProfile}, Monte Carlo ${pilotMc}); ` +
+                'this worker will not drain them',
+            );
+          }
+          focal?.prepare();
+          const result = await runExperimentWorker(handle, adapter, {
+            parallel,
+            batchSize,
+            drain: opts.drain,
+            signal: controller.signal,
+            runDir: config.gauntlet.runsDir,
+            pollIntervalMs,
+            pilotProfile,
+            pilotMc,
+            onWarning: diagnostic,
+          });
           if (opts.json) {
-            printJson(summary);
+            printJson({ schemaVersion: 1, command: 'gauntlet-worker', ok: true, ...result });
           } else {
-            const lines = [
-              `Pack ${summary.packId}: target ${String(targetGames)} games/archetype`,
-              ...enqueued.map(
-                (row) =>
-                  `  ✓ ${String(row.deckName)} — experiment ${String(row.experimentId).slice(0, 8)} ` +
-                  `(target ${String(row.targetGamesPerArchetype)}/archetype, +${String(row.slotsInserted)} slots${row.created ? ', created' : ', extended'})`,
-              ),
-              ...skipped.map((row) => `  ✗ ${String(row.name)} — ${String(row.reason)}`),
-            ];
-            print(lines.join('\n'));
+            print(
+              `worker finished (${result.stoppedBecause}): ${String(result.batchesRun)} batches, ` +
+                `${String(result.slotsRecorded)} slots recorded, ` +
+                `${String(result.slotsRequeued)} requeued, ${String(result.slotsFailed)} failed`,
+            );
           }
           return 0;
         } finally {
-          closeDatabase(handle);
+          process.off('SIGINT', onSignal);
+          process.off('SIGTERM', onSignal);
+          focal?.dispose();
         }
-      }),
-    );
-
-  gauntlet
-    .command('worker')
-    .description('Run the global experiment worker pool (drains the slot queue, then exits)')
-    .option('--parallel <n>', 'engine-process cap (default GAUNTLET_MAX_PARALLEL_BATCHES)')
-    .option('--batch-size <n>', 'max slots per engine batch (default GAUNTLET_GAMES_PER_BATCH)')
-    .option('--poll <ms>', 'poll interval when the queue is empty (default 5000)')
-    .option('--no-drain', 'keep polling forever instead of exiting on an empty queue')
-    .option('--json', 'machine-readable report on stdout', false)
-    .action((options) =>
-      runCommand(async () => {
-        const opts = options as {
-          parallel?: string;
-          batchSize?: string;
-          poll?: string;
-          drain: boolean;
-          json: boolean;
-        };
-        const config = loadConfig(program.opts<{ db?: string }>().db);
-        if (!config.gauntlet.enabled) {
-          throw providerBlocked(
-            'GAUNTLET_ENABLED=false: simulation runs the pinned engine locally; set GAUNTLET_ENABLED=true to allow it',
-          );
-        }
-        let parallel = config.gauntlet.maxParallelBatches;
-        if (opts.parallel !== undefined) {
-          const parsed = Number.parseInt(opts.parallel, 10);
-          if (!Number.isInteger(parsed) || parsed <= 0) {
-            throw invalidInput(`--parallel must be a positive integer, got "${opts.parallel}"`);
-          }
-          parallel = parsed;
-        }
-        let batchSize = config.gauntlet.gamesPerBatch;
-        if (opts.batchSize !== undefined) {
-          const parsed = Number.parseInt(opts.batchSize, 10);
-          if (!Number.isInteger(parsed) || parsed <= 0) {
-            throw invalidInput(`--batch-size must be a positive integer, got "${opts.batchSize}"`);
-          }
-          batchSize = parsed;
-        }
-        let pollIntervalMs = 5_000;
-        if (opts.poll !== undefined) {
-          const parsed = Number.parseInt(opts.poll, 10);
-          if (!Number.isInteger(parsed) || parsed <= 0) {
-            throw invalidInput(`--poll must be a positive integer, got "${opts.poll}"`);
-          }
-          pollIntervalMs = parsed;
-        }
-        const handle = openDatabase(config.databasePath);
-        try {
-          const adapter = new ForgeSimAdapter({
-            forgeHome: config.gauntlet.forgeHome || undefined,
-            forgeJar: config.gauntlet.forgeJar || undefined,
-            memoryMb: config.gauntlet.memoryMb,
-            activeProcessors: config.gauntlet.forgeActiveProcessors || undefined,
-            aiProfile: config.gauntlet.aiProfile || undefined,
-            aiMonteCarlo: config.gauntlet.aiMonteCarlo,
-          });
-          const controller = new AbortController();
-          let interrupted = false;
-          const onSignal = (): void => {
-            if (interrupted) {
-              process.exit(130);
-            }
-            interrupted = true;
-            controller.abort();
-          };
-          process.on('SIGINT', onSignal);
-          try {
-            const pilotProfile = config.gauntlet.aiProfile || 'default';
-            const pilotMc = config.gauntlet.aiMonteCarlo;
-            const mismatched = countPilotMismatchedExperiments(handle.db, {
-              profile: pilotProfile,
-              mc: pilotMc,
-            });
-            if (mismatched > 0) {
-              diagnostic(
-                `warning: ${mismatched} active experiment(s) belong to a different AI pilot era ` +
-                  `(stored pilot != FORGE_AI_PROFILE=${pilotProfile || '(default)'} / FORGE_AI_MC=${pilotMc}); ` +
-                  'this worker will not drain them',
-              );
-            }
-            const result = await runExperimentWorker(handle, adapter, {
-              parallel,
-              batchSize,
-              drain: opts.drain,
-              signal: controller.signal,
-              runDir: config.gauntlet.runsDir,
-              pollIntervalMs,
-              pilotProfile,
-              pilotMc,
-            });
-            if (opts.json) {
-              printJson({ schemaVersion: 1, command: 'gauntlet-worker', ok: true, ...result });
-            } else {
-              print(
-                `worker finished (${result.stoppedBecause}): ${String(result.batchesRun)} batches, ` +
-                  `${String(result.slotsRecorded)} slots recorded, ` +
-                  `${String(result.slotsRequeued)} requeued, ${String(result.slotsFailed)} failed`,
-              );
-            }
-            return 0;
-          } finally {
-            process.off('SIGINT', onSignal);
-          }
-        } finally {
-          closeDatabase(handle);
-        }
-      }),
-    );
+      } finally {
+        closeDatabase(handle);
+      }
+    }),
+  );
 
   const requireExperiment = (handle: DatabaseHandle, id: string) => {
     const experiment = getExperiment(handle.db, id);
@@ -1441,5 +1501,6 @@ export function registerGauntlet(program: Command): void {
   registerGauntletBenchmark(program, gauntlet);
   registerGauntletStandings(program, gauntlet);
   registerGauntletEvidence(program, gauntlet);
+  registerGauntletCompare(program, gauntlet);
   registerGauntletExperimentCommands(program, gauntlet);
 }

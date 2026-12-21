@@ -1,4 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import type {
   RunBatchRequest,
   BatchRunResult,
@@ -8,7 +11,11 @@ import type {
 import type { SimulationEngineAdapter } from './adapter.js';
 import type { DeckForgeValidation } from './cardsfolder.js';
 import type { ParsedSimOutput } from './consoleParser.js';
-import { runExperimentWorker } from './experimentWorker.js';
+import {
+  isTransientDbError,
+  runExperimentWorker,
+  startLeaseHeartbeat,
+} from './experimentWorker.js';
 import {
   claimNextBatch,
   closeDatabase,
@@ -19,6 +26,7 @@ import {
   ensureExperimentSlots,
   findOrCreateExperiment,
   getExperiment,
+  heartbeatLease,
   listBenchmarkScenarios,
   openDatabase,
   reapExpiredLeases,
@@ -43,6 +51,8 @@ interface SeedOptions {
   target: number;
   /** Distinguishes packs when a test seeds more than one experiment. */
   digestSuffix?: string;
+  binding?: { adapterVersion: string; pilotProfile: string };
+  opponents?: Array<{ deckId: string; revisionId: string; functionalHash: string }>;
 }
 
 function seedArchive(handle: DatabaseHandle): void {
@@ -116,15 +126,18 @@ function seedArchive(handle: DatabaseHandle): void {
 }
 
 function seedExperiment(handle: DatabaseHandle, options: SeedOptions): string {
-  const scenarios = Array.from({ length: options.scenarioCount }, (_, index) => ({
-    slug: `scenario-${String(index)}`,
-    archetype: 'aggro',
-    opponentDeckIds: OPPONENTS,
-    opponents: OPPONENTS.map((deckId) => ({
+  const opponents =
+    options.opponents ??
+    OPPONENTS.map((deckId) => ({
       deckId,
       revisionId: `rev-${deckId}`,
       functionalHash: OPP_HASH,
-    })),
+    }));
+  const scenarios = Array.from({ length: options.scenarioCount }, (_, index) => ({
+    slug: `scenario-${String(index)}`,
+    archetype: 'aggro',
+    opponentDeckIds: opponents.map(({ deckId }) => deckId),
+    opponents,
   }));
   const pack = registerBenchmarkPack(handle.db, {
     id: `pack-worker-${String(options.scenarioCount)}x${String(options.target)}${options.digestSuffix ?? ''}`,
@@ -134,6 +147,10 @@ function seedExperiment(handle: DatabaseHandle, options: SeedOptions): string {
     createdAt: '2026-01-01T00:00:00Z',
     scenarios,
   });
+  const { pilotProfile, adapterVersion } = options.binding ?? {
+    pilotProfile: 'default',
+    adapterVersion: '1',
+  };
   const { experiment } = findOrCreateExperiment(handle.db, {
     packId: pack.id,
     packDigest: pack.digest,
@@ -145,8 +162,8 @@ function seedExperiment(handle: DatabaseHandle, options: SeedOptions): string {
     seatPolicy: TRIAL_BALANCED_24_SEAT_POLICY,
     timeLimitPerGameMs: 120_000,
     rulesProfile: {},
-    adapterVersion: '1',
-    pilotProfile: 'default',
+    adapterVersion,
+    pilotProfile,
     pilotMc: 'off',
     experimentKey: computeGauntletExperimentKey({
       packId: pack.id,
@@ -156,8 +173,8 @@ function seedExperiment(handle: DatabaseHandle, options: SeedOptions): string {
       seatPolicy: TRIAL_BALANCED_24_SEAT_POLICY,
       timeLimitPerGameMs: 120_000,
       rulesProfile: {},
-      adapterVersion: '1',
-      pilotProfile: 'default',
+      adapterVersion,
+      pilotProfile,
       pilotMonteCarlo: 'off',
     }),
     targetGamesPerArchetype: options.target,
@@ -286,6 +303,125 @@ function slotRows(handle: DatabaseHandle): SlotRow[] {
 }
 
 describe('runExperimentWorker', () => {
+  it('only claims the matching focal runtime and stages both revisions of a mirrored deck for every seat', async () => {
+    const handle = openDatabase(':memory:');
+    const runDir = fs.mkdtempSync(path.join(os.tmpdir(), 'companion-worker-binding-'));
+    try {
+      seedArchive(handle);
+      const historical = 'historical-focal';
+      const oldHash = 'c'.repeat(64);
+      handle.sqlite
+        .prepare(
+          `INSERT INTO deck_revisions
+        (id, deck_id, content_hash, functional_hash, printing_hash, observed_at, normalization_version, completeness)
+        SELECT ?, deck_id, 'old-content', ?, 'old-printing', observed_at, normalization_version, completeness
+        FROM deck_revisions WHERE id = ?`,
+        )
+        .run(historical, oldHash, FOCAL_REV);
+      handle.sqlite
+        .prepare(
+          `INSERT INTO deck_cards
+        (id, revision_id, board, quantity, raw_name)
+        SELECT 'old-' || id, ?, board, quantity, CASE WHEN board = 'mainboard' THEN 'Swamp' ELSE raw_name END
+        FROM deck_cards WHERE revision_id = ?`,
+        )
+        .run(historical, FOCAL_REV);
+      const binding = {
+        adapterVersion: 'forge-focal-v1:exact',
+        pilotProfile: 'focal:custom:exact',
+      };
+      seedExperiment(handle, {
+        scenarioCount: 1,
+        target: 4,
+        binding,
+        opponents: [
+          { deckId: FOCAL_ID, revisionId: historical, functionalHash: oldHash },
+          ...OPPONENTS.slice(1).map((deckId) => ({
+            deckId,
+            revisionId: `rev-${deckId}`,
+            functionalHash: OPP_HASH,
+          })),
+        ],
+      });
+      const opts = {
+        parallel: 2,
+        batchSize: 1,
+        runDir,
+        pilotProfile: binding.pilotProfile,
+        pilotMc: 'off',
+      };
+      await expect(
+        runExperimentWorker(handle, workerFakeAdapter(), { ...opts, pilotProfile: 'default' }),
+      ).resolves.toMatchObject({ slotsRecorded: 0 });
+      for (const other of [
+        { ...binding, adapterVersion: 'changed-launcher' },
+        { ...binding, pilotProfile: 'focal:custom:changed-recipes' },
+        { ...binding, pilotProfile: 'focal:stock' },
+      ]) {
+        await expect(
+          runExperimentWorker(
+            handle,
+            { ...workerFakeAdapter(), focalExecution: other },
+            { ...opts, pilotProfile: other.pilotProfile },
+          ),
+        ).resolves.toMatchObject({ slotsRecorded: 0 });
+      }
+      const captured: number[] = [];
+      const adapter = {
+        ...workerFakeAdapter(),
+        focalExecution: binding,
+        async runBatch(request: RunBatchRequest): Promise<BatchRunResult> {
+          const seat = request.focalSeat ?? 0;
+          captured.push(seat);
+          const inputs = request.deckFiles.map((file) =>
+            fs.readFileSync(path.join(request.deckDir, file), 'utf8'),
+          );
+          expect(inputs[seat - 1]).toContain('99 Island');
+          expect(inputs.filter((input) => input.includes('99 Swamp'))).toHaveLength(1);
+          expect(new Set(request.deckFiles).size).toBe(4);
+          expect(request.games).toBe(1);
+          expect(request.timeLimitPerGameMs).toBe(120_000);
+          return {
+            parsed: {
+              engineBuild: 'test-engine',
+              games: [],
+              unsupportedCards: [],
+              incompleteBlocks: 0,
+            },
+            exitCode: null,
+            killed: true,
+            slotWatchdogExpired: true,
+            stdout: '',
+            stderr: '',
+            wallMs: 120_000,
+          };
+        },
+      };
+      const result = await runExperimentWorker(handle, adapter, opts);
+      expect(result).toMatchObject({ slotsRecorded: 4, slotsRequeued: 0 });
+      expect(captured.sort()).toEqual([1, 2, 3, 4]);
+      expect(
+        handle.sqlite
+          .prepare(
+            `SELECT DISTINCT outcome, focal_outcome, winner_seat, end_reason, attempts
+        FROM gauntlet_experiment_slots`,
+          )
+          .all(),
+      ).toEqual([
+        {
+          outcome: 'timeout',
+          focal_outcome: 'timeout',
+          winner_seat: null,
+          end_reason: 'watchdog',
+          attempts: 1,
+        },
+      ]);
+    } finally {
+      closeDatabase(handle);
+      fs.rmSync(runDir, { recursive: true, force: true });
+    }
+  });
+
   it('resolves every slot, recording its preassigned seat and rotation provenance', async () => {
     const handle = openDatabase(':memory:');
     try {
@@ -454,9 +590,8 @@ describe('runExperimentWorker', () => {
         }));
         const first = completeBatch(handle.db, {
           leaseId: lease.id,
-          now: '2026-01-01T00:01:00Z',
+          now: '2026-01-01T00:00:59Z',
           results,
-          allSlotIds: slots.map((slot) => slot.id),
           interruptionReason: null,
         });
         expect(first.recorded).toBe(1);
@@ -464,7 +599,6 @@ describe('runExperimentWorker', () => {
           leaseId: lease.id,
           now: '2026-01-01T00:02:00Z',
           results,
-          allSlotIds: slots.map((slot) => slot.id),
           interruptionReason: null,
         });
         expect(second.recorded).toBe(0);
@@ -655,6 +789,198 @@ describe('runExperimentWorker', () => {
       );
       expect(again).toBe(0);
       expect(slotRows(handle)).toHaveLength(4_000);
+    } finally {
+      closeDatabase(handle);
+    }
+  });
+});
+
+describe('lease heartbeat resilience', () => {
+  it('extends a live lease but cannot revive it at its expiry', () => {
+    const handle = openDatabase(':memory:');
+    try {
+      seedArchive(handle);
+      seedExperiment(handle, { scenarioCount: 1, target: 2 });
+      const claimed = claimNextBatch(handle.db, {
+        workerId: 'heartbeat-test',
+        batchSize: 1,
+        now: '2026-01-01T00:00:00Z',
+        leaseTtlMs: 60_000,
+        pilotProfile: 'default',
+        pilotMc: 'off',
+      });
+      const leaseId = claimed?.lease.id;
+      if (leaseId === undefined) {
+        throw new Error('claim failed in test setup');
+      }
+      expect(heartbeatLease(handle.db, leaseId, '2026-01-01T00:00:10Z', 60_000)).toBe(true);
+      expect(heartbeatLease(handle.db, leaseId, '2026-01-01T00:01:10Z', 60_000)).toBe(false);
+      expect(reapExpiredLeases(handle.db, '2026-01-01T00:01:10Z').requeuedSlots).toBe(1);
+    } finally {
+      closeDatabase(handle);
+    }
+  });
+
+  it('keeps ticking and warns through transient heartbeat failures', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
+    const handle = openDatabase(':memory:');
+    try {
+      seedArchive(handle);
+      seedExperiment(handle, { scenarioCount: 1, target: 1 });
+      const claimed = claimNextBatch(handle.db, {
+        workerId: 'heartbeat-test',
+        batchSize: 1,
+        now: '2026-01-01T00:00:00Z',
+        leaseTtlMs: 60_000,
+        pilotProfile: 'default',
+        pilotMc: 'off',
+      });
+      const leaseId = claimed?.lease.id;
+      if (leaseId === undefined) {
+        throw new Error('claim failed in test setup');
+      }
+      // The first two update calls throw (contention), then recover.
+      const busy = (): never => {
+        throw new Error('database is locked');
+      };
+      const update = vi
+        .spyOn(handle.db, 'update')
+        .mockImplementationOnce(busy)
+        .mockImplementationOnce(busy);
+      const warnings: string[] = [];
+      const stopHeartbeat = startLeaseHeartbeat(handle.db, leaseId, {
+        ttlMs: 60_000,
+        intervalMs: 10,
+        now: () => new Date(Date.now()).toISOString(),
+        onWarning: (message) => warnings.push(message),
+      });
+      await vi.advanceTimersByTimeAsync(35);
+      expect(warnings.length).toBe(2);
+      expect(update).toHaveBeenCalledTimes(3);
+      // Complete the lease behind the heartbeat's back: the next tick must
+      // report the lost lease instead of silently extending nothing.
+      const settlement = completeBatch(handle.db, {
+        leaseId,
+        now: new Date().toISOString(),
+        results: [],
+        interruptionReason: 'test teardown',
+      });
+      expect(settlement.requeued).toBe(1);
+      update.mockClear();
+      await vi.advanceTimersByTimeAsync(15);
+      expect(update).toHaveBeenCalledTimes(1);
+      expect(warnings.some((message) => message.includes('no longer active'))).toBe(true);
+      stopHeartbeat();
+    } finally {
+      vi.useRealTimers();
+      closeDatabase(handle);
+    }
+  });
+
+  it('rejects late results after another worker reclaims the slot', () => {
+    const handle = openDatabase(':memory:');
+    try {
+      seedArchive(handle);
+      seedExperiment(handle, { scenarioCount: 1, target: 1 });
+      const options = {
+        workerId: 'lost-lease-test',
+        batchSize: 1,
+        now: '2026-01-01T00:00:00Z',
+        leaseTtlMs: 60_000,
+        pilotProfile: 'default',
+        pilotMc: 'off',
+      };
+      const original = claimNextBatch(handle.db, options);
+      const slot = original?.slots[0];
+      if (original === null || slot === undefined) {
+        throw new Error('claim failed in test setup');
+      }
+      expect(reapExpiredLeases(handle.db, '2026-01-01T01:00:00Z').expiredLeases).toBe(1);
+      const current = claimNextBatch(handle.db, {
+        ...options,
+        workerId: 'replacement-worker',
+        now: '2026-01-01T01:00:00Z',
+      });
+      if (current === null) {
+        throw new Error('reclaim failed in test setup');
+      }
+      expect(current.slots.map((row) => row.id)).toEqual([slot.id]);
+      const delivery = {
+        now: '2026-01-01T01:00:30Z',
+        results: [
+          {
+            slotId: slot.id,
+            outcome: 'win' as const,
+            focalOutcome: 'win' as const,
+            winnerSeat: slot.focalSeat,
+            turns: 5,
+            durationMs: 1000,
+            endReason: 'natural',
+            message: null,
+          },
+        ],
+        interruptionReason: null,
+      };
+      expect(completeBatch(handle.db, { ...delivery, leaseId: original.lease.id })).toMatchObject({
+        leaseLost: true,
+        recorded: 0,
+      });
+      expect(slotRows(handle)[0]).toMatchObject({ state: 'leased', outcome: null, attempts: 2 });
+      expect(completeBatch(handle.db, { ...delivery, leaseId: current.lease.id }).recorded).toBe(1);
+      expect(slotRows(handle)[0]).toMatchObject({ state: 'resolved', outcome: 'win' });
+    } finally {
+      closeDatabase(handle);
+    }
+  });
+});
+
+describe('transient database errors', () => {
+  it('recognizes contention errors and nothing else', () => {
+    expect(isTransientDbError(new Error('SQLITE_BUSY: database is locked'))).toBe(true);
+    expect(isTransientDbError(new Error('database is locked'))).toBe(true);
+    const cause = Object.assign(new Error('wrapped SQLite error'), {
+      code: 'SQLITE_BUSY_SNAPSHOT',
+    });
+    expect(isTransientDbError(new Error('Failed query', { cause }))).toBe(true);
+    expect(isTransientDbError(new Error('no such table: gauntlet_experiments'))).toBe(false);
+    expect(isTransientDbError(new Error('constraint failed'))).toBe(false);
+  });
+
+  it('retries SQLite contention in scheduling and settlement without replaying games', async () => {
+    const handle = openDatabase(':memory:');
+    try {
+      seedArchive(handle);
+      seedExperiment(handle, { scenarioCount: 1, target: 2 });
+      const busy = (): never => {
+        throw Object.assign(new Error('database is locked'), { code: 'SQLITE_BUSY' });
+      };
+      const transaction = vi.spyOn(handle.db, 'transaction').mockImplementationOnce(busy);
+      const adapter = workerFakeAdapter();
+      const runBatch = adapter.runBatch.bind(adapter);
+      vi.spyOn(adapter, 'runBatch').mockImplementationOnce(async (request) => {
+        const result = await runBatch(request);
+        transaction.mockImplementationOnce(busy);
+        return result;
+      });
+      const warnings: string[] = [];
+      const result = await runExperimentWorker(handle, adapter, {
+        parallel: 1,
+        batchSize: 1,
+        runDir: '/tmp/worker-test-busy',
+        pollIntervalMs: 1,
+        pilotProfile: 'default',
+        pilotMc: 'off',
+        onWarning: (message) => warnings.push(message),
+      });
+      expect(result.stoppedBecause).toBe('drained');
+      expect(result.slotsRecorded).toBe(2);
+      expect(adapter.calls).toHaveLength(2);
+      expect(slotRows(handle).map((row) => row.attempts)).toEqual([1, 1]);
+      expect(warnings.some((message) => message.includes('transient database error'))).toBe(true);
+      expect(
+        warnings.some((message) => message.includes('completeBatch hit transient contention')),
+      ).toBe(true);
     } finally {
       closeDatabase(handle);
     }

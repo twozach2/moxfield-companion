@@ -50,9 +50,10 @@ highest-priority `active` experiment with the fewest resolved slots, takes
 the largest pending group of **same seat-order** slots (batching
 same-permutation slots keeps one JVM process per permutation, which is
 what the engine needs), flips them to `leased`, bumps `attempts`, and
-inserts the lease. Concurrent workers therefore never double-run a slot;
-duplicate delivery is a no-op in `completeBatch` (idempotent:
-`leased → resolved` at most once per lease).
+inserts the lease. Only an active, unexpired lease may record results for
+its slots. If a replacement worker reclaims a slot, the original batch
+may still finish computing, but its delivery is discarded. Duplicate
+delivery from a completed lease is a no-op.
 
 ### Worker
 
@@ -64,6 +65,11 @@ unresolved slots with their `interruptionReason` on the slot row; the
 retry budget bounds the damage a systematically broken deck can do.
 `drain` mode exits when nothing is claimable **and** no other worker
 holds an active lease.
+
+A busy SQLite heartbeat logs and tries again at the next tick. The worker
+backs off on transient scheduling contention and retries result writes
+without replaying games. `SIGINT` and `SIGTERM` stop new claims while
+allowing current batches to settle.
 
 Two implementation notes that bit during validation:
 

@@ -217,6 +217,34 @@ describe('experiment key', () => {
     expect(computeGauntletExperimentKey(mcMax)).not.toBe(computeGauntletExperimentKey(base));
   });
 
+  it('pins exact deck and revision IDs only for focal launcher keys', () => {
+    const focal = {
+      ...base,
+      adapterVersion: 'forge-focal-v1:runtime',
+      pilotProfile: 'focal:custom:recipe',
+      focalIdentity: { deckId: 'deck-a', revisionId: 'revision-a' },
+    };
+    const key = computeGauntletExperimentKey(focal);
+    expect(key).not.toBe(
+      computeGauntletExperimentKey({
+        ...focal,
+        focalIdentity: { deckId: 'deck-a', revisionId: 'revision-b' },
+      }),
+    );
+    expect(key).not.toBe(
+      computeGauntletExperimentKey({
+        ...focal,
+        focalIdentity: { deckId: 'deck-b', revisionId: 'revision-a' },
+      }),
+    );
+    expect(computeGauntletExperimentKey(base)).toBe(
+      computeGauntletExperimentKey({
+        ...base,
+        focalIdentity: undefined,
+      }),
+    );
+  });
+
   it('is independent of the requested allocation size', () => {
     // The experiment key intentionally has no gamesPerArchetype input, so an
     // allocation extension cannot fork the identity; assert the shape by

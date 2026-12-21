@@ -1,5 +1,5 @@
 import { eq, sql } from 'drizzle-orm';
-import { newId, trialBalanced24SeatOrder } from '@moxfield-companion/domain';
+import { invalidInput, newId, trialBalanced24SeatOrder } from '@moxfield-companion/domain';
 import type { DbExecutor } from '../db.js';
 import { asExecutor } from '../db.js';
 import type {
@@ -169,7 +169,7 @@ export function listExperiments(db: DbExecutor, limit = 50): GauntletExperimentR
 /** Active experiments whose stored pilot era differs from the given config. */
 export function countPilotMismatchedExperiments(
   db: DbExecutor,
-  pilot: { profile: string; mc: string },
+  pilot: { profile: string; mc: string; adapterVersion?: string },
 ): number {
   const row = db
     .select({ n: sql<number>`count(*)` })
@@ -177,7 +177,8 @@ export function countPilotMismatchedExperiments(
     .where(
       sql`${gauntletExperiments.status} = 'active'
           AND (${gauntletExperiments.pilotProfile} != ${pilot.profile}
-               OR ${gauntletExperiments.pilotMc} != ${pilot.mc})`,
+               OR ${gauntletExperiments.pilotMc} != ${pilot.mc}
+               ${pilot.adapterVersion === undefined ? sql`` : sql`OR ${gauntletExperiments.adapterVersion} != ${pilot.adapterVersion}`})`,
     )
     .get();
   return row?.n ?? 0;
@@ -219,11 +220,12 @@ export function reapExpiredLeases(
 ): { expiredLeases: number; requeuedSlots: number; failedSlots: number } {
   return db.transaction((tx) => {
     const executor = asExecutor(tx);
+    const cutoff = new Date(now).toISOString();
     const expired = executor
       .select()
       .from(gauntletBatchLeases)
       .where(
-        sql`${gauntletBatchLeases.state} = 'active' AND ${gauntletBatchLeases.expiresAt} < ${now}`,
+        sql`${gauntletBatchLeases.state} = 'active' AND ${gauntletBatchLeases.expiresAt} <= ${cutoff}`,
       )
       .all();
     let requeued = 0;
@@ -291,6 +293,7 @@ export function claimNextBatch(
      * happen by accident. */
     pilotProfile: string;
     pilotMc: string;
+    adapterVersion?: string;
   },
 ): ClaimedBatch | null {
   return db.transaction((tx) => {
@@ -308,6 +311,7 @@ export function claimNextBatch(
         WHERE s.state = 'pending' AND e.status = 'active'
           AND e.pilot_profile = ${options.pilotProfile}
           AND e.pilot_mc = ${options.pilotMc}
+          ${options.adapterVersion === undefined ? sql`` : sql`AND e.adapter_version = ${options.adapterVersion}`}
         GROUP BY s.experiment_id, s.scenario_id, s.seat_order_json
         ORDER BY e.priority DESC,
           (SELECT COUNT(*) FROM gauntlet_experiment_slots r
@@ -377,14 +381,21 @@ export function heartbeatLease(
   leaseId: string,
   now: string,
   leaseTtlMs: number,
-): void {
-  db.update(gauntletBatchLeases)
+): boolean {
+  const cutoff = new Date(now).toISOString();
+  const updated = db
+    .update(gauntletBatchLeases)
     .set({
       heartbeatAt: now,
       expiresAt: new Date(Date.parse(now) + leaseTtlMs).toISOString(),
     })
-    .where(sql`${gauntletBatchLeases.id} = ${leaseId} AND ${gauntletBatchLeases.state} = 'active'`)
+    .where(
+      sql`${gauntletBatchLeases.id} = ${leaseId} AND ${gauntletBatchLeases.state} = 'active'
+        AND ${gauntletBatchLeases.expiresAt} > ${cutoff}`,
+    )
     .run();
+  // An expired lease cannot be revived, even before the reaper sees it.
+  return updated.changes > 0;
 }
 
 export interface SlotResult {
@@ -403,13 +414,12 @@ export interface CompleteBatchInput {
   now: string;
   /** Terminal results in engine play order; missing slot ids are unfinished. */
   results: SlotResult[];
-  /** All slot ids the lease covered, for idempotent reconciliation. */
-  allSlotIds: string[];
   /** Why unresolved slots exist (crash/watchdog); they requeue for retry. */
   interruptionReason: string | null;
 }
 
 export interface CompleteBatchOutcome {
+  leaseLost: boolean;
   recorded: number;
   duplicates: number;
   requeued: number;
@@ -417,17 +427,38 @@ export interface CompleteBatchOutcome {
 }
 
 /**
- * Idempotently complete a batch: each slot transitions leased → resolved at
- * most once (a duplicate delivery is a no-op), while unfinished slots
- * requeue for retry until the budget is spent. The lease closes as
- * completed regardless — the SLOTS own the truth.
+ * Only an active, unexpired lease may settle the slots listed on that
+ * lease. A late delivery must not touch slots claimed by a newer lease.
+ * Duplicate deliveries are no-ops; unfinished slots requeue until the
+ * retry budget is spent.
  */
 export function completeBatch(db: DbExecutor, input: CompleteBatchInput): CompleteBatchOutcome {
   return db.transaction((tx) => {
     const executor = asExecutor(tx);
+    const lease = executor
+      .select()
+      .from(gauntletBatchLeases)
+      .where(eq(gauntletBatchLeases.id, input.leaseId))
+      .get();
+    if (lease?.state === 'completed') {
+      return {
+        leaseLost: false,
+        recorded: 0,
+        duplicates: input.results.length,
+        requeued: 0,
+        failed: 0,
+      };
+    }
+    if (lease?.state !== 'active' || lease.expiresAt <= new Date(input.now).toISOString()) {
+      return { leaseLost: true, recorded: 0, duplicates: 0, requeued: 0, failed: 0 };
+    }
+    const ownedSlots = new Set(JSON.parse(lease.slotIdsJson) as string[]);
     let recorded = 0;
     let duplicates = 0;
     for (const result of input.results) {
+      if (!ownedSlots.has(result.slotId)) {
+        throw invalidInput(`slot ${result.slotId} is not covered by lease ${input.leaseId}`);
+      }
       const updated = executor
         .update(gauntletExperimentSlots)
         .set({
@@ -455,37 +486,36 @@ export function completeBatch(db: DbExecutor, input: CompleteBatchInput): Comple
     const resultSet = new Set(input.results.map((result) => result.slotId));
     let requeued = 0;
     let failed = 0;
-    if (input.interruptionReason !== null) {
-      for (const slotId of input.allSlotIds) {
-        if (resultSet.has(slotId)) {
-          continue;
-        }
-        const updated = executor
-          .update(gauntletExperimentSlots)
-          .set({
-            state: sql`CASE WHEN ${gauntletExperimentSlots.attempts} >= ${MAX_SLOT_ATTEMPTS} THEN 'failed' ELSE 'pending' END`,
-            lastError: sql`CASE WHEN ${gauntletExperimentSlots.attempts} >= ${MAX_SLOT_ATTEMPTS}
-              THEN ${'retry budget exhausted: ' + input.interruptionReason}
-              ELSE ${input.interruptionReason} END`,
-          })
-          .where(
-            sql`${gauntletExperimentSlots.id} = ${slotId} AND ${gauntletExperimentSlots.state} = 'leased'`,
-          )
-          .run();
-        if (updated.changes > 0) {
-          const state = executor
-            .select({ state: gauntletExperimentSlots.state })
-            .from(gauntletExperimentSlots)
-            .where(eq(gauntletExperimentSlots.id, slotId))
-            .get()?.state;
-          if (state === 'failed') {
-            failed += 1;
-          } else {
-            requeued += 1;
-          }
+    const reason = input.interruptionReason ?? 'batch returned no terminal result for the slot';
+    for (const slotId of ownedSlots) {
+      if (resultSet.has(slotId)) {
+        continue;
+      }
+      const updated = executor
+        .update(gauntletExperimentSlots)
+        .set({
+          state: sql`CASE WHEN ${gauntletExperimentSlots.attempts} >= ${MAX_SLOT_ATTEMPTS} THEN 'failed' ELSE 'pending' END`,
+          lastError: sql`CASE WHEN ${gauntletExperimentSlots.attempts} >= ${MAX_SLOT_ATTEMPTS}
+              THEN ${'retry budget exhausted: ' + reason}
+              ELSE ${reason} END`,
+        })
+        .where(
+          sql`${gauntletExperimentSlots.id} = ${slotId} AND ${gauntletExperimentSlots.state} = 'leased'`,
+        )
+        .run();
+      if (updated.changes > 0) {
+        const state = executor
+          .select({ state: gauntletExperimentSlots.state })
+          .from(gauntletExperimentSlots)
+          .where(eq(gauntletExperimentSlots.id, slotId))
+          .get()?.state;
+        if (state === 'failed') {
+          failed += 1;
         } else {
-          duplicates += 1;
+          requeued += 1;
         }
+      } else {
+        duplicates += 1;
       }
     }
     executor
@@ -493,7 +523,7 @@ export function completeBatch(db: DbExecutor, input: CompleteBatchInput): Comple
       .set({ state: 'completed', finishedAt: input.now })
       .where(eq(gauntletBatchLeases.id, input.leaseId))
       .run();
-    return { recorded, duplicates, requeued, failed };
+    return { leaseLost: false, recorded, duplicates, requeued, failed };
   });
 }
 
@@ -618,6 +648,30 @@ export function experimentProgress(
       )
       .get()?.n ?? 0;
   return { experiment, slots, outcomes, seatCoverage, resolvedLastHour };
+}
+
+/** Focal outcomes and planned coverage from the common zero-based prefix. */
+export function listExperimentComparisonSlots(
+  db: DbExecutor,
+  experimentId: string,
+  gamesPerScenario: number,
+) {
+  return db
+    .select({
+      scenarioId: gauntletExperimentSlots.scenarioId,
+      slotIndex: gauntletExperimentSlots.slotIndex,
+      focalSeat: gauntletExperimentSlots.focalSeat,
+      seatOrderJson: gauntletExperimentSlots.seatOrderJson,
+      state: gauntletExperimentSlots.state,
+      endReason: gauntletExperimentSlots.endReason,
+      focalOutcome: gauntletExperimentSlots.focalOutcome,
+    })
+    .from(gauntletExperimentSlots)
+    .where(
+      sql`${gauntletExperimentSlots.experimentId} = ${experimentId}
+          AND ${gauntletExperimentSlots.slotIndex} < ${gamesPerScenario}`,
+    )
+    .all();
 }
 
 /** One resolved worker slot shaped like a trial for standings/evidence

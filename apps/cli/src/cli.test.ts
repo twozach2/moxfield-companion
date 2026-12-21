@@ -9,9 +9,20 @@ import type {
   DeckShowReport,
   DeckDiffReport,
 } from '@moxfield-companion/contracts';
+import { gauntletCompareReportSchema } from '@moxfield-companion/contracts';
 import { resetOutputWriters, setOutputWriters } from './io.js';
 import { buildProgram } from './program.js';
-import { closeDatabase, openDatabase } from '@moxfield-companion/storage';
+import {
+  claimNextBatch,
+  closeDatabase,
+  completeBatch,
+  ensureExperimentSlots,
+  findOrCreateExperiment,
+  listBenchmarkScenarios,
+  listDecks,
+  openDatabase,
+  registerBenchmarkPack,
+} from '@moxfield-companion/storage';
 
 const FIXTURE_DIR = path.resolve(import.meta.dirname, '../../../fixtures/synthetic');
 
@@ -74,6 +85,124 @@ async function run(dbPath: string, args: string[]): Promise<RunResult> {
 }
 
 describe('companion CLI (end-to-end, in-process)', () => {
+  it('compares persisted focal slots without the Forge execution gate', async () => {
+    vi.stubEnv('GAUNTLET_ENABLED', 'false');
+    const dbPath = path.join(makeTempDir('mfc-cli-compare-'), 'library.sqlite');
+    const imported = await run(dbPath, [
+      'import',
+      '--manifest',
+      path.join(FIXTURE_DIR, 'manifest.json'),
+    ]);
+    expect(imported.exitCode).toBe(0);
+    const handle = openDatabase(dbPath);
+    const now = '2026-01-01T00:00:00.000Z';
+    const seatPolicy = 'trial-balanced-24-v2';
+    const packId = 'pack-test';
+    const packDigest = 'a'.repeat(64);
+    let ids: string[];
+    try {
+      const focal = listDecks(handle.db)[0];
+      if (!focal?.currentRevisionId) throw new Error('fixture needs a focal revision');
+      const ref = {
+        deckId: focal.id,
+        revisionId: focal.currentRevisionId,
+        functionalHash: 'b'.repeat(64),
+      };
+      registerBenchmarkPack(handle.db, {
+        id: packId,
+        digest: packDigest,
+        name: 'Synthetic pack',
+        seatPolicy,
+        createdAt: now,
+        scenarios: [
+          {
+            slug: 'synthetic',
+            archetype: 'aggro',
+            opponentDeckIds: [ref.deckId, ref.deckId, ref.deckId],
+            opponents: [ref, ref, ref],
+          },
+        ],
+      });
+      const scenarios = listBenchmarkScenarios(handle.db, packId);
+      ids = ['default', 'Hardest'].map((pilotProfile) => {
+        const { experiment } = findOrCreateExperiment(handle.db, {
+          packId,
+          packDigest,
+          seatPolicy,
+          focalDeckId: ref.deckId,
+          focalRevisionId: ref.revisionId,
+          focalFunctionalHash: ref.functionalHash,
+          engineBuild: 'test-engine',
+          engineHome: '/fake',
+          adapterVersion: '1',
+          rulesProfile: {},
+          timeLimitPerGameMs: 120_000,
+          pilotProfile,
+          pilotMc: 'off',
+          now,
+          experimentKey: `test-${pilotProfile}`,
+          targetGamesPerArchetype: 48,
+        });
+        ensureExperimentSlots(handle.db, experiment, scenarios, now);
+        const claim = claimNextBatch(handle.db, {
+          workerId: 'test',
+          batchSize: 2,
+          leaseTtlMs: 60_000,
+          now,
+          pilotProfile,
+          pilotMc: 'off',
+        });
+        if (claim === null || claim.slots.length !== 2) throw new Error('expected two slots');
+        const results = claim.slots.map((slot) => ({
+          slotId: slot.id,
+          outcome: 'win' as const,
+          focalOutcome: pilotProfile === 'default' ? ('loss' as const) : ('win' as const),
+          winnerSeat: pilotProfile === 'default' ? (slot.focalSeat % 4) + 1 : slot.focalSeat,
+          turns: 10,
+          durationMs: 1000,
+          endReason: 'natural',
+          message: null,
+        }));
+        expect(
+          completeBatch(handle.db, {
+            leaseId: claim.lease.id,
+            now,
+            results,
+            interruptionReason: null,
+          }).recorded,
+        ).toBe(2);
+        return experiment.id;
+      });
+    } finally {
+      closeDatabase(handle);
+    }
+    const args = ['gauntlet', 'compare', ...ids, '--games', '24'];
+    const json = await run(dbPath, [...args, '--json']);
+    expect(json.exitCode).toBe(0);
+    const report = gauntletCompareReportSchema.parse(JSON.parse(json.out));
+    // Each lease covered one prefix slot and one later slot. Each engine
+    // game had a winner, but the baseline did not win from the focal seat.
+    expect(report.baseline.coverage).toMatchObject({
+      planned: 24,
+      wins: 0,
+      losses: 1,
+      pending: 23,
+    });
+    expect(report.candidate.coverage).toMatchObject({
+      planned: 24,
+      wins: 1,
+      losses: 0,
+      pending: 23,
+    });
+    expect(report.conditionalOnCompletion).toBe(true);
+    const human = await run(dbPath, args);
+    expect(human.out).toContain('conditional on natural completion');
+    expect(human.out).toContain('not confidence intervals');
+    const invalid = await run(dbPath, ['gauntlet', 'compare', ...ids, '--games', '23']);
+    expect(invalid.exitCode).toBe(2);
+    expect(invalid.err).toContain('positive multiple of 24');
+  });
+
   it('imports a manifest, lists, shows, diffs and exports; exit codes follow the contract', async () => {
     const dir = makeTempDir('mfc-cli-');
     const dbPath = path.join(dir, 'library.sqlite');

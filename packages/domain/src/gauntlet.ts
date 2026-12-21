@@ -201,13 +201,16 @@ export interface GauntletExperimentKeyInput {
    */
   pilotProfile: string;
   pilotMonteCarlo: string;
+  /** Focal launcher eras pin the exact archive subject as well as its functional hash. */
+  focalIdentity?: { deckId: string; revisionId: string };
 }
 
 export function computeGauntletExperimentKey(input: GauntletExperimentKeyInput): string {
   const record = {
     adapterVersion: input.adapterVersion,
     engineBuild: input.engineBuild,
-    experimentKeyVersion: 'v2',
+    experimentKeyVersion: input.focalIdentity === undefined ? 'v2' : 'v3',
+    ...(input.focalIdentity === undefined ? {} : { focalIdentity: input.focalIdentity }),
     focalFunctionalHash: input.focalFunctionalHash,
     packDigest: input.packDigest,
     pilotMonteCarlo: input.pilotMonteCarlo,

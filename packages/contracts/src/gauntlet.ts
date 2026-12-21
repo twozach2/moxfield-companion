@@ -1,6 +1,29 @@
 import { z } from 'zod';
 import { REPORT_SCHEMA_VERSION } from './version.js';
 
+export const forgeFocalResultSchema = z.strictObject({
+  focalSeat: z.number().int().min(1).max(4),
+  arm: z.enum(['stock', 'custom']),
+  policy: z.enum([
+    'forge-default',
+    'reviewed-combo-plans-v3',
+    'mana-loop-reducers-v8',
+    'library-recast-v7',
+    'mana-and-recast-v8',
+    'persist-mill-v9',
+    'persist-assembly-v10',
+    'life-recast-payoff-v11',
+    'sacrifice-drain-v12',
+    'native-payoff-v13',
+  ]),
+  outcome: z.enum(['win', 'loss', 'draw']),
+  winnerSeat: z.number().int().min(0).max(4),
+  turns: z.number().int().nonnegative(),
+  oracleWin: z.boolean(),
+  plans: z.array(z.string().min(1)).max(18),
+  decisions: z.array(z.strictObject({ planId: z.string(), kind: z.string(), card: z.string() })),
+});
+
 /** Shared schema version for gauntlet manifests (GAUNTLET-PLAN.md §6.1). */
 export const PACK_SCHEMA_VERSION = 1;
 
@@ -78,6 +101,8 @@ export type GauntletStandingsReport = z.infer<typeof gauntletStandingsReportSche
 export type DeckMatchup = z.infer<typeof deckMatchupSchema>;
 export type DeckEvidenceExperiment = z.infer<typeof deckEvidenceExperimentSchema>;
 export type GauntletEvidenceReport = z.infer<typeof gauntletEvidenceReportSchema>;
+export type GauntletComparisonCoverage = z.infer<typeof gauntletComparisonCoverageSchema>;
+export type GauntletCompareReport = z.infer<typeof gauntletCompareReportSchema>;
 
 export const gauntletPackSummarySchema = z.strictObject({
   packId: z.string().min(1),
@@ -246,4 +271,66 @@ export const gauntletBenchmarkReportSchema = z.strictObject({
   archetypes: z.array(gauntletArchetypeSummarySchema),
   wallMs: z.number().int().nonnegative(),
   warnings: z.array(z.string()),
+});
+
+const slotCount = z.number().int().nonnegative();
+const proportion = z.number().min(0).max(1);
+const gauntletComparisonCoverageSchema = z.strictObject({
+  planned: slotCount,
+  wins: slotCount,
+  losses: slotCount,
+  draws: slotCount,
+  timeouts: slotCount,
+  errors: slotCount,
+  failed: slotCount,
+  pending: slotCount,
+  leased: slotCount,
+  missing: slotCount,
+  naturalCompletions: slotCount,
+  observedWinRate: proportion.nullable(),
+  /** Best/worst possible rates across the allocation, not a confidence interval. */
+  missingOutcomeBounds: z.strictObject({ lower: proportion, upper: proportion }),
+});
+
+const gauntletComparisonArmSchema = z.strictObject({
+  experimentId: z.string(),
+  experimentKey: z.string(),
+  pilotProfile: z.string(),
+  pilotMc: z.string(),
+  coverage: gauntletComparisonCoverageSchema,
+  scenarios: z.array(
+    z.strictObject({
+      scenarioId: z.string(),
+      slug: z.string(),
+      coverage: gauntletComparisonCoverageSchema,
+      seats: z.array(
+        z.strictObject({
+          focalSeat: z.number().int().min(1).max(4),
+          coverage: gauntletComparisonCoverageSchema,
+        }),
+      ),
+    }),
+  ),
+});
+
+export const gauntletCompareReportSchema = z.strictObject({
+  schemaVersion: z.literal(REPORT_SCHEMA_VERSION),
+  command: z.literal('gauntlet-compare'),
+  ok: z.literal(true),
+  gamesPerScenario: z.number().int().positive().multipleOf(24),
+  packId: z.string(),
+  packDigest: z.string(),
+  focalDeckId: z.string(),
+  focalRevisionId: z.string(),
+  focalFunctionalHash: z.string(),
+  engineBuild: z.string(),
+  adapterVersion: z.string(),
+  seatPolicy: z.literal('trial-balanced-24-v2'),
+  timeLimitPerGameMs: z.number().int().positive().nullable(),
+  rulesProfile: z.record(z.string(), z.unknown()),
+  baseline: gauntletComparisonArmSchema,
+  candidate: gauntletComparisonArmSchema,
+  /** Candidate minus baseline, descriptive only; no pairing by trial index. */
+  observedWinRateDelta: z.number().min(-1).max(1).nullable(),
+  conditionalOnCompletion: z.boolean(),
 });

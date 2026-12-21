@@ -127,8 +127,11 @@ interface ArchetypeAggregate {
 
 /** Stage one deck's Forge file into a directory; exported for the
  * experiment worker, which stages each experiment's decks once. */
-export function stageDeckFile(deck: GauntletDeckInput, dir: string): StagedDeck {
-  const fileName = sanitizeDeckFileName(deck.name);
+export function stageDeckFile(
+  deck: GauntletDeckInput,
+  dir: string,
+  fileName = sanitizeDeckFileName(deck.name),
+): StagedDeck {
   const content = toForgeDeckContent(deck.name, deck.slots);
   fs.writeFileSync(path.join(dir, fileName), content, 'utf8');
   return { fileName, input: deck };

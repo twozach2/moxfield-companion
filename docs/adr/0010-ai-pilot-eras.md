@@ -13,8 +13,9 @@ The full-collection drain (~41k resolved games) measured each deck playing
 with Forge's default AI pilot in every seat. `docs/AI.md` in the pinned
 build admits the AI is "pretty bad for most combo decks", and the bottom
 cluster of the win-rate table (Thrasios/Silas ~3.9%, Tameshi ~6.7%,
-Toph ~7.7%) is dominated by combo decks — decks whose play patterns the
-default pilot demonstrably cannot execute. The smoke tests also surfaced
+Toph ~7.7%) is dominated by combo decks. That pattern motivates testing
+pilot skill; the win rates alone do not establish why those decks lost.
+The smoke tests also surfaced
 that the pinned engine ships stronger built-in options: six AI profiles in
 `res/ai/` (`-a <profile>` per seat, e.g. `Hardest`) and a flat
 Monte-Carlo search refinement (`-mc on|max`).
@@ -62,7 +63,8 @@ the slot ledger refuses to mix eras.
    `buildSimArgs(request, pilot?)` appends `-a <profile>` once per seat
    (deck order) and `-mc <level>` only when configured. The default pilot
    configuration appends nothing — byte-identical arguments to the
-   pre-era behavior, so the default era remains reproducible bit for bit.
+   pre-era behavior. This preserves the settings, not deterministic game
+   replay: the pinned build did not reproduce games given the same seed.
    Profile names must be single alphabetic words (the profile file names
    in `res/ai/`).
 
@@ -78,6 +80,11 @@ the slot ledger refuses to mix eras.
   explicit allocation decision, not a free lunch.
 - The parked default-era drain tail (~3.4k slots) remains resumable: a
   worker started without pilot knobs claims exactly that era.
-- A future combo-aware pilot (engine rebuild or external agent) is just
-  another era — encode it as additional key inputs and it inherits all of
-  this machinery without a migration of evidence semantics.
+- The focal-only Forge launcher uses a new experiment-key version (v3)
+  that pins the exact deck and revision. It stores the common runtime
+  fingerprint in `adapterVersion` and a reserved `focal:` arm and recipe
+  identifier in `pilotProfile`. Claims match both fields, so even a
+  stock worker from before focal support cannot claim these slots.
+  Neither stock v2 keys nor historical evidence need migration.
+- The [pilot evaluation protocol](../gauntlet-pilot-evaluation.md) separates
+  all-seat era comparisons from focal-only pilot validation.

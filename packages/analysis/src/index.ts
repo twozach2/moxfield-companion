@@ -4,3 +4,4 @@ export * from './audit.js';
 export * from './bracket.js';
 export * from './standings.js';
 export * from './deckEvidence.js';
+export * from './gauntletCompare.js';

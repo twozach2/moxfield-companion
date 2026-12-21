@@ -1,0 +1,5 @@
+@persist-mill	fixture:persist-unicorn	Lesser Masticore	Good-Fortune Unicorn	Altar of Dementia
+@persist-mill	fixture:persist-giada	Twilight Shepherd	Giada, Font of Hope	Altar of Dementia
+@persist-mill	fixture:persist-ranger	Putrid Goblin	Juniper Order Ranger	Altar of Dementia
+@persist-mill-tutors	fixture:persist-tutors	Lesser Masticore	Good-Fortune Unicorn	Altar of Dementia
+@persist-mill-tutors	fixture:persist-commander-tutor	Twilight Shepherd	Giada, Font of Hope	Altar of Dementia

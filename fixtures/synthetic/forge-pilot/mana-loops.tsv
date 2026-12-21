@@ -1,0 +1,15 @@
+# ID	producer	untapper	payoff	optional supports
+fixture:basalt	Basalt Monolith	Basalt Monolith	Staff of Domination	Kinnan, Bonder Prodigy
+fixture:freed	Bloom Tender	Freed from the Real	Flamekin Spitfire
+fixture:pemmin	Faeburrow Elder	Pemmin's Aura	Staff of Domination
+fixture:mixed	Bloom Tender	Pemmin's Aura	Flamekin Spitfire
+fixture:basalt-neutral	Basalt Monolith	Basalt Monolith	Staff of Domination
+fixture:grim-neutral	Grim Monolith	Grim Monolith	Staff of Domination	Kinnan, Bonder Prodigy
+fixture:wrong-color	Basalt Monolith	Basalt Monolith	Flamekin Spitfire	Kinnan, Bonder Prodigy
+fixture:repeat	Basalt Monolith	Basalt Monolith	The Great Mound	Kinnan, Bonder Prodigy
+fixture:counter	Basalt Monolith	Basalt Monolith	Walking Ballista	Kinnan, Bonder Prodigy
+fixture:counter-aura	Faeburrow Elder	Freed from the Real	Walking Ballista
+fixture:discount-artifact	Basalt Monolith	Basalt Monolith	Staff of Domination	Forensic Gadgeteer
+fixture:discount-land	Basalt Monolith	Basalt Monolith	Staff of Domination	Blossoming Tortoise;Toph, the First Metalbender
+fixture:discount-not-land	Basalt Monolith	Basalt Monolith	Staff of Domination	Blossoming Tortoise
+fixture:discount-ballista	Basalt Monolith	Basalt Monolith	Walking Ballista	Forensic Gadgeteer

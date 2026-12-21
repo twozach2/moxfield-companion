@@ -26,8 +26,8 @@ export function loadGauntletDeck(
     throw incompleteData(`deck "${deck.name}" has no committed revision to simulate`);
   }
   const revision = getRevision(db, resolvedRevisionId);
-  if (!revision) {
-    throw notFound(`revision not found: ${resolvedRevisionId}`);
+  if (!revision || revision.deckId !== deck.id) {
+    throw notFound(`revision ${resolvedRevisionId} not found for deck ${deck.id}`);
   }
   // A simulated game plays commanders + mainboard only; sideboard and
   // maybeboard slots are archive data and must never reach the engine.
