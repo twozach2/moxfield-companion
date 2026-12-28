@@ -398,6 +398,164 @@ describe('computeStandings', () => {
     }
   });
 
+  it('attributes opponent appearances only from natural global sources (VAL-ACC-006)', () => {
+    // Repeated opponent seats [focal, a, a, b]: a natural known-winner
+    // result attributes every occupied opponent seat once, while censored
+    // and otherwise non-natural sources attribute nobody — even when the
+    // raw outcome still looks like a resolved win or draw (ACC-OPPONENT-
+    // CENSORING). The check is independent of focal-seat certainty.
+    const seats = [{ deckId: 'focal' }, { deckId: 'a' }, { deckId: 'a' }, { deckId: 'b' }];
+    const censoredVariants: Array<{
+      label: string;
+      provenance: Partial<StandingTrial>;
+      focalClass: { timeouts: number; errors: number };
+    }> = [
+      {
+        label: 'effective suspect_engine_clock flag',
+        provenance: { qualityFlags: 'legacy_pilot,suspect_engine_clock' },
+        focalClass: { timeouts: 1, errors: 0 },
+      },
+      {
+        label: 'recorded engine_clock end reason',
+        provenance: { endReason: 'engine_clock' },
+        focalClass: { timeouts: 1, errors: 0 },
+      },
+      {
+        label: 'recorded adapter_watchdog end reason',
+        provenance: { endReason: 'adapter_watchdog' },
+        focalClass: { timeouts: 1, errors: 0 },
+      },
+      {
+        label: 'recorded engine_crash end reason',
+        provenance: { endReason: 'engine_crash' },
+        focalClass: { timeouts: 0, errors: 1 },
+      },
+      {
+        label: 'recorded unknown end reason',
+        provenance: { endReason: 'unknown' },
+        focalClass: { timeouts: 0, errors: 1 },
+      },
+    ];
+    for (const variant of censoredVariants) {
+      for (const outcome of ['win', 'draw'] as const) {
+        const standings = computeStandings([
+          trial({
+            seats,
+            outcome,
+            winnerSeat: outcome === 'win' ? 2 : null,
+            ...variant.provenance,
+          }),
+        ]);
+        // The censored source creates exactly one row: the producing focal
+        // cohort's own focal tally. No opponent row exists, because this
+        // censored game is those decks' only exposure in the cohort.
+        expect(standings.map((row) => row.deckId)).toEqual(['focal']);
+        expect(standings[0]?.focal).toEqual({
+          games: 1,
+          wins: 0,
+          losses: 0,
+          draws: 0,
+          ...variant.focalClass,
+        });
+      }
+    }
+    // Raw timeout/error/loss records are not natural sources either: the
+    // defensive raw global loss stays a recorded error, never a loss.
+    for (const [outcome, focalClass] of [
+      ['timeout', { timeouts: 1, errors: 0 }],
+      ['error', { timeouts: 0, errors: 1 }],
+      ['loss', { timeouts: 0, errors: 1 }],
+    ] as const) {
+      const standings = computeStandings([trial({ seats, outcome, winnerSeat: null })]);
+      expect(standings.map((row) => row.deckId)).toEqual(['focal']);
+      expect(standings[0]?.focal).toEqual({
+        games: 1,
+        wins: 0,
+        losses: 0,
+        draws: 0,
+        ...focalClass,
+      });
+    }
+
+    // Natural controls: every occupied opponent seat is one appearance
+    // (repeated seats included), and winning-seat perspective holds even
+    // when only the focal seat is ambiguous (mirror occupancy).
+    const natural = computeStandings([
+      trial({ seats, outcome: 'win', winnerSeat: 2, endReason: 'natural' }),
+    ]);
+    expect(natural.find((row) => row.deckId === 'a')?.opponent).toEqual({
+      games: 2,
+      wins: 1,
+      losses: 1,
+      draws: 0,
+      timeouts: 0,
+      errors: 0,
+    });
+    expect(natural.find((row) => row.deckId === 'b')?.opponent).toEqual({
+      games: 1,
+      wins: 0,
+      losses: 1,
+      draws: 0,
+      timeouts: 0,
+      errors: 0,
+    });
+    const naturalDraw = computeStandings([
+      trial({ seats, outcome: 'draw', winnerSeat: null, endReason: 'natural' }),
+    ]);
+    expect(naturalDraw.find((row) => row.deckId === 'a')?.opponent).toEqual({
+      games: 2,
+      wins: 0,
+      losses: 0,
+      draws: 2,
+      timeouts: 0,
+      errors: 0,
+    });
+    expect(naturalDraw.find((row) => row.deckId === 'b')?.opponent).toEqual({
+      games: 1,
+      wins: 0,
+      losses: 0,
+      draws: 1,
+      timeouts: 0,
+      errors: 0,
+    });
+    const ambiguousFocalSeat = computeStandings([
+      trial({
+        seats: [{ deckId: 'focal' }, { deckId: 'focal' }, { deckId: 'a' }, { deckId: 'b' }],
+        outcome: 'win',
+        winnerSeat: 3,
+        endReason: 'natural',
+      }),
+    ]);
+    expect(ambiguousFocalSeat.find((row) => row.deckId === 'a')?.opponent).toMatchObject({
+      games: 1,
+      wins: 1,
+      losses: 0,
+    });
+    expect(ambiguousFocalSeat.find((row) => row.deckId === 'b')?.opponent).toMatchObject({
+      games: 1,
+      wins: 0,
+      losses: 1,
+    });
+    // Eras that recorded no end reason, and legacy flags without the
+    // suspect clock marker, keep their established natural attribution.
+    for (const provenance of [{}, { endReason: null }, { qualityFlags: 'legacy_pilot' }] as Array<
+      Partial<StandingTrial>
+    >) {
+      const legacy = computeStandings([
+        trial({ seats, outcome: 'win', winnerSeat: 2, ...provenance }),
+      ]);
+      expect(legacy.find((row) => row.deckId === 'a')?.opponent).toMatchObject({
+        games: 2,
+        wins: 1,
+        losses: 1,
+      });
+      expect(legacy.find((row) => row.deckId === 'b')?.opponent).toMatchObject({
+        games: 1,
+        losses: 1,
+      });
+    }
+  });
+
   it('keeps recorded censoring provenance out of natural outcomes (VAL-ACC-003)', () => {
     // A legacy clock-suspect "win" (near-cap duration flagged by the
     // effective derivation) is censoring, never a certified natural win.

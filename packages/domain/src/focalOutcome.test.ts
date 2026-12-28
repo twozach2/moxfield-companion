@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { classifyFocalResult, resolveRecordedFocalSeat } from './focalOutcome.js';
+import {
+  classifyFocalResult,
+  isNaturalSourceRecord,
+  resolveRecordedFocalSeat,
+} from './focalOutcome.js';
 
 const FOUR_SEATS = [
   { deckId: 'focal' },
@@ -245,5 +249,42 @@ describe('resolveRecordedFocalSeat', () => {
   it('returns null when the focal deck is absent from the seat table', () => {
     expect(resolveRecordedFocalSeat(null, 'ghost', FOUR_SEATS)).toBe(null);
     expect(resolveRecordedFocalSeat(null, 'focal', [])).toBe(null);
+  });
+});
+
+describe('isNaturalSourceRecord', () => {
+  it('accepts natural and unrecorded-era win/draw sources regardless of seats', () => {
+    expect(isNaturalSourceRecord({ outcome: 'win', endReason: 'natural' })).toBe(true);
+    expect(isNaturalSourceRecord({ outcome: 'draw', endReason: 'natural' })).toBe(true);
+    // Eras that recorded no end reason (absent or null provenance) keep
+    // their established natural attribution.
+    expect(isNaturalSourceRecord({ outcome: 'win' })).toBe(true);
+    expect(isNaturalSourceRecord({ outcome: 'draw', endReason: null })).toBe(true);
+  });
+
+  it('rejects recorded clock/watchdog censoring and the effective suspect flag', () => {
+    expect(isNaturalSourceRecord({ outcome: 'win', endReason: 'engine_clock' })).toBe(false);
+    expect(isNaturalSourceRecord({ outcome: 'win', endReason: 'adapter_watchdog' })).toBe(false);
+    expect(
+      isNaturalSourceRecord({ outcome: 'draw', qualityFlags: 'legacy_pilot,suspect_engine_clock' }),
+    ).toBe(false);
+    // The flag disqualifies even an explicitly natural-looking ending.
+    expect(
+      isNaturalSourceRecord({
+        outcome: 'win',
+        endReason: 'natural',
+        qualityFlags: 'suspect_engine_clock',
+      }),
+    ).toBe(false);
+  });
+
+  it('rejects other non-natural endings and non-natural raw outcome classes', () => {
+    expect(isNaturalSourceRecord({ outcome: 'win', endReason: 'engine_crash' })).toBe(false);
+    expect(isNaturalSourceRecord({ outcome: 'draw', endReason: 'unknown' })).toBe(false);
+    // Raw timeout/error/loss records are never natural sources; raw global
+    // loss is the recorded-error class under the existing ledger semantics.
+    expect(isNaturalSourceRecord({ outcome: 'timeout', endReason: 'natural' })).toBe(false);
+    expect(isNaturalSourceRecord({ outcome: 'error', endReason: 'natural' })).toBe(false);
+    expect(isNaturalSourceRecord({ outcome: 'loss' })).toBe(false);
   });
 });

@@ -524,10 +524,56 @@ describe('persisted contract Fixture A (N=24)', () => {
     expect(emberCertified?.focalRevisionId).toBe(evidenceReport.currentRevisionId);
     expect(emberCertified?.engineBuild).toBe('test-engine');
     expect(emberCertified?.pilotProfile).toBe('default');
-    const emberHistorical = standingsReport.standings.find(
-      (row) => row.deckId === fixture.emberId && row.evidenceClass === 'historical_pilot',
+
+    // The cold near-cap historical "win" (winner seat 3, 120100 ms) is
+    // effective suspect_engine_clock censoring: it creates no natural
+    // opponent counters, so no historical row exists for the decks that
+    // rode in that pod — the legacy trial was their only appearance there.
+    // Its three opponent seats (ember twice, tide once) are never credited.
+    const historicalRows = standingsReport.standings.filter(
+      (row) => row.evidenceClass === 'historical_pilot',
     );
-    expect(emberHistorical?.engineBuild).toBe('legacy-engine');
+    expect(historicalRows.map((row) => row.deckId)).toEqual([fixture.focalId]);
+    expect(historicalRows[0]?.focal).toMatchObject({ games: 1, wins: 0, timeouts: 1 });
+
+    // Certified natural appearances: each natural certified slot exposes
+    // every occupied opponent seat once — ember twice per pod (repeated
+    // seat), tide once — while the watchdog timeout and the engine-crash
+    // recorded error expose nobody. Both arms settle four natural slots
+    // (2 raw wins + 1 derived loss + 1 draw, or 3 wins + 1 draw), so each
+    // arm shows ember 8 appearances (2 draws from the natural draw) and
+    // tide 4 (1 draw); wins/losses split by which seat won each game.
+    const certifiedOpponentRows = standingsReport.standings.filter(
+      (row) => row.evidenceClass === 'certified' && row.deckId !== fixture.focalId,
+    );
+    expect(certifiedOpponentRows.map((row) => row.deckId).sort()).toEqual(
+      [fixture.emberId, fixture.emberId, fixture.tideId, fixture.tideId].sort(),
+    );
+    for (const row of certifiedOpponentRows) {
+      expect(row.opponent).toEqual({
+        games: row.opponent.wins + row.opponent.losses + row.opponent.draws,
+        wins: row.opponent.wins,
+        losses: row.opponent.losses,
+        draws: row.opponent.draws,
+        timeouts: 0,
+        errors: 0,
+      });
+    }
+    for (const row of certifiedOpponentRows.filter((row) => row.deckId === fixture.emberId)) {
+      expect(row.opponent.games).toBe(8);
+      expect(row.opponent.draws).toBe(2);
+    }
+    for (const row of certifiedOpponentRows.filter((row) => row.deckId === fixture.tideId)) {
+      expect(row.opponent.games).toBe(4);
+      expect(row.opponent.draws).toBe(1);
+    }
+
+    // Human output identifies opponent appearances and the producing-
+    // focal-cohort provenance of every row.
+    const standingsHuman = await runCli(fixture.dbPath, ['gauntlet', 'standings']);
+    expect(standingsHuman.exitCode).toBe(0);
+    expect(standingsHuman.out).toContain('as opponent (appearances, not focal games):');
+    expect(standingsHuman.out).toContain("deck's appearances never carry its own revision");
   });
 
   it('removing one pending row changes absent rows only (VAL-ACC-005)', async () => {

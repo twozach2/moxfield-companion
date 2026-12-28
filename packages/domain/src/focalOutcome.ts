@@ -51,6 +51,54 @@ export function hasQualityFlag(qualityFlags: string | null | undefined, flag: st
 }
 
 /**
+ * Recorded/effective clock censoring on one source row, independent of any
+ * seat perspective: the adapter-watchdog and engine-clock end reasons and
+ * the effective legacy suspect flag document the same forced clock ending.
+ * Censoring provenance stays out of natural outcomes in every perspective.
+ */
+function hasCensoringProvenance(record: {
+  endReason?: string | null;
+  qualityFlags?: string | null;
+}): boolean {
+  return (
+    record.endReason === 'engine_clock' ||
+    record.endReason === 'adapter_watchdog' ||
+    hasQualityFlag(record.qualityFlags, 'suspect_engine_clock')
+  );
+}
+
+/**
+ * Whether one recorded source row is itself a natural global win/draw —
+ * the gate for attributing opponent-seat appearances (VAL-ACC-006).
+ *
+ * Deliberately independent of focal-seat certainty: a natural win whose
+ * focal seat is unknown or ambiguous still attributes opponents from the
+ * recorded winning seat. What does disqualify attribution is the source's
+ * own provenance: recorded engine_clock/adapter_watchdog censoring, the
+ * effective suspect_engine_clock flag, any other recorded non-natural
+ * ending (engine_crash, unknown), and raw timeout/error/loss records
+ * (raw global `loss` is the recorded-error class) are evidence for nobody
+ * and never create natural opponent appearances.
+ */
+export function isNaturalSourceRecord(record: {
+  outcome: string;
+  endReason?: string | null;
+  qualityFlags?: string | null;
+}): boolean {
+  if (hasCensoringProvenance(record)) return false;
+  // A recorded end reason must establish a natural ending; eras that
+  // recorded none (null/undefined) keep their established attribution.
+  if (
+    record.endReason !== null &&
+    record.endReason !== undefined &&
+    record.endReason !== 'natural'
+  ) {
+    return false;
+  }
+  return record.outcome === 'win' || record.outcome === 'draw';
+}
+
+/**
  * Resolves the focal seat from immutable pod provenance. The recorded seat
  * wins when it is a valid 1-based seat of the recorded pod; otherwise the
  * focal deck must occupy exactly one seat. Mirror occupancy (two or more
@@ -97,15 +145,14 @@ export function resolveRecordedFocalSeat(
  * - an unrecognized outcome value is a conservative error.
  */
 export function classifyFocalResult(provenance: FocalTrialProvenance): FocalResultClass {
-  const { outcome, focalOutcome, winnerSeat, endReason, qualityFlags } = provenance;
+  const { outcome, focalOutcome, winnerSeat, endReason } = provenance;
   const focalSeat =
     provenance.focalSeat !== null &&
     Number.isInteger(provenance.focalSeat) &&
     provenance.focalSeat >= 1
       ? provenance.focalSeat
       : null;
-  if (endReason === 'engine_clock' || endReason === 'adapter_watchdog') return 'timeout';
-  if (hasQualityFlag(qualityFlags, 'suspect_engine_clock')) return 'timeout';
+  if (hasCensoringProvenance(provenance)) return 'timeout';
   if (focalOutcome === 'timeout') return 'timeout';
   if (endReason !== null && endReason !== undefined && endReason !== 'natural') return 'error';
   if (outcome === 'timeout') return 'timeout';

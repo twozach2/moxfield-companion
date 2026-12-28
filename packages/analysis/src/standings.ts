@@ -1,6 +1,7 @@
 import {
   compareStrings,
   classifyFocalResult,
+  isNaturalSourceRecord,
   resolveRecordedFocalSeat,
 } from '@moxfield-companion/domain';
 import type { GauntletOutcome } from '@moxfield-companion/contracts';
@@ -16,10 +17,10 @@ import type { GauntletOutcome } from '@moxfield-companion/contracts';
  *   include timeouts and errors; wins/losses/draws come from its own
  *   designed experiment (focal-centric classification).
  * - **as opponent**: the deck rode in someone else's benchmark pod. Only
- *   resolved games contribute (a timeout is evidence for nobody); the
- *   opponent mix was chosen for the focal deck's scenario, so these counts
- *   are supplementary observations and must never be merged into the
- *   focal benchmark score (§3.4).
+ *   natural global results contribute (censoring, errors and timeouts are
+ *   evidence for nobody); the opponent mix was chosen for the focal deck's
+ *   scenario, so these counts are supplementary observations and must
+ *   never be merged into the focal benchmark score (§3.4).
  */
 export interface StandingTrial {
   runId: string;
@@ -128,7 +129,7 @@ function provenanceOf(trial: StandingTrial): CohortProvenance {
 export const PRODUCING_FOCAL_COHORT_PERSPECTIVE = 'producing-focal-cohort' as const;
 
 export interface StandingTally {
-  /** Scheduled slots in this class (focal) or resolved games (opponent). */
+  /** Scheduled slots in this class (focal) or natural appearances (opponent). */
   games: number;
   wins: number;
   losses: number;
@@ -206,7 +207,14 @@ export function computeStandings(trials: StandingTrial[]): DeckStanding[] {
       focal.focal.losses += 1;
     }
 
-    if (trial.outcome !== 'win' && trial.outcome !== 'draw') {
+    // Opponent appearances need a natural global source result, checked
+    // independently of focal-seat certainty (accounting remediation): a
+    // natural win whose focal seat is unknown or ambiguous still
+    // attributes opponents from the recorded winning seat, while recorded
+    // engine-clock/watchdog censoring, the effective suspect flag, other
+    // non-natural endings and raw timeout/error/loss records are evidence
+    // for nobody and never create opponent appearances.
+    if (!isNaturalSourceRecord(trial)) {
       continue;
     }
     if (trial.outcome === 'win' && trial.winnerSeat === null) {

@@ -390,7 +390,7 @@ export const gauntletArchetypeSummarySchema = z.strictObject({
 });
 
 export const standingTallySchema = z.strictObject({
-  /** Scheduled slots (focal) or resolved games participated (opponent). */
+  /** Scheduled slots (focal) or natural appearances in other pods (opponent). */
   games: z.number().int().nonnegative(),
   wins: z.number().int().nonnegative(),
   losses: z.number().int().nonnegative(),
