@@ -47,7 +47,126 @@ const prefix = (focalOutcome: string) =>
     }),
   );
 
+const singleScenario = [{ id: 'scenario-a', slug: 'only' }];
+
+const fixtureSlot = (
+  scenarioId: string,
+  slotIndex: number,
+  patch: Record<string, unknown> = {},
+) => {
+  const order = trialBalanced24SeatOrder(slotIndex);
+  return {
+    scenarioId,
+    slotIndex,
+    focalSeat: order.indexOf(0) + 1,
+    seatOrderJson: JSON.stringify(order),
+    state: 'resolved',
+    endReason: 'natural',
+    focalOutcome: 'win',
+    ...patch,
+  };
+};
+
+/**
+ * The contract's exact Fixture A baseline arm over one scenario:
+ * 2W/1L/1D/1T/1E/1failed/16pending/1leased (K = 4, rate 0.5).
+ */
+const fixtureASlots = () => [
+  fixtureSlot('scenario-a', 0, { focalOutcome: 'win' }),
+  fixtureSlot('scenario-a', 1, { focalOutcome: 'win' }),
+  fixtureSlot('scenario-a', 2, { focalOutcome: 'loss' }),
+  fixtureSlot('scenario-a', 3, { focalOutcome: 'draw' }),
+  fixtureSlot('scenario-a', 4, {
+    endReason: 'adapter_watchdog',
+    state: 'resolved',
+    focalOutcome: 'timeout',
+  }),
+  fixtureSlot('scenario-a', 5, {
+    endReason: 'engine_crash',
+    state: 'resolved',
+    focalOutcome: null,
+  }),
+  fixtureSlot('scenario-a', 6, { state: 'failed', endReason: null, focalOutcome: null }),
+  fixtureSlot('scenario-a', 7, { state: 'leased', endReason: null, focalOutcome: null }),
+  ...Array.from({ length: 16 }, (_, index) =>
+    fixtureSlot('scenario-a', index + 8, { state: 'pending', endReason: null, focalOutcome: null }),
+  ),
+];
+
+/** Fixture A's candidate arm: same allocation, 3W/0L/1D natural record. */
+const fixtureCandidateSlots = () =>
+  fixtureASlots().map((slot) =>
+    slot.slotIndex === 2
+      ? { ...slot, state: 'resolved', endReason: 'natural', focalOutcome: 'win' }
+      : slot,
+  );
+
+const compareFixtureA = (
+  baselineSlots: ReturnType<typeof fixtureASlots>,
+  candidateSlots: ReturnType<typeof fixtureASlots>,
+) =>
+  computeGauntletComparison({
+    gamesPerScenario: 24,
+    scenarios: singleScenario,
+    baseline: { experiment: { ...experiment, targetGamesPerArchetype: 24 }, slots: baselineSlots },
+    candidate: {
+      experiment: { ...candidate, targetGamesPerArchetype: 24 },
+      slots: candidateSlots,
+    },
+  });
+
 describe('computeGauntletComparison', () => {
+  it('contract Fixture A: rates 0.5/0.75, delta +0.25, four natural each (VAL-ACC-009)', () => {
+    const report = compareFixtureA(fixtureASlots(), fixtureCandidateSlots());
+    expect(gauntletCompareReportSchema.parse(report)).toEqual(report);
+    expect(report.baseline.coverage).toMatchObject({
+      planned: 24,
+      wins: 2,
+      losses: 1,
+      draws: 1,
+      timeouts: 1,
+      errors: 1,
+      failed: 1,
+      pending: 16,
+      leased: 1,
+      naturalCompletions: 4,
+      observedWinRate: 0.5,
+      missingOutcomeBounds: { lower: 2 / 24, upper: 22 / 24 },
+    });
+    expect(report.candidate.coverage).toMatchObject({
+      planned: 24,
+      wins: 3,
+      losses: 0,
+      draws: 1,
+      naturalCompletions: 4,
+      observedWinRate: 0.75,
+      missingOutcomeBounds: { lower: 3 / 24, upper: 23 / 24 },
+    });
+    expect(report.observedWinRateDelta).toBe(0.25);
+    expect(report.conditionalOnCompletion).toBe(true);
+  });
+
+  it('rows outside the selected 24-slot prefix never change the comparison', () => {
+    const untouched = compareFixtureA(fixtureASlots(), fixtureCandidateSlots());
+    // Both allocations were extended and extra outcomes landed outside the
+    // selected prefix; the --games 24 comparison must not move.
+    const extendedBaseline = [
+      ...fixtureASlots(),
+      fixtureSlot('scenario-a', 24, { focalOutcome: 'win' }),
+      fixtureSlot('scenario-a', 25, { focalOutcome: 'win' }),
+    ];
+    const extendedCandidate = [
+      ...fixtureCandidateSlots(),
+      fixtureSlot('scenario-a', 24, { focalOutcome: 'loss' }),
+      fixtureSlot('scenario-a', 25, { focalOutcome: 'loss' }),
+    ];
+    const extended = compareFixtureA(extendedBaseline, extendedCandidate);
+    expect(extended).toEqual(untouched);
+    expect(extended.baseline.coverage.wins).toBe(2);
+    expect(extended.candidate.coverage.wins).toBe(3);
+    expect(extended.observedWinRateDelta).toBe(0.25);
+  });
+
   it('only samples the requested scenario prefix and reports equal planned seat coverage', () => {
     const baselineSlots = prefix('loss').map((row) =>
       row.slotIndex % 4 === 0 ? { ...row, focalOutcome: 'win' } : row,

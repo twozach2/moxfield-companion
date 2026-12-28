@@ -12,8 +12,7 @@ import {
   getExperiment,
   listBenchmarkScenarios,
   listExperimentComparisonSlots,
-  migrationsApplied,
-  openDatabase,
+  openDatabaseReadOnly,
 } from '@moxfield-companion/storage';
 import { loadConfig } from '../config.js';
 import { print, printJson, runCommand } from '../io.js';
@@ -85,13 +84,11 @@ export function registerGauntletCompare(program: Command, gauntlet: Command): vo
           throw invalidInput('--games must be a positive multiple of 24 per scenario');
         }
         const config = loadConfig(program.opts<{ db?: string }>().db);
-        const handle = openDatabase(config.databasePath, { migrate: false });
+        // Genuine read-only open: no directory/file creation, no journal
+        // change, no migration, no classification backfill. A missing or
+        // prior-schema archive fails usefully instead of being created.
+        const handle = openDatabaseReadOnly(config.databasePath);
         try {
-          if (!migrationsApplied(handle)) {
-            throw incompleteData(
-              'database must be migrated before comparison; run companion db migrate',
-            );
-          }
           const report = handle.db.transaction((tx) => {
             // Both arms see the same snapshot even while a worker records results.
             const db = asExecutor(tx);

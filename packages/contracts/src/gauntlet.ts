@@ -1,5 +1,10 @@
 import { z } from 'zod';
-import { GAUNTLET_EVIDENCE_REPORT_VERSION, REPORT_SCHEMA_VERSION } from './version.js';
+import {
+  GAUNTLET_EVIDENCE_REPORT_VERSION,
+  GAUNTLET_STANDINGS_REPORT_VERSION,
+  GAUNTLET_STATUS_REPORT_VERSION,
+  REPORT_SCHEMA_VERSION,
+} from './version.js';
 
 /**
  * Gauntlet report contracts.
@@ -19,13 +24,23 @@ import { GAUNTLET_EVIDENCE_REPORT_VERSION, REPORT_SCHEMA_VERSION } from './versi
  * strict consumer could observe (field removal, renaming, or a value-
  * semantics change) must bump the report version deliberately.
  *
- * The coverage/provenance extension of `gauntlet evidence` is such a
- * deliberate change: tallies and matchups carry their full provenance
- * partition, experiments carry planned-versus-natural coverage with
- * explicit null unknowns, and the report declares its own
- * `GAUNTLET_EVIDENCE_REPORT_VERSION = 2` so unrelated reports keep the
- * shared version 1. Null in these fields means unknown/unavailable —
- * never zero and never a wildcard that pools differing provenance.
+ * Three reports have since taken that deliberate path, each with its own
+ * version constant so unrelated reports keep the shared version 1:
+ *
+ * - `gauntlet evidence` (version 2): tallies and matchups carry their
+ *   full provenance partition, experiments carry planned-versus-natural
+ *   coverage with explicit null unknowns.
+ * - `gauntlet status` detail (version 2): the detail report gained a
+ *   verified planned-versus-natural coverage block and `scenarios`
+ *   became the verified registered scenario count (null when the plan
+ *   cannot be verified — never guessed from materialized rows). The
+ *   status list report keeps the shared version 1.
+ * - `gauntlet standings` (version 2): standing rows carry the same full
+ *   provenance partition as evidence plus the explicit
+ *   `provenancePerspective` label naming the producing focal cohort.
+ *
+ * Null in these fields means unknown/unavailable — never zero and never a
+ * wildcard that pools differing provenance.
  */
 
 const forgeFocalDecisionSchema = z.strictObject({
@@ -384,43 +399,12 @@ export const standingTallySchema = z.strictObject({
   errors: z.number().int().nonnegative(),
 });
 
-export const deckStandingSchema = z.strictObject({
-  packId: z.string().min(1),
-  deckId: z.string().min(1),
-  deckName: z.string().min(1),
-  /** Evidence from the deck's own benchmark runs. */
-  focal: standingTallySchema,
-  /** Evidence from riding in other decks' benchmark pods; never merged into focal. */
-  opponent: standingTallySchema,
-  /**
-   * Allocation-independent compatibility identity of the runs behind this
-   * row (engine build, rules profile, seat policy, adapter version); null
-   * for legacy trials recorded before the key existed. Rows never merge
-   * across different keys.
-   */
-  compatibilityKey: z.string().nullable(),
-  /** certified | historical_pilot; null when the run predates the column. */
-  evidenceClass: z.string().nullable(),
-});
-
-export const gauntletStandingsReportSchema = z.strictObject({
-  schemaVersion: z.literal(REPORT_SCHEMA_VERSION),
-  command: z.literal('gauntlet-standings'),
-  ok: z.boolean(),
-  standings: z.array(deckStandingSchema),
-  warnings: z.array(z.string()),
-  /** Trials recorded without a seat-schedule version (legacy pilot rows). */
-  legacyTrials: z.number().int().nonnegative(),
-  /** Trials recorded under a seat-schedule version (certified rows). */
-  certifiedTrials: z.number().int().nonnegative(),
-  /** Legacy trials flagged suspect_engine_clock (near-cap durations under
-   * the pre-classification parser); a subset of the legacy count. */
-  suspectTrials: z.number().int().nonnegative(),
-});
-
-/** Provenance identity of one tally/matchup partition: rows never pool
- * across a difference in any field, and null never pools with a value. */
-const evidenceProvenanceSchema = {
+/** Provenance identity of one tally/standing/matchup partition: rows
+ * never pool across a difference in any field, and null never pools with
+ * a value. On standings rows these fields name the producing focal cohort
+ * (labeled by `provenancePerspective`), never an opponent deck's own
+ * tested identity. */
+export const evidenceProvenanceSchema = {
   /** certified | historical_pilot; null when the run predates the column. */
   evidenceClass: z.string().nullable(),
   /** Compatibility identity; null for legacy trials. */
@@ -436,6 +420,41 @@ const evidenceProvenanceSchema = {
   pilotProfile: z.string().nullable(),
   pilotMc: z.string().nullable(),
 };
+
+export const deckStandingSchema = z.strictObject({
+  ...evidenceProvenanceSchema,
+  /** The pack the producing cohort played in (always known). */
+  packId: z.string().min(1),
+  deckId: z.string().min(1),
+  deckName: z.string().min(1),
+  /** Evidence from the deck's own benchmark runs. */
+  focal: standingTallySchema,
+  /** Evidence from riding in other decks' benchmark pods; never merged into focal. */
+  opponent: standingTallySchema,
+  /**
+   * Marks what the provenance fields identify: the producing focal cohort
+   * that actually played the recorded games. On opponent rows this is the
+   * producing focal cohort's tested revision/runtime/pilot era — never
+   * the opponent deck's own tested revision or qualification.
+   */
+  provenancePerspective: z.literal('producing-focal-cohort'),
+});
+
+export const gauntletStandingsReportSchema = z.strictObject({
+  schemaVersion: z.literal(GAUNTLET_STANDINGS_REPORT_VERSION),
+  command: z.literal('gauntlet-standings'),
+  ok: z.boolean(),
+  standings: z.array(deckStandingSchema),
+  warnings: z.array(z.string()),
+  /** Trials recorded without a seat-schedule version (legacy pilot rows). */
+  legacyTrials: z.number().int().nonnegative(),
+  /** Trials recorded under a seat-schedule version (certified rows). */
+  certifiedTrials: z.number().int().nonnegative(),
+  /** Legacy trials flagged suspect_engine_clock (near-cap durations under
+   * the pre-classification parser); a subset of the legacy count. Derived
+   * nonmutatively for cold rows whose sweep has not run. */
+  suspectTrials: z.number().int().nonnegative(),
+});
 
 export const deckMatchupSchema = z.strictObject({
   /** Deck id occupying another seat in the focal deck's pods. */
@@ -609,7 +628,7 @@ export const gauntletStatusListReportSchema = z.strictObject({
 });
 
 export const gauntletStatusDetailReportSchema = z.strictObject({
-  schemaVersion: z.literal(REPORT_SCHEMA_VERSION),
+  schemaVersion: z.literal(GAUNTLET_STATUS_REPORT_VERSION),
   command: z.literal('gauntlet-status'),
   ok: z.literal(true),
   experimentId: z.string().min(1),
@@ -618,7 +637,17 @@ export const gauntletStatusDetailReportSchema = z.strictObject({
   experimentKey: z.string().min(1),
   status: z.string().min(1),
   targetGamesPerArchetype: z.number().int().positive(),
-  scenarios: z.number().int().positive(),
+  /**
+   * Verified registered scenario count of the experiment's frozen plan.
+   * Null means the plan could not be verified (the registered pack no
+   * longer matches the recorded digest/seat policy/scenario set) — the
+   * count is unknown, never guessed from materialized rows. Scenarios
+   * with zero materialized rows still count.
+   */
+  scenarios: z.number().int().positive().nullable(),
+  /** Materialized ledger row counts per state: rows that exist, never the
+   * planned allocation. Planned-versus-natural accounting lives in the
+   * verified `coverage` block. */
   slots: z.strictObject({
     total: z.number().int().nonnegative(),
     pending: z.number().int().nonnegative(),
@@ -626,6 +655,15 @@ export const gauntletStatusDetailReportSchema = z.strictObject({
     resolved: z.number().int().nonnegative(),
     failed: z.number().int().nonnegative(),
   }),
+  /**
+   * Planned-versus-natural coverage over the experiment's registered pack
+   * scenarios, derived from the same shared reducer as evidence. Null
+   * when the plan could not be verified (unknown, not zero); totals
+   * always equal the scenario/seat sums and planned, materialized,
+   * natural and absent rows stay distinct even when an entire scenario
+   * has no rows.
+   */
+  coverage: gauntletSlotCoverageBlockSchema.nullable(),
   /**
    * Resolved slots from the focal deck's perspective: the recorded focal
    * outcome is authoritative, a global win resolves from the winner seat

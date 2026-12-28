@@ -4,18 +4,16 @@ import { GAUNTLET_EVIDENCE_REPORT_VERSION } from '@moxfield-companion/contracts'
 import { invalidInput } from '@moxfield-companion/domain';
 import {
   closeDatabase,
+  deriveEffectiveGauntletEvidence,
   experimentProgress,
-  getBenchmarkPack,
-  listBenchmarkScenarios,
   listDecks,
-  listExperimentComparisonSlots,
   listExperimentsForDeck,
   listGauntletSlotJoins,
   listGauntletTrialJoins,
-  openDatabase,
+  openDatabaseReadOnly,
 } from '@moxfield-companion/storage';
 import type { DatabaseHandle, DeckRow, GauntletExperimentRow } from '@moxfield-companion/storage';
-import { computeDeckEvidence, computeExperimentCoverage } from '@moxfield-companion/analysis';
+import { computeDeckEvidence } from '@moxfield-companion/analysis';
 import type {
   DeckEvidence,
   EvidenceClassTally,
@@ -25,6 +23,7 @@ import type {
 import { loadConfig } from '../config.js';
 import { print, printJson, runCommand } from '../io.js';
 import { resolveDeckRow } from '@moxfield-companion/sync';
+import { formatCoverageLines, formatRate, verifiedExperimentPlan } from './gauntletCoverage.js';
 
 /** One evidence trial row assembled from either ledger stream. */
 interface EvidenceTrialRow {
@@ -43,6 +42,10 @@ interface EvidenceTrialRow {
   adapterVersion: string | null;
   pilotProfile: string | null;
   pilotMc: string | null;
+  /** Recorded end reason; censoring provenance for classification. */
+  endReason: string | null;
+  /** Effective quality flags (stored, or derived for unflagged legacy rows). */
+  qualityFlags: string | null;
   winnerSeat: number | null;
 }
 
@@ -51,46 +54,73 @@ interface EvidenceTrialRow {
  * (gauntlet_runs/gauntlet_trials) and worker-recorded experiment slots.
  * Each row carries its own compatibility key and evidence class so the
  * aggregation never merges incompatible evidence; runs predate the pilot
- * and adapter columns, so those stay null there.
+ * and adapter columns, so those stay null there. Legacy rows whose
+ * one-time classification sweep has not reached them yet get their
+ * effective labels derived nonmutatively (never written back), so cold
+ * reads report exactly what the sweep would persist.
  */
 function loadEvidenceTrialRows(handle: DatabaseHandle): EvidenceTrialRow[] {
   return [
-    ...listGauntletTrialJoins(handle.db).map((row): EvidenceTrialRow => ({
-      packId: row.packId,
-      focalDeckId: row.focalDeckId,
-      focalRevisionId: row.focalRevisionId,
-      focalFunctionalHash: row.focalFunctionalHash,
-      seatsJson: row.seatsJson,
-      outcome: row.outcome,
-      focalOutcome: row.focalOutcome,
-      focalSeat: row.focalSeat,
-      scheduleVersion: row.scheduleVersion,
-      evidenceClass: row.evidenceClass,
-      experimentKey: row.experimentKey,
-      engineBuild: row.engineBuild,
-      adapterVersion: null,
-      pilotProfile: null,
-      pilotMc: null,
-      winnerSeat: row.winnerSeat,
-    })),
-    ...listGauntletSlotJoins(handle.db).map((slot): EvidenceTrialRow => ({
-      packId: slot.packId,
-      focalDeckId: slot.focalDeckId,
-      focalRevisionId: slot.focalRevisionId,
-      focalFunctionalHash: slot.focalFunctionalHash,
-      seatsJson: slot.seatsJson,
-      outcome: slot.outcome,
-      focalOutcome: slot.focalOutcome,
-      focalSeat: slot.focalSeat,
-      scheduleVersion: slot.scheduleVersion,
-      evidenceClass: slot.evidenceClass,
-      experimentKey: slot.experimentKey,
-      engineBuild: slot.engineBuild,
-      adapterVersion: slot.adapterVersion,
-      pilotProfile: slot.pilotProfile,
-      pilotMc: slot.pilotMc,
-      winnerSeat: slot.winnerSeat,
-    })),
+    ...listGauntletTrialJoins(handle.db).map((row): EvidenceTrialRow => {
+      const derived = deriveEffectiveGauntletEvidence({
+        scheduleVersion: row.scheduleVersion,
+        qualityFlags: row.qualityFlags,
+        evidenceClass: row.evidenceClass,
+        experimentKey: row.experimentKey,
+        outcome: row.outcome,
+        durationMs: row.durationMs,
+      });
+      return {
+        packId: row.packId,
+        focalDeckId: row.focalDeckId,
+        focalRevisionId: row.focalRevisionId,
+        focalFunctionalHash: row.focalFunctionalHash,
+        seatsJson: row.seatsJson,
+        outcome: row.outcome,
+        focalOutcome: row.focalOutcome,
+        focalSeat: row.focalSeat,
+        scheduleVersion: row.scheduleVersion,
+        evidenceClass: derived.evidenceClass,
+        experimentKey: row.experimentKey,
+        engineBuild: row.engineBuild,
+        adapterVersion: null,
+        pilotProfile: null,
+        pilotMc: null,
+        endReason: row.endReason,
+        qualityFlags: derived.qualityFlags,
+        winnerSeat: row.winnerSeat,
+      };
+    }),
+    ...listGauntletSlotJoins(handle.db).map((slot): EvidenceTrialRow => {
+      const derived = deriveEffectiveGauntletEvidence({
+        scheduleVersion: slot.scheduleVersion,
+        qualityFlags: slot.qualityFlags,
+        evidenceClass: slot.evidenceClass,
+        experimentKey: slot.experimentKey,
+        outcome: slot.outcome,
+        durationMs: slot.durationMs,
+      });
+      return {
+        packId: slot.packId,
+        focalDeckId: slot.focalDeckId,
+        focalRevisionId: slot.focalRevisionId,
+        focalFunctionalHash: slot.focalFunctionalHash,
+        seatsJson: slot.seatsJson,
+        outcome: slot.outcome,
+        focalOutcome: slot.focalOutcome,
+        focalSeat: slot.focalSeat,
+        scheduleVersion: slot.scheduleVersion,
+        evidenceClass: derived.evidenceClass,
+        experimentKey: slot.experimentKey,
+        engineBuild: slot.engineBuild,
+        adapterVersion: slot.adapterVersion,
+        pilotProfile: slot.pilotProfile,
+        pilotMc: slot.pilotMc,
+        endReason: slot.endReason,
+        qualityFlags: derived.qualityFlags,
+        winnerSeat: slot.winnerSeat,
+      };
+    }),
   ];
 }
 
@@ -115,6 +145,11 @@ function toEvidenceTrial(row: EvidenceTrialRow, deck: DeckRow): EvidenceTrial {
     scheduleVersion: row.scheduleVersion,
     pilotProfile: row.pilotProfile,
     pilotMc: row.pilotMc,
+    // Recorded censoring provenance threads into the classifier so
+    // watchdog/engine-clock endings (and effective legacy suspect flags)
+    // never count as natural outcomes.
+    endReason: row.endReason,
+    qualityFlags: row.qualityFlags,
   };
 }
 
@@ -130,31 +165,7 @@ function computeExperimentCoverages(
 ): Map<string, ExperimentCoverage | null> {
   const coverages = new Map<string, ExperimentCoverage | null>();
   for (const experiment of experiments) {
-    const pack = getBenchmarkPack(handle.db, experiment.packId);
-    const scenarios = listBenchmarkScenarios(handle.db, experiment.packId);
-    const slots = listExperimentComparisonSlots(
-      handle.db,
-      experiment.id,
-      experiment.targetGamesPerArchetype,
-    );
-    const knownScenarios = new Set(scenarios.map((scenario) => scenario.id));
-    const planKnown =
-      pack !== undefined &&
-      pack.digest === experiment.packDigest &&
-      pack.seatPolicy === experiment.seatPolicy &&
-      slots.every((slot) => knownScenarios.has(slot.scenarioId));
-    coverages.set(
-      experiment.id,
-      planKnown
-        ? computeExperimentCoverage({
-            experimentId: experiment.id,
-            scenarios: scenarios.map((scenario) => ({ id: scenario.id })),
-            gamesPerScenario: experiment.targetGamesPerArchetype,
-            slots,
-            seatPolicy: experiment.seatPolicy,
-          })
-        : null,
-    );
+    coverages.set(experiment.id, verifiedExperimentPlan(handle.db, experiment).coverage);
   }
   return coverages;
 }
@@ -223,10 +234,6 @@ function collectEvidenceWarnings(
   return warnings;
 }
 
-function formatRate(rate: number | null): string {
-  return rate === null ? 'n/a' : `${(100 * rate).toFixed(1)}%`;
-}
-
 function formatTallyLine(tally: EvidenceClassTally): string {
   const provenance = [
     tally.evidenceClass ?? 'legacy',
@@ -245,37 +252,6 @@ function formatTallyLine(tally: EvidenceClassTally): string {
     ` · ${String(tally.timeouts)} timeouts · ${String(tally.errors)} errors` +
     ' · planned allocation: not pooled; bounds unavailable'
   );
-}
-
-function formatCoverageLines(coverage: ExperimentCoverage): string[] {
-  const totals = coverage.totals;
-  const bounds = totals.missingOutcomeBounds;
-  const lines = [
-    `      coverage: ${String(totals.wins)}W/${String(totals.losses)}L/${String(totals.draws)}D` +
-      ` of ${String(totals.naturalCompletions)} natural of ${String(totals.planned)} planned` +
-      ` — ${formatRate(totals.observedWinRate)} observed` +
-      (bounds === null
-        ? ' · bounds unavailable (zero planned allocation)'
-        : ` · bounds ${formatRate(bounds.lower)}–${formatRate(bounds.upper)} (sensitivity, not confidence)`) +
-      `\n        absent rows ${String(totals.absentRows)} · missing natural outcomes ${String(totals.missingOutcomes)}` +
-      ` · pending ${String(totals.pending)} · leased ${String(totals.leased)} · failed ${String(totals.failed)}` +
-      ` · timeouts ${String(totals.timeouts)} · errors ${String(totals.errors)}`,
-  ];
-  for (const scenario of coverage.scenarios) {
-    const seats = scenario.seats
-      .map(
-        (seat) =>
-          `s${String(seat.focalSeat)} ${String(seat.coverage.naturalCompletions)}/${String(seat.coverage.planned)}`,
-      )
-      .join(', ');
-    lines.push(
-      `        scenario ${scenario.scenarioId}: ` +
-        `${String(scenario.coverage.wins)}W/${String(scenario.coverage.losses)}L/${String(scenario.coverage.draws)}D` +
-        ` of ${String(scenario.coverage.naturalCompletions)} natural of ${String(scenario.coverage.planned)} planned` +
-        (scenario.seats.length === 0 ? '' : ` · seats ${seats}`),
-    );
-  }
-  return lines;
 }
 
 function formatEvidenceLines(
@@ -359,7 +335,10 @@ export function registerGauntletEvidence(program: Command, gauntlet: Command): v
         const opts = options as { json: boolean };
         const deckIdArgTyped = (deckIdArg ?? '') as string;
         const config = loadConfig(program.opts<{ db?: string }>().db);
-        const handle = openDatabase(config.databasePath);
+        // Genuine read-only open: no directory/file creation, no journal
+        // change, no migration, no legacy-classification backfill. Reports
+        // derive legacy labels nonmutatively from the immutable rows.
+        const handle = openDatabaseReadOnly(config.databasePath);
         try {
           const deck = resolveDeckRow(handle, deckIdArgTyped);
           if (deck == null) {

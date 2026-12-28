@@ -669,6 +669,7 @@ export function experimentProgress(
       focalOutcome: gauntletExperimentSlots.focalOutcome,
       winnerSeat: gauntletExperimentSlots.winnerSeat,
       focalSeat: gauntletExperimentSlots.focalSeat,
+      endReason: gauntletExperimentSlots.endReason,
       n: sql<number>`COUNT(*)`,
     })
     .from(gauntletExperimentSlots)
@@ -680,13 +681,15 @@ export function experimentProgress(
       gauntletExperimentSlots.focalOutcome,
       gauntletExperimentSlots.winnerSeat,
       gauntletExperimentSlots.focalSeat,
+      gauntletExperimentSlots.endReason,
     )
     .all();
   const outcomes = { wins: 0, losses: 0, draws: 0, timeouts: 0, errors: 0 };
   for (const row of outcomeRows) {
     // Raw global outcomes are not focal results: a global win only counts
-    // for the focal deck when the focal seat won, and unprovable
-    // provenance stays a conservative error, never a natural loss.
+    // for the focal deck when the focal seat won, unprovable provenance
+    // stays a conservative error, never a natural loss, and the recorded
+    // end reason keeps censoring out of natural completions.
     outcomes[
       PROGRESS_OUTCOME_KEYS[
         classifyFocalResult({
@@ -694,6 +697,7 @@ export function experimentProgress(
           focalOutcome: row.focalOutcome ?? null,
           winnerSeat: row.winnerSeat ?? null,
           focalSeat: row.focalSeat ?? null,
+          endReason: row.endReason ?? null,
         })
       ]
     ] += row.n;
@@ -781,6 +785,8 @@ export interface GauntletSlotJoin {
   pilotProfile: string;
   pilotMc: string;
   winnerSeat: number | null;
+  /** Recorded duration; input to the effective legacy clock-suspect derivation. */
+  durationMs: number | null;
   resolvedAt: string | null;
 }
 
@@ -805,6 +811,7 @@ export function listGauntletSlotJoins(db: DbExecutor): GauntletSlotJoin[] {
       adapterVersion: gauntletExperiments.adapterVersion,
       pilotProfile: gauntletExperiments.pilotProfile,
       pilotMc: gauntletExperiments.pilotMc,
+      durationMs: gauntletExperimentSlots.durationMs,
       winnerSeat: gauntletExperimentSlots.winnerSeat,
       resolvedAt: gauntletExperimentSlots.resolvedAt,
     })
@@ -857,6 +864,7 @@ export function listGauntletSlotJoins(db: DbExecutor): GauntletSlotJoin[] {
       adapterVersion: row.adapterVersion,
       pilotProfile: row.pilotProfile,
       pilotMc: row.pilotMc,
+      durationMs: row.durationMs,
       winnerSeat: row.winnerSeat,
       resolvedAt: row.resolvedAt,
     });

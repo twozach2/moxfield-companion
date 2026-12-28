@@ -196,7 +196,7 @@ Options:
 
 ### `companion gauntlet standings`
 
-Per-deck focal W/L/D plus opponent-seat appearances across all recorded trials, split by evidence class and pack
+Per-deck focal W/L/D plus opponent-seat appearances across all recorded trials, partitioned by full producing-cohort provenance
 
 Options:
 
@@ -253,7 +253,7 @@ Options:
 
 ### `companion gauntlet status`
 
-Experiment progress: slot ledger counts, focal-perspective outcomes, seat coverage, throughput, ETA
+Experiment progress: verified planned-versus-natural coverage, materialized ledger counts, focal-perspective outcomes, throughput, ETA
 
 Options:
 

@@ -1,5 +1,4 @@
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { LibraryExportEnvelope } from '@moxfield-companion/contracts';
@@ -16,8 +15,8 @@ import {
   gauntletStatusDetailReportSchema,
   gauntletStatusListReportSchema,
 } from '@moxfield-companion/contracts';
-import { resetOutputWriters, setOutputWriters } from './io.js';
-import { buildProgram } from './program.js';
+import { resetOutputWriters } from './io.js';
+import { cleanTempDirs, makeTempDir, runCli, stubHermeticGateDefaults } from './testSupport.js';
 import {
   claimNextBatch,
   closeDatabase,
@@ -36,63 +35,18 @@ import {
 
 const FIXTURE_DIR = path.resolve(import.meta.dirname, '../../../fixtures/synthetic');
 
-const tempDirs: string[] = [];
-
-function makeTempDir(prefix: string): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-  tempDirs.push(dir);
-  return dir;
-}
-
 beforeEach(() => {
-  // Hermetic gate defaults: the developer's real .env (gitignored) must not
-  // leak into CLI tests. dotenv only fills variables that are still unset,
-  // so stubbing these defaults pins the offline posture for every test;
-  // individual tests override afterwards with their own vi.stubEnv calls.
-  vi.stubEnv('MOXFIELD_ENABLED', 'false');
-  vi.stubEnv('MOXFIELD_ACCESS_APPROVED', 'false');
-  vi.stubEnv('MOXFIELD_APPROVED_USER_AGENT', '');
-  vi.stubEnv('MOXFIELD_USERNAME', '');
-  vi.stubEnv('MOXFIELD_REQUESTS_PER_MINUTE', '12');
-  vi.stubEnv('MOXFIELD_BASE_URL', 'https://api2.moxfield.com');
+  stubHermeticGateDefaults();
 });
 
 afterEach(() => {
   resetOutputWriters();
   process.exitCode = 0;
   vi.unstubAllEnvs();
-  for (const dir of tempDirs.splice(0)) {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
+  cleanTempDirs();
 });
 
-interface RunResult {
-  out: string;
-  err: string;
-  exitCode: number;
-}
-
-async function run(dbPath: string, args: string[]): Promise<RunResult> {
-  let out = '';
-  let err = '';
-  setOutputWriters(
-    (text) => {
-      out += text;
-    },
-    (text) => {
-      err += text;
-    },
-  );
-  const program = buildProgram();
-  try {
-    await program.parseAsync(['--db', dbPath, ...args], { from: 'user' });
-  } finally {
-    resetOutputWriters();
-  }
-  const exitCode = typeof process.exitCode === 'number' ? process.exitCode : 0;
-  process.exitCode = 0;
-  return { out, err, exitCode };
-}
+const run = runCli;
 
 describe('companion CLI (end-to-end, in-process)', () => {
   it('compares persisted focal slots without the Forge execution gate', async () => {
@@ -1229,12 +1183,65 @@ describe('companion CLI (end-to-end, in-process)', () => {
       }
     });
 
-    it('read reports leave every source row byte-identical', async () => {
-      // VAL-ACC-007: reports never rewrite source outcomes, snapshots or
-      // keys. The legacy classification backfill is pre-materialized here
-      // so the strictest possible before/after comparison is all-zeros.
+    it('cold unflagged reads derive legacy labels without writing anything', async () => {
+      // VAL-ACC-007 + read-open boundary: report commands open read-only,
+      // so pre-remediation rows the one-time flagger has not reached yet
+      // must classify correctly via pure derivation while every source row
+      // stays byte-identical. Seeding inserts its legacy rows after the
+      // seeding open, so this fixture starts cold/unflagged — no backfill
+      // ran first, which a steady-state (post-backfill) test cannot prove.
       const { dbPath, focalId, experimentId } = await seedAccountingFixture('mfc-cli-readonly-');
-      const handle = openDatabase(dbPath);
+      // migrate:false skips the flagger so the snapshot itself never
+      // rewrites the rows it reads.
+      const handle = openDatabase(dbPath, { migrate: false });
+      const snapshot = (): string => {
+        const tables = [
+          'gauntlet_trials',
+          'gauntlet_runs',
+          'gauntlet_experiment_slots',
+          'gauntlet_experiments',
+          'gauntlet_batch_leases',
+        ];
+        return JSON.stringify(
+          tables.map((table) => ({
+            table,
+            rows: handle.sqlite.prepare(`SELECT * FROM ${table} ORDER BY id`).all(),
+          })),
+        );
+      };
+      try {
+        const before = snapshot();
+        // Cold: the legacy run's class is null and its trials carry no
+        // derived flags (only the seeder's explicitly flagged suspect
+        // trial has one) — no backfill persisted anything yet.
+        expect(before).not.toContain('"evidence_class":"historical_pilot"');
+        expect(before).toContain('legacy_pilot,suspect_engine_clock');
+        const evidence = await run(dbPath, ['gauntlet', 'evidence', focalId, '--json']);
+        expect(evidence.exitCode).toBe(0);
+        const evidenceReport = gauntletEvidenceReportSchema.parse(JSON.parse(evidence.out));
+        // Derived labels match what the sweep would persist: the whole
+        // legacy run reports as its historical_pilot partition.
+        const historical = evidenceReport.tallies.find(
+          (tally) => tally.evidenceClass === 'historical_pilot',
+        );
+        expect(historical).toMatchObject({ games: 4, timeouts: 1, errors: 2 });
+        const status = await run(dbPath, ['gauntlet', 'status', experimentId]);
+        expect(status.exitCode).toBe(0);
+        const standings = await run(dbPath, ['gauntlet', 'standings', '--json']);
+        expect(standings.exitCode).toBe(0);
+        const standingsReport = gauntletStandingsReportSchema.parse(JSON.parse(standings.out));
+        // Effective derivation drives the counters without persisting.
+        expect(standingsReport.legacyTrials).toBe(4);
+        expect(standingsReport.suspectTrials).toBe(1);
+        expect(snapshot()).toBe(before);
+      } finally {
+        closeDatabase(handle);
+      }
+    });
+
+    it('already-flagged steady-state reads stay byte-identical too', async () => {
+      const { dbPath, focalId, experimentId } = await seedAccountingFixture('mfc-cli-readonly-2-');
+      const handle = openDatabase(dbPath, { migrate: false });
       const snapshot = (): string => {
         const tables = [
           'gauntlet_trials',
@@ -1252,7 +1259,7 @@ describe('companion CLI (end-to-end, in-process)', () => {
       };
       try {
         // Pre-apply the documented legacy classification (idempotent
-        // flagging) so the read path has nothing left to write.
+        // flagging): the steady state the sweep has already reached.
         handle.sqlite
           .prepare(
             "UPDATE gauntlet_trials SET quality_flags = 'legacy_pilot' WHERE quality_flags IS NULL AND schedule_version IS NULL",
@@ -1264,7 +1271,7 @@ describe('companion CLI (end-to-end, in-process)', () => {
           )
           .run();
         const before = snapshot();
-        expect(before).toContain('historical_pilot');
+        expect(before).toContain('"evidence_class":"historical_pilot"');
         const evidence = await run(dbPath, ['gauntlet', 'evidence', focalId]);
         expect(evidence.exitCode).toBe(0);
         const status = await run(dbPath, ['gauntlet', 'status', experimentId]);
@@ -1380,6 +1387,23 @@ describe('companion CLI (end-to-end, in-process)', () => {
         leased: 0,
         resolved: 8,
         failed: 0,
+      });
+      // The plan is verified against the registered pack: the scenario
+      // count is persisted metadata, never rounded materialized rows, and
+      // the shared coverage reconciles with the status outcomes.
+      expect(report.scenarios).toBe(1);
+      expect(report.coverage?.totals).toMatchObject({
+        planned: 10,
+        wins: 1,
+        losses: 2,
+        draws: 1,
+        timeouts: 1,
+        errors: 3,
+        pending: 2,
+        absentRows: 0,
+        naturalCompletions: 4,
+        observedWinRate: 0.25,
+        missingOutcomeBounds: { lower: 0.1, upper: 0.7 },
       });
       expect(report.warnings).toEqual([]);
       const human = await run(dbPath, ['gauntlet', 'status', experimentId]);

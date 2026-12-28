@@ -84,6 +84,106 @@ describe('classifyFocalResult', () => {
     ).toBe('error');
   });
 
+  it('keeps recorded censoring provenance out of natural outcomes (VAL-ACC-003)', () => {
+    // A recorded watchdog/engine-clock end reason is censoring even when a
+    // producer (or legacy parser) also recorded a natural-looking outcome:
+    // it must never enter the natural win/loss/draw record.
+    expect(
+      classifyFocalResult({
+        outcome: 'win',
+        focalOutcome: 'win',
+        winnerSeat: 1,
+        focalSeat: 1,
+        endReason: 'engine_clock',
+      }),
+    ).toBe('timeout');
+    expect(
+      classifyFocalResult({
+        outcome: 'win',
+        focalOutcome: null,
+        winnerSeat: 2,
+        focalSeat: 1,
+        endReason: 'adapter_watchdog',
+      }),
+    ).toBe('timeout');
+    expect(
+      classifyFocalResult({
+        outcome: 'draw',
+        focalOutcome: null,
+        winnerSeat: null,
+        focalSeat: 1,
+        endReason: 'engine_clock',
+      }),
+    ).toBe('timeout');
+    // The effective legacy suspect flag documents the same forced clock
+    // ending for rows whose era recorded no end reason: censoring, not a
+    // natural completion, and never an invented end reason.
+    expect(
+      classifyFocalResult({
+        outcome: 'win',
+        focalOutcome: 'win',
+        winnerSeat: 1,
+        focalSeat: 1,
+        qualityFlags: 'legacy_pilot,suspect_engine_clock',
+      }),
+    ).toBe('timeout');
+    // Any other non-natural recorded end (engine crash, unknown) cannot be
+    // a natural completion either.
+    expect(
+      classifyFocalResult({
+        outcome: 'draw',
+        focalOutcome: null,
+        winnerSeat: null,
+        focalSeat: 1,
+        endReason: 'engine_crash',
+      }),
+    ).toBe('error');
+    expect(
+      classifyFocalResult({
+        outcome: 'win',
+        focalOutcome: null,
+        winnerSeat: 1,
+        focalSeat: 1,
+        endReason: 'unknown',
+      }),
+    ).toBe('error');
+  });
+
+  it('classifies natural and legacy rows exactly as before end reasons existed', () => {
+    // Recorded natural end reasons and absent (legacy) provenance keep the
+    // documented classification: the new inputs only tighten corrupt or
+    // defensive shapes, never rewrite recorded natural outcomes.
+    expect(
+      classifyFocalResult({
+        outcome: 'win',
+        focalOutcome: 'win',
+        winnerSeat: 1,
+        focalSeat: 1,
+        endReason: 'natural',
+      }),
+    ).toBe('win');
+    expect(
+      classifyFocalResult({
+        outcome: 'win',
+        focalOutcome: null,
+        winnerSeat: 3,
+        focalSeat: 1,
+        endReason: null,
+        qualityFlags: 'legacy_pilot',
+      }),
+    ).toBe('loss');
+    expect(
+      classifyFocalResult({
+        outcome: 'timeout',
+        focalOutcome: 'timeout',
+        winnerSeat: null,
+        focalSeat: 2,
+        endReason: null,
+        qualityFlags: 'legacy_pilot,suspect_engine_clock',
+      }),
+    ).toBe('timeout');
+  });
+
   it('treats the recorded focal outcome as authoritative on global wins', () => {
     expect(
       classifyFocalResult({ outcome: 'win', focalOutcome: 'loss', winnerSeat: 2, focalSeat: 2 }),

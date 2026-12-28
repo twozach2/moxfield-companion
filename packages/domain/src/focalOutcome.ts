@@ -28,6 +28,26 @@ export interface FocalTrialProvenance {
    * ambiguous. Never guessed here.
    */
   focalSeat: number | null;
+  /**
+   * Recorded end reason of the producing run/slot (natural | engine_clock |
+   * adapter_watchdog | engine_crash | unknown); null when the producing era
+   * recorded none. Available censoring provenance must stay out of natural
+   * outcomes even when a recorded outcome looks natural.
+   */
+  endReason?: string | null;
+  /**
+   * Effective quality flags of the row (the stored column, or the pure
+   * nonmutating derivation for legacy rows whose sweep has not run).
+   * `suspect_engine_clock` documents a forced clock ending the legacy
+   * parser recorded as a resolved win — censoring, never an invented end
+   * reason and never a natural completion.
+   */
+  qualityFlags?: string | null;
+}
+
+/** Whether a comma-joined quality-flags column carries the given flag. */
+export function hasQualityFlag(qualityFlags: string | null | undefined, flag: string): boolean {
+  return (qualityFlags ?? '').split(',').includes(flag);
 }
 
 /**
@@ -57,6 +77,14 @@ export function resolveRecordedFocalSeat(
 /**
  * Classifies one trial's result from the focal deck's perspective:
  *
+ * - recorded censoring provenance dominates: an adapter-watchdog or
+ *   engine-clock end reason — or the effective legacy suspect flag
+ *   documenting the same forced clock ending — is a timeout (the shared
+ *   censoring tally class), never a natural completion and never an
+ *   invented end reason; any other recorded non-natural end reason
+ *   (engine_crash, unknown) is a conservative error. This mirrors the
+ *   slot classifier so both perspectives agree on the same recorded
+ *   provenance;
  * - the recorded focal outcome is authoritative for global wins;
  * - raw global draw/timeout/error keep their own classes (a timeout is
  *   censoring from the adapter watchdog or engine clock, never a draw);
@@ -69,13 +97,17 @@ export function resolveRecordedFocalSeat(
  * - an unrecognized outcome value is a conservative error.
  */
 export function classifyFocalResult(provenance: FocalTrialProvenance): FocalResultClass {
-  const { outcome, focalOutcome, winnerSeat } = provenance;
+  const { outcome, focalOutcome, winnerSeat, endReason, qualityFlags } = provenance;
   const focalSeat =
     provenance.focalSeat !== null &&
     Number.isInteger(provenance.focalSeat) &&
     provenance.focalSeat >= 1
       ? provenance.focalSeat
       : null;
+  if (endReason === 'engine_clock' || endReason === 'adapter_watchdog') return 'timeout';
+  if (hasQualityFlag(qualityFlags, 'suspect_engine_clock')) return 'timeout';
+  if (focalOutcome === 'timeout') return 'timeout';
+  if (endReason !== null && endReason !== undefined && endReason !== 'natural') return 'error';
   if (outcome === 'timeout') return 'timeout';
   if (outcome === 'error' || outcome === 'loss') return 'error';
   if (outcome === 'draw') return 'draw';

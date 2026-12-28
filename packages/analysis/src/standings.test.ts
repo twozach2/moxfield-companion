@@ -126,7 +126,17 @@ describe('computeStandings', () => {
       trial({ focalDeckId: 'mirror-deck', seats: mirrorSeats, winnerSeat: 1, focalOutcome: 'win' }),
     ]);
     const row = standings.find((entry) => entry.deckId === 'mirror-deck');
-    expect(row?.focal).toMatchObject({ games: 3, wins: 2, losses: 1 });
+    // The two certified mirror rows pool (same schedule version); the
+    // legacy-shaped row is its own cohort under the full provenance key.
+    expect(standings.filter((entry) => entry.deckId === 'mirror-deck')).toHaveLength(2);
+    const certifiedMirror = standings.find(
+      (entry) => entry.deckId === 'mirror-deck' && entry.scheduleVersion !== null,
+    );
+    expect(certifiedMirror?.focal).toMatchObject({ games: 2, wins: 1, losses: 1 });
+    expect(
+      standings.find((entry) => entry.deckId === 'mirror-deck' && entry.scheduleVersion === null)
+        ?.focal,
+    ).toMatchObject({ games: 1, wins: 1, losses: 0 });
     // Mirror copies are never opponent evidence for the deck itself.
     expect(row?.opponent.games).toBe(0);
   });
@@ -314,6 +324,113 @@ describe('computeStandings', () => {
       wins: 0,
       losses: 1,
       errors: 0,
+    });
+  });
+
+  it('keeps legacy null-key rows with different known provenance in separate cohorts (VAL-ACC-007)', () => {
+    // Two legacy rows, both null-key/null-class: under the old pack/deck/
+    // key/class key they pooled. They were played against different tested
+    // revisions and engine builds, so the full provenance cohort key must
+    // keep them separate — unknown identity is never a wildcard.
+    const standings = computeStandings([
+      trial({
+        seats: FOUR_SEATS,
+        winnerSeat: 1,
+        focalRevisionId: 'rev-old',
+        focalFunctionalHash: 'h-old',
+        engineBuild: 'engine-a',
+        pilotProfile: 'default',
+      }),
+      trial({
+        seats: FOUR_SEATS,
+        winnerSeat: 2,
+        focalRevisionId: 'rev-new',
+        focalFunctionalHash: 'h-new',
+        engineBuild: 'engine-b',
+        pilotProfile: 'default',
+      }),
+      // Same revision but a different pilot era: still a separate cohort.
+      trial({
+        seats: FOUR_SEATS,
+        winnerSeat: 3,
+        focalRevisionId: 'rev-old',
+        focalFunctionalHash: 'h-old',
+        engineBuild: 'engine-a',
+        pilotProfile: 'aggressive',
+        pilotMc: 'on',
+      }),
+    ]);
+    const focalRows = standings.filter((row) => row.deckId === 'focal');
+    expect(focalRows).toHaveLength(3);
+    const byCohort = new Map(
+      focalRows.map((row) => [`${String(row.engineBuild)}/${String(row.pilotProfile)}`, row.focal]),
+    );
+    expect(byCohort.get('engine-a/default')).toMatchObject({ games: 1, wins: 1 });
+    expect(byCohort.get('engine-b/default')).toMatchObject({ games: 1, losses: 1 });
+    expect(byCohort.get('engine-a/aggressive')).toMatchObject({ games: 1, losses: 1 });
+  });
+
+  it('labels opponent rows by the producing focal cohort, not the opponent revision', () => {
+    // An opponent deck rode in a focal experiment: its standings row must
+    // carry the producing cohort's tested provenance (perspective label
+    // makes that explicit), never the opponent deck's own revision.
+    const standings = computeStandings([
+      trial({
+        seats: FOUR_SEATS,
+        winnerSeat: 2,
+        focalRevisionId: 'focal-rev-1',
+        focalFunctionalHash: 'focal-hash',
+        engineBuild: 'engine-a',
+        adapterVersion: 'adapter-1',
+        scheduleVersion: 'trial-balanced-24-v2',
+        pilotProfile: 'default',
+        pilotMc: 'off',
+      }),
+    ]);
+    const opponent = standings.find((row) => row.deckId === 'aggro');
+    expect(opponent?.opponent).toMatchObject({ games: 1, wins: 1 });
+    expect(opponent?.provenancePerspective).toBe('producing-focal-cohort');
+    expect(opponent?.focalRevisionId).toBe('focal-rev-1');
+    expect(opponent?.engineBuild).toBe('engine-a');
+    // Every row carries the constant perspective label.
+    for (const row of standings) {
+      expect(row.provenancePerspective).toBe('producing-focal-cohort');
+    }
+  });
+
+  it('keeps recorded censoring provenance out of natural outcomes (VAL-ACC-003)', () => {
+    // A legacy clock-suspect "win" (near-cap duration flagged by the
+    // effective derivation) is censoring, never a certified natural win.
+    const suspect = computeStandings([
+      trial({
+        seats: FOUR_SEATS,
+        outcome: 'win',
+        winnerSeat: 1,
+        scheduleVersion: null,
+        qualityFlags: 'legacy_pilot,suspect_engine_clock',
+      }),
+    ]);
+    expect(suspect.find((row) => row.deckId === 'focal')?.focal).toMatchObject({
+      games: 1,
+      wins: 0,
+      losses: 0,
+      timeouts: 1,
+      errors: 0,
+    });
+    // A recorded watchdog end reason dominates a natural-looking outcome.
+    const watchdogged = computeStandings([
+      trial({
+        seats: FOUR_SEATS,
+        outcome: 'win',
+        winnerSeat: 1,
+        scheduleVersion: 'trial-balanced-24-v2',
+        endReason: 'adapter_watchdog',
+      }),
+    ]);
+    expect(watchdogged.find((row) => row.deckId === 'focal')?.focal).toMatchObject({
+      games: 1,
+      wins: 0,
+      timeouts: 1,
     });
   });
 });

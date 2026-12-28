@@ -38,6 +38,18 @@ export interface EvidenceTrial {
   compatibilityKey?: string | null;
   evidenceClass?: string | null;
   /**
+   * Recorded end reason of the producing run/slot; available censoring
+   * provenance must stay out of natural outcomes (never guessed for rows
+   * whose era recorded none).
+   */
+  endReason?: string | null;
+  /**
+   * Effective quality flags (the stored column, or the pure nonmutating
+   * derivation for legacy rows whose sweep has not run); a suspect
+   * historical clock flag is censoring provenance, never an end reason.
+   */
+  qualityFlags?: string | null;
+  /**
    * Available tested provenance for the producing run/slot: pack, tested
    * focal revision/functional hash, runtime identity and schedule era.
    * Absent fields partition as unknown (null) — they never merge with a
@@ -246,12 +258,16 @@ export function computeDeckEvidence(
     // The recorded focal outcome is authoritative; without it the seat
     // table resolves the focal seat only when the focal deck occupies
     // exactly one seat. Unprovable provenance is a conservative error,
-    // never a natural loss (accounting remediation).
+    // never a natural loss (accounting remediation), and recorded
+    // censoring provenance (end reason, effective suspect flag) stays
+    // out of natural outcomes.
     const result = classifyFocalResult({
       outcome: trial.outcome,
       focalOutcome: trial.focalOutcome ?? null,
       winnerSeat: trial.winnerSeat,
       focalSeat: resolveRecordedFocalSeat(trial.focalSeat ?? null, deckId, trial.seats),
+      endReason: trial.endReason ?? null,
+      qualityFlags: trial.qualityFlags ?? null,
     });
 
     if (result === 'timeout') {

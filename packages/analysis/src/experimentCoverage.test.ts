@@ -46,6 +46,39 @@ function fixtureASlots(scenarioId = 'scenario-a'): CoverageSlotRow[] {
   ];
 }
 
+/**
+ * The contract's exact Fixture A (VAL-ACC-005/009): N = 24 planned slots —
+ * 2W/1L/1D/1T/1E/1failed/16pending/1leased. K = 4 natural completions,
+ * W = 2, rate 0.5, sensitivity bounds [2/24, 22/24].
+ */
+function contractFixtureASlots(scenarioId = 'scenario-a'): CoverageSlotRow[] {
+  const rows: CoverageSlotRow[] = [
+    slotRow(scenarioId, 0, { focalOutcome: 'win' }),
+    slotRow(scenarioId, 1, { focalOutcome: 'win' }),
+    slotRow(scenarioId, 2, { focalOutcome: 'loss' }),
+    slotRow(scenarioId, 3, { focalOutcome: 'draw' }),
+    slotRow(scenarioId, 4, { endReason: 'adapter_watchdog', focalOutcome: 'timeout' }),
+    slotRow(scenarioId, 5, { endReason: 'engine_crash', focalOutcome: null }),
+    slotRow(scenarioId, 6, { state: 'failed', endReason: null, focalOutcome: null }),
+    slotRow(scenarioId, 7, { state: 'leased', endReason: null, focalOutcome: null }),
+  ];
+  for (let slotIndex = 8; slotIndex < 24; slotIndex++) {
+    rows.push(
+      slotRow(scenarioId, slotIndex, { state: 'pending', endReason: null, focalOutcome: null }),
+    );
+  }
+  return rows;
+}
+
+/** Fixture A's candidate arm: same allocation, 3W/0L/1D natural record. */
+function contractCandidateSlots(scenarioId = 'scenario-a'): CoverageSlotRow[] {
+  return contractFixtureASlots(scenarioId).map((row) =>
+    row.slotIndex === 2
+      ? { ...row, state: 'resolved', endReason: 'natural', focalOutcome: 'win' }
+      : row,
+  );
+}
+
 describe('computeExperimentCoverage', () => {
   it('fixture A: exact rates, natural denominators and sensitivity bounds', () => {
     const coverage = computeExperimentCoverage({
@@ -97,6 +130,95 @@ describe('computeExperimentCoverage', () => {
       missingOutcomeBounds: { lower: 0.25, upper: 0.75 },
     });
     expect(coverage.totals.absentRows).not.toBe(coverage.totals.missingOutcomes);
+  });
+
+  it('contract Fixture A (N=24): K=4, rate 0.5, bounds [2/24, 22/24]', () => {
+    const coverage = computeExperimentCoverage({
+      experimentId: 'exp-contract-a',
+      scenarios: [{ id: 'scenario-a' }],
+      gamesPerScenario: 24,
+      slots: contractFixtureASlots(),
+      seatPolicy: 'trial-balanced-24-v2',
+    });
+    expect(coverage.totals).toEqual({
+      planned: 24,
+      wins: 2,
+      losses: 1,
+      draws: 1,
+      timeouts: 1,
+      errors: 1,
+      failed: 1,
+      pending: 16,
+      leased: 1,
+      absentRows: 0,
+      missingOutcomes: 20,
+      naturalCompletions: 4,
+      observedWinRate: 0.5,
+      missingOutcomeBounds: { lower: 2 / 24, upper: 22 / 24 },
+      unit: 'planned-slots',
+    });
+    // The one scenario carries the whole allocation; its own counts and
+    // the per-seat plans reconcile with the totals by construction.
+    expect(coverage.scenarios).toHaveLength(1);
+    const scenario = coverage.scenarios[0];
+    expect(scenario?.coverage.planned).toBe(24);
+    expect(scenario?.coverage.naturalCompletions).toBe(4);
+    expect(scenario?.seats.reduce((sum, seat) => sum + seat.coverage.planned, 0)).toBe(24);
+    expect(scenario?.seats.reduce((sum, seat) => sum + seat.coverage.naturalCompletions, 0)).toBe(
+      4,
+    );
+  });
+
+  it('contract Fixture A absent-pending variant: removing one pending row changes absentRows only', () => {
+    const withoutOnePending = contractFixtureASlots().filter((row) => row.slotIndex !== 8);
+    const coverage = computeExperimentCoverage({
+      experimentId: 'exp-contract-a',
+      scenarios: [{ id: 'scenario-a' }],
+      gamesPerScenario: 24,
+      slots: withoutOnePending,
+      seatPolicy: 'trial-balanced-24-v2',
+    });
+    expect(coverage.totals).toMatchObject({
+      planned: 24,
+      absentRows: 1,
+      pending: 15,
+      // Natural record, rate and bounds are untouched by the removed
+      // pending row: absent rows and missing natural outcomes stay
+      // different counts.
+      wins: 2,
+      losses: 1,
+      draws: 1,
+      naturalCompletions: 4,
+      missingOutcomes: 20,
+      observedWinRate: 0.5,
+      missingOutcomeBounds: { lower: 2 / 24, upper: 22 / 24 },
+    });
+  });
+
+  it('contract Fixture A candidate arm: rate 0.75, bounds [3/24, 23/24]', () => {
+    const coverage = computeExperimentCoverage({
+      experimentId: 'exp-contract-candidate',
+      scenarios: [{ id: 'scenario-a' }],
+      gamesPerScenario: 24,
+      slots: contractCandidateSlots(),
+      seatPolicy: 'trial-balanced-24-v2',
+    });
+    expect(coverage.totals).toMatchObject({
+      planned: 24,
+      wins: 3,
+      losses: 0,
+      draws: 1,
+      timeouts: 1,
+      errors: 1,
+      failed: 1,
+      pending: 16,
+      leased: 1,
+      absentRows: 0,
+      naturalCompletions: 4,
+      missingOutcomes: 20,
+      observedWinRate: 0.75,
+      missingOutcomeBounds: { lower: 3 / 24, upper: 23 / 24 },
+    });
   });
 
   it('zero planned work: null bounds and null rate, never invented zeros', () => {

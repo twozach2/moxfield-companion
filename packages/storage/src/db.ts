@@ -5,6 +5,7 @@ import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import { migrate } from 'drizzle-orm/better-sqlite3/migrator';
+import { AppError, incompleteData } from '@moxfield-companion/domain';
 import { flagLegacyGauntletEvidence } from './repositories/gauntletLegacy.js';
 import * as schema from './schema.js';
 
@@ -57,6 +58,39 @@ export function openDatabase(file: string, options: DatabaseOptions = {}): Datab
 
 export function closeDatabase(handle: DatabaseHandle): void {
   handle.sqlite.close();
+}
+
+/**
+ * Genuine read-only open for report commands (accounting reconciliation):
+ * the archive must already exist and carry the current schema. Unlike
+ * `openDatabase` this never creates the file or its parent directory,
+ * never touches the journal mode, never migrates, and never runs the
+ * legacy-classification backfill — `migrate: false` alone is insufficient
+ * because the default open still creates directories and switches the
+ * journal. Missing archives and prior/uninitialized schemas fail usefully
+ * instead of being silently created or migrated.
+ */
+export function openDatabaseReadOnly(file: string): DatabaseHandle {
+  const resolved = path.resolve(file);
+  let sqlite: Database.Database;
+  try {
+    sqlite = new Database(resolved, { readonly: true, fileMustExist: true });
+  } catch (error) {
+    throw new AppError(
+      'not_found',
+      `database not found or unreadable: ${resolved} (read-only report commands never create, migrate or modify databases; run the writer command that owns this archive first)`,
+      { cause: error },
+    );
+  }
+  sqlite.pragma('foreign_keys = ON');
+  const db = drizzle(sqlite, { schema });
+  if (!migrationsApplied({ db, sqlite })) {
+    sqlite.close();
+    throw incompleteData(
+      `database schema is missing or out of date: ${resolved}; run \`companion db migrate\` before reading reports (read-only report commands never migrate)`,
+    );
+  }
+  return { db, sqlite };
 }
 
 export function migrationsApplied(handle: DatabaseHandle): boolean {

@@ -116,6 +116,8 @@ export interface GauntletTrialJoin {
   experimentKey: string | null;
   engineBuild: string | null;
   seatPolicy: string | null;
+  /** Recorded duration; input to the effective legacy clock-suspect derivation. */
+  durationMs: number | null;
   winnerSeat: number | null;
 }
 
@@ -137,6 +139,7 @@ export function listGauntletTrialJoins(db: DbExecutor): GauntletTrialJoin[] {
       experimentKey: gauntletRuns.experimentKey,
       engineBuild: gauntletRuns.engineBuild,
       seatPolicy: gauntletRuns.seatPolicy,
+      durationMs: gauntletTrials.durationMs,
       winnerSeat: gauntletTrials.winnerSeat,
     })
     .from(gauntletTrials)
