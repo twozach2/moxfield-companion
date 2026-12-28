@@ -157,6 +157,8 @@ interface AdmissionFixture {
   focalArm?: 'stock' | 'custom' | null;
   launcherSha?: string | null;
   recipesSha?: string | null;
+  /** The recipes identity the loaded fixture evidence records; defaults to matching. */
+  reviewedRecipesSha?: string | null;
   enginePinOk?: boolean;
   /** Requested engine jar bytes; defaults to matching the reviewed evidence. */
   engineJarSha?: string | null;
@@ -203,6 +205,8 @@ function admissionCase(overrides: AdmissionFixture = {}) {
       requestedAdapterVersion:
         overrides.adapterVersion !== undefined ? overrides.adapterVersion : ADAPTER_VERSION,
       reviewedEngineJarSha256: ENGINE_JAR,
+      reviewedRecipesDigest:
+        overrides.reviewedRecipesSha !== undefined ? overrides.reviewedRecipesSha : RECIPES_DIGEST,
       mirrorScenarios: overrides.mirrors ?? [],
       podOpponentMainboards:
         overrides.opponentMainboards ?? new Map([['opp-1', ['Sol Ring', 'Island']]]),
@@ -428,6 +432,7 @@ describe('qualified admission refusals commit nothing (VAL-QUAL-012 negatives)',
       requestedResourcesDigest: RESOURCES_DIGEST,
       requestedAdapterVersion: ADAPTER_VERSION,
       reviewedEngineJarSha256: ENGINE_JAR,
+      reviewedRecipesDigest: RECIPES_DIGEST,
       mirrorScenarios: [],
       podOpponentMainboards: new Map(),
     });
@@ -473,6 +478,7 @@ describe('qualified admission refusals commit nothing (VAL-QUAL-012 negatives)',
       requestedResourcesDigest: RESOURCES_DIGEST,
       requestedAdapterVersion: ADAPTER_VERSION,
       reviewedEngineJarSha256: ENGINE_JAR,
+      reviewedRecipesDigest: RECIPES_DIGEST,
       mirrorScenarios: [],
       podOpponentMainboards: new Map(),
     });
@@ -494,7 +500,7 @@ describe('qualified admission refusals commit nothing (VAL-QUAL-012 negatives)',
     expect(codes(decision.blockers)).toContain('stale-recipe');
   });
 
-  it('warns instead of assuming a match when a legacy review pins no recipes bytes', () => {
+  it('refuses qualified custom collection when a legacy review pins no recipes bytes and the requested bytes are not established (QUAL-SCR-013)', () => {
     const legacyReview = review();
     delete (legacyReview.runtime as { recipesSha256?: string }).recipesSha256;
     const readiness = computeDeckReadiness(readinessInput());
@@ -510,11 +516,67 @@ describe('qualified admission refusals commit nothing (VAL-QUAL-012 negatives)',
       requestedResourcesDigest: RESOURCES_DIGEST,
       requestedAdapterVersion: ADAPTER_VERSION,
       reviewedEngineJarSha256: ENGINE_JAR,
+      reviewedRecipesDigest: RECIPES_DIGEST,
+      mirrorScenarios: [],
+      podOpponentMainboards: new Map(),
+    });
+    // A warning is not a match: without an established requested-bytes
+    // binding the collection is refused, not admitted on assumption.
+    expect(decision.admitted).toBe(false);
+    const blocker = decision.blockers.find((entry) => entry.code === 'stale-recipe');
+    expect(blocker?.detail).toContain(
+      'do not match the recipes identity recorded in the loaded fixture evidence',
+    );
+    expect(blocker?.detail).toContain('the active review pins no recipes bytes');
+  });
+
+  it('admits a legacy review whose requested recipes bytes match the reviewed evidence (QUAL-SCR-013)', () => {
+    const legacyReview = review();
+    delete (legacyReview.runtime as { recipesSha256?: string }).recipesSha256;
+    const readiness = computeDeckReadiness(readinessInput());
+    const decision = evaluateRunAdmission({
+      mode: 'qualified',
+      readiness,
+      activeReview: legacyReview,
+      focalArm: 'custom',
+      requestedLauncherSha256: LAUNCHER,
+      // The requested file is exactly the bytes the reviewed evidence recorded.
+      requestedRecipesDigest: RECIPES_DIGEST,
+      requestedEngineBuildMatchesPin: true,
+      requestedEngineJarSha256: ENGINE_JAR,
+      requestedResourcesDigest: RESOURCES_DIGEST,
+      requestedAdapterVersion: ADAPTER_VERSION,
+      reviewedEngineJarSha256: ENGINE_JAR,
+      reviewedRecipesDigest: RECIPES_DIGEST,
       mirrorScenarios: [],
       podOpponentMainboards: new Map(),
     });
     expect(decision.admitted).toBe(true);
-    expect(decision.warnings.join('\n')).toContain('does not pin the custom recipes bytes');
+    expect(decision.warnings.join('\n')).toContain('verified against the recipes identity');
+  });
+
+  it('refuses qualified custom collection when neither the review nor the evidence records recipes bytes (QUAL-SCR-013)', () => {
+    const legacyReview = review();
+    delete (legacyReview.runtime as { recipesSha256?: string }).recipesSha256;
+    const readiness = computeDeckReadiness(readinessInput());
+    const decision = evaluateRunAdmission({
+      mode: 'qualified',
+      readiness,
+      activeReview: legacyReview,
+      focalArm: 'custom',
+      requestedLauncherSha256: LAUNCHER,
+      requestedRecipesDigest: RECIPES_DIGEST,
+      requestedEngineBuildMatchesPin: true,
+      requestedEngineJarSha256: ENGINE_JAR,
+      requestedResourcesDigest: RESOURCES_DIGEST,
+      requestedAdapterVersion: ADAPTER_VERSION,
+      reviewedEngineJarSha256: ENGINE_JAR,
+      reviewedRecipesDigest: null,
+      mirrorScenarios: [],
+      podOpponentMainboards: new Map(),
+    });
+    expect(decision.admitted).toBe(false);
+    expect(codes(decision.blockers)).toContain('stale-recipe');
   });
 });
 
@@ -533,6 +595,7 @@ describe('exploration stays admitted and visibly preliminary (VAL-QUAL-012)', ()
       requestedResourcesDigest: null,
       requestedAdapterVersion: null,
       reviewedEngineJarSha256: null,
+      reviewedRecipesDigest: null,
       mirrorScenarios: ['mirror-pod'],
       podOpponentMainboards: new Map([['opp-1', ['Countryside Crusher']]]),
     });
@@ -587,6 +650,7 @@ describe('exploration stays admitted and visibly preliminary (VAL-QUAL-012)', ()
       requestedResourcesDigest: null,
       requestedAdapterVersion: null,
       reviewedEngineJarSha256: null,
+      reviewedRecipesDigest: null,
       mirrorScenarios: [],
       podOpponentMainboards: new Map([['opp-1', ['Countryside Crusher']]]),
     });

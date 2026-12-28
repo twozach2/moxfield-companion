@@ -16,9 +16,11 @@ export const REPORT_SCHEMA_VERSION = 1;
 export const GAUNTLET_EVIDENCE_REPORT_VERSION = 3;
 /**
  * Version of the `gauntlet preview` report's observable wire format.
- * New report; strict consumers parse it from version 1.
+ * Version 2 added the per-deck combined collection verdict (`collection`),
+ * per-deck surfaced warnings (`warnings`) and the multi-condition refusal
+ * accounting of QUAL-SCR-015; strict consumers parse it from version 2.
  */
-export const GAUNTLET_RUN_PREVIEW_REPORT_VERSION = 1;
+export const GAUNTLET_RUN_PREVIEW_REPORT_VERSION = 2;
 /**
  * Version of the `gauntlet status` detail report's observable wire
  * format, bumped deliberately (1 → 2) when the report gained its

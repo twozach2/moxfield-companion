@@ -115,6 +115,21 @@ const GC_ORACLES = [
 ] as const;
 const BANNED_ORACLE = 'a0000000-0000-4000-8000-0000000000ff';
 
+function golemOracle(n: number): string {
+  return `${String(n).padStart(8, '0')}-1111-4111-8111-${String(n).padStart(12, '0')}`;
+}
+
+/** The 100-card synthetic subject: commander, game changers, golem bulk. */
+function syntheticDeckCards(): RevisionCard[] {
+  return [
+    revisionCard('Synthetic Command Core', golemOracle(1), 'commanders'),
+    ...GC_ORACLES.map((gcOracle, index) => revisionCard(`Game Changer ${index + 1}`, gcOracle)),
+    ...Array.from({ length: 96 }, (_, index) =>
+      revisionCard(`Synthetic Golem ${String(index + 2)}`, golemOracle(index + 2)),
+    ),
+  ];
+}
+
 function syntheticVerifiedRuleset(dir: string): string {
   const ruleset = {
     schemaVersion: 1,
@@ -198,6 +213,8 @@ function reviewArtifact(
     engineJarSha: string;
     resourcesDigest: string;
     variantId: string;
+    /** The reviewed recipes identity checked against the evidence's record. */
+    recipesEvidenceDigest: string;
   }> = {},
 ): GauntletReadinessReview {
   const spec = {
@@ -209,6 +226,7 @@ function reviewArtifact(
     engineJarSha: fixture.engineJarSha,
     resourcesDigest: fixture.resourcesDigest,
     variantId: '100-1-2',
+    recipesEvidenceDigest: RECIPES_EVIDENCE_DIGEST,
     ...overrides,
   };
   return {
@@ -233,7 +251,7 @@ function reviewArtifact(
       resourcesSha256: spec.resourcesDigest,
       recipesSha256: spec.recipesSha,
     },
-    recipesDigest: RECIPES_EVIDENCE_DIGEST,
+    recipesDigest: spec.recipesEvidenceDigest,
     fixturesDigest: FIXTURES_DIGEST,
     podConditions: [
       {
@@ -267,6 +285,7 @@ function evidenceDocument(
     engineJarSha?: string;
     launcherSha?: string;
     resourcesDigest?: string;
+    recipesDigest?: string;
   } = {},
 ): Record<string, unknown> {
   return {
@@ -280,7 +299,10 @@ function evidenceDocument(
       resourcesSha256: overrides.resourcesDigest ?? fixture.resourcesDigest,
     },
     launcher: { jarSha256: overrides.launcherSha ?? fixture.launcherSha },
-    fixtures: { digest: FIXTURES_DIGEST, recipesDigest: RECIPES_EVIDENCE_DIGEST },
+    fixtures: {
+      digest: FIXTURES_DIGEST,
+      recipesDigest: overrides.recipesDigest ?? RECIPES_EVIDENCE_DIGEST,
+    },
     results: [
       {
         fixture: ORACLE_FIXTURE,
@@ -314,8 +336,6 @@ function seedPreviewFixture(prefix: string): PreviewFixture {
   try {
     // 100 colorless legal cards: one commander + 99 synthetic golems so the
     // ruleset audit passes without any real-world card data.
-    const golemOracle = (n: number): string =>
-      `${String(n).padStart(8, '0')}-1111-4111-8111-${String(n).padStart(12, '0')}`;
     for (let n = 1; n <= 100; n++) {
       const name = n === 1 ? 'Synthetic Command Core' : `Synthetic Golem ${String(n)}`;
       handle.db
@@ -375,13 +395,7 @@ function seedPreviewFixture(prefix: string): PreviewFixture {
       rawRef: null,
       completeness: 'complete',
     });
-    insertRevisionCards(handle.db, revision.id, [
-      revisionCard('Synthetic Command Core', golemOracle(1), 'commanders'),
-      ...GC_ORACLES.map((gcOracle, index) => revisionCard(`Game Changer ${index + 1}`, gcOracle)),
-      ...Array.from({ length: 96 }, (_, index) =>
-        revisionCard(`Synthetic Golem ${String(index + 2)}`, golemOracle(index + 2)),
-      ),
-    ]);
+    insertRevisionCards(handle.db, revision.id, syntheticDeckCards());
     setDeckCurrentRevision(handle.db, focalDeck.id, revision.id, now);
     upsertDeckMetadata(handle.db, focalDeck.id, {
       familyId: null,
@@ -505,8 +519,13 @@ function seedPreviewFixture(prefix: string): PreviewFixture {
     );
     const launcherJar = path.join(dir, 'companion-launcher.jar');
     fs.writeFileSync(launcherJar, 'fake launcher bytes');
+    // A strict-syntax mana row over the seeded mainboard: the reviewed
+    // recipes binding must parse and match the focal deck it reviews.
     const recipesFile = path.join(dir, 'reviewed-recipes.tsv');
-    fs.writeFileSync(recipesFile, 'plan\tline\tplay\n1\tmana-loop\tfund\n');
+    fs.writeFileSync(
+      recipesFile,
+      'reviewed-1\tSynthetic Golem 2\tSynthetic Golem 3\tSynthetic Golem 4\n',
+    );
     const engineJarSha = sha256File(engineJarPath);
     const launcherSha = sha256File(launcherJar);
     const resourcesDigest = resourcesTreeDigest(path.join(forgeHome, 'res'));
@@ -711,6 +730,9 @@ describe('gauntlet preview is a read-only inspectable report (VAL-QUAL-012)', ()
     expect(result.out).toContain('oracle-absent-named-card');
     expect(result.out).toContain('satisfied');
     expect(result.out).toContain('admission (qualified): would be admitted');
+    expect(result.out).toContain(
+      'collection verdict (qualified): enqueue would commit work for this deck',
+    );
     expect(result.out).toContain('estimate: unavailable');
   });
 
@@ -723,6 +745,9 @@ describe('gauntlet preview is a read-only inspectable report (VAL-QUAL-012)', ()
     const deck = report.decks[0]!;
     expect(deck.readiness.status).toBe('unreviewed');
     expect(deck.admission.admitted).toBe(true);
+    // The combined verdict mirrors what exploratory enqueue would do.
+    expect(deck.collection.enqueuesWork).toBe(true);
+    expect(deck.collection.refusalReasons).toEqual([]);
     expect(report.warnings.some((warning) => warning.includes('exploratory collection'))).toBe(
       true,
     );
@@ -755,7 +780,7 @@ describe('gauntlet preview is a read-only inspectable report (VAL-QUAL-012)', ()
     expect(deck.admission.blockers.some((blocker) => blocker.code === 'mirror-pod')).toBe(true);
   });
 
-  it('exposes an unreproducible pinned opponent snapshot instead of guessing the pod', async () => {
+  it('exposes an unreproducible pinned opponent snapshot in the combined verdict (QUAL-SCR-015)', async () => {
     const manifestPath = path.join(fixture.packsDir, 'preview-pack.json');
     const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as GauntletPackManifest;
     manifest.scenarios[0]!.opponents[0] = {
@@ -764,13 +789,21 @@ describe('gauntlet preview is a read-only inspectable report (VAL-QUAL-012)', ()
       functionalHash: 'fe'.repeat(32),
     };
     fs.writeFileSync(manifestPath, JSON.stringify(manifest));
+    writeReviews(fixture.reviewsDir, [reviewArtifact()]);
     const result = await run(fixture.dbPath, previewArgs('qualified', ['--json']));
     const report = gauntletRunPreviewReportSchema.parse(JSON.parse(result.out));
     expect(report.warnings.some((warning) => warning.includes('pinned opponent snapshot'))).toBe(
       true,
     );
     const deck = report.decks[0]!;
-    expect(deck.admission.admitted).toBe(false);
+    // The pure admission verdict alone is not the whole truth: the snapshot
+    // is an enqueue refusal condition, so the combined verdict refuses even
+    // though admission itself finds no blocker.
+    expect(deck.admission.admitted).toBe(true);
+    expect(deck.collection.enqueuesWork).toBe(false);
+    expect(
+      deck.collection.refusalReasons.some((reason) => reason.includes('pinned opponent snapshot')),
+    ).toBe(true);
   });
 });
 
@@ -846,6 +879,68 @@ describe('qualified collection refuses before any work commits (VAL-QUAL-012)', 
     );
     expect(result.exitCode).toBe(2);
     expect(result.err).toContain('stale-recipe');
+  });
+
+  it('refuses qualified custom collection when a legacy review pins no recipes bytes (QUAL-SCR-013)', async () => {
+    const legacy = reviewArtifact();
+    delete (legacy.runtime as { recipesSha256?: string }).recipesSha256;
+    writeReviews(fixture.reviewsDir, [legacy]);
+    const beforeSha = fileSha(fixture.dbPath);
+    const result = await run(
+      fixture.dbPath,
+      enqueueArgs('qualified', [
+        '--focal-arm',
+        'custom',
+        '--focal-launcher',
+        fixture.launcherJar,
+        '--focal-recipes',
+        fixture.recipesFile,
+        '--json',
+      ]),
+    );
+    // The requested bytes are not the bytes the reviewed evidence recorded:
+    // the unpinned legacy review must refuse, not warn-and-admit.
+    expect(result.exitCode).toBe(2);
+    expect(result.err).toContain('stale-recipe');
+    expect(result.err).toContain(
+      'do not match the recipes identity recorded in the loaded fixture evidence',
+    );
+    expect(fileSha(fixture.dbPath)).toBe(beforeSha);
+    // The legacy review itself stays readable: readiness still derives from
+    // it and the preview remains a read-only inspection surface.
+    const preview = await run(fixture.dbPath, previewArgs('qualified', ['--json']));
+    expect(preview.exitCode).toBe(0);
+    const report = gauntletRunPreviewReportSchema.parse(JSON.parse(preview.out));
+    expect(report.decks[0]?.readiness.status).toBe('partial');
+  });
+
+  it('admits a legacy review whose requested recipes bytes match the reviewed evidence (QUAL-SCR-013)', async () => {
+    const legacy = reviewArtifact({
+      recipesEvidenceDigest: fixture.recipesSha,
+    });
+    delete (legacy.runtime as { recipesSha256?: string }).recipesSha256;
+    writeReviews(fixture.reviewsDir, [legacy]);
+    // The evidence records exactly the requested file's recipes identity.
+    fs.writeFileSync(
+      fixture.evidencePath,
+      JSON.stringify(evidenceDocument({ recipesDigest: fixture.recipesSha })),
+    );
+    const result = await run(
+      fixture.dbPath,
+      enqueueArgs('qualified', [
+        '--focal-arm',
+        'custom',
+        '--focal-launcher',
+        fixture.launcherJar,
+        '--focal-recipes',
+        fixture.recipesFile,
+        '--json',
+      ]),
+    );
+    expect(result.exitCode).toBe(0);
+    const summary = JSON.parse(result.out) as { mode: string; enqueued: unknown[] };
+    expect(summary.mode).toBe('qualified');
+    expect(summary.enqueued).toHaveLength(1);
   });
 
   it('refuses when a requested-pod condition fails against the actual pod', async () => {
@@ -1068,5 +1163,248 @@ describe('implemented syntax through the real CLI entry (subprocess)', () => {
     const outcome = runSubprocess(enqueueArgs('qualified', ['--json']));
     expect(outcome.status).toBe(2);
     expect(outcome.stderr ?? '').toContain('refused before any work committed');
+  });
+});
+
+describe('custom recipe bindings are validated before any write (QUAL-SCR-014)', () => {
+  function customArgs(recipesFile: string, mode: string): string[] {
+    return enqueueArgs(mode, [
+      '--focal-arm',
+      'custom',
+      '--focal-launcher',
+      fixture.launcherJar,
+      '--focal-recipes',
+      recipesFile,
+      '--json',
+    ]);
+  }
+
+  it('refuses a garbage recipe TSV before any open or write in exploratory mode', async () => {
+    const garbage = path.join(fixture.dir, 'garbage.tsv');
+    fs.writeFileSync(garbage, 'this is not a recipe row\n');
+    const beforeSha = fileSha(fixture.dbPath);
+    const result = await run(fixture.dbPath, customArgs(garbage, 'exploratory'));
+    expect(result.exitCode).toBe(2);
+    expect(result.err).toContain('Invalid mana recipe at line 1');
+    // The refusal happened before the writer was even opened.
+    expect(fileSha(fixture.dbPath)).toBe(beforeSha);
+    expect(archiveCounts()).toEqual({ experiments: 0, slots: 0, packs: 0 });
+  });
+
+  it('refuses a focal-unmatched recipe TSV before any pack/experiment/slot write in exploratory mode', async () => {
+    const unmatched = path.join(fixture.dir, 'unmatched.tsv');
+    fs.writeFileSync(unmatched, 'u-1\tAbsent Producer\tAbsent Untapper\tAbsent Payoff\n');
+    const result = await run(fixture.dbPath, customArgs(unmatched, 'exploratory'));
+    // Before the fix this materialized the pack, experiment and 24 slots
+    // whose rejection waited for Java worker startup.
+    expect(result.exitCode).toBe(2);
+    expect(result.err).toContain('no supplied recipe matches the focal mainboard');
+    expect(archiveCounts()).toEqual({ experiments: 0, slots: 0, packs: 0 });
+  });
+
+  it('refuses a focal-unmatched recipe TSV inside the qualified read-only preflight', async () => {
+    const unmatched = path.join(fixture.dir, 'unmatched-qualified.tsv');
+    fs.writeFileSync(unmatched, 'u-1\tAbsent Producer\tAbsent Untapper\tAbsent Payoff\n');
+    writeReviews(fixture.reviewsDir, [reviewArtifact({ recipesSha: sha256File(unmatched) })]);
+    const beforeSha = fileSha(fixture.dbPath);
+    const result = await run(fixture.dbPath, customArgs(unmatched, 'qualified'));
+    expect(result.exitCode).toBe(2);
+    expect(result.err).toContain('qualified collection refused before any work committed');
+    expect(result.err).toContain('no supplied recipe matches the focal mainboard');
+    expect(fileSha(fixture.dbPath)).toBe(beforeSha);
+    expect(archiveCounts()).toEqual({ experiments: 0, slots: 0, packs: 0 });
+  });
+
+  it('enqueues exploratory work whose recipes match the focal deck', async () => {
+    const matching = path.join(fixture.dir, 'matching.tsv');
+    fs.writeFileSync(matching, 'm-1\tSynthetic Golem 2\tSynthetic Golem 3\tSynthetic Golem 4\n');
+    const result = await run(fixture.dbPath, customArgs(matching, 'exploratory'));
+    expect(result.exitCode).toBe(0);
+    const summary = JSON.parse(result.out) as { enqueued: Array<{ created: boolean }> };
+    expect(summary.enqueued[0]?.created).toBe(true);
+    expect(archiveCounts().experiments).toBe(1);
+  });
+
+  it('enqueues a qualified custom collection whose recipes match the review and the deck', async () => {
+    writeReviews(fixture.reviewsDir, [reviewArtifact()]);
+    const result = await run(fixture.dbPath, customArgs(fixture.recipesFile, 'qualified'));
+    expect(result.exitCode).toBe(0);
+    const summary = JSON.parse(result.out) as { mode: string; enqueued: unknown[] };
+    expect(summary.mode).toBe('qualified');
+    expect(summary.enqueued).toHaveLength(1);
+  });
+});
+
+describe('qualified default-arm keys bind the exact owned subject (QUAL-SCR-016)', () => {
+  it('gives a same-hash second deck its own experiment instead of extending another', async () => {
+    // Beta carries the SAME functional hash as Alpha: only the owned
+    // deck/revision identity distinguishes the two frozen subjects.
+    const now = '2026-12-28T00:00:00.000Z';
+    const handle = openDatabase(fixture.dbPath);
+    let betaId: string;
+    let betaRevisionId: string;
+    try {
+      const beta = upsertDeck(handle.db, {
+        source: 'import',
+        externalId: 'beta',
+        name: 'Beta Deck',
+        format: 'commander',
+        visibility: 'public',
+        sourceUrl: null,
+        lastSeenAt: now,
+      });
+      const betaRevision = insertRevision(handle.db, {
+        id: 'rev-beta',
+        deckId: beta.id,
+        contentHash: 'cc22'.repeat(16),
+        functionalHash: fixture.functionalHash,
+        printingHash: 'pp22'.repeat(16),
+        sourceUpdatedAt: null,
+        observedAt: now,
+        normalizationVersion: '1',
+        rawRef: null,
+        completeness: 'complete',
+      });
+      insertRevisionCards(handle.db, betaRevision.id, syntheticDeckCards());
+      setDeckCurrentRevision(handle.db, beta.id, betaRevision.id, now);
+      upsertDeckMetadata(handle.db, beta.id, {
+        familyId: null,
+        targetBracket: 3,
+        buildStatus: 'unknown',
+        budgetCents: null,
+        notes: null,
+        labels: [],
+      });
+      betaId = beta.id;
+      betaRevisionId = betaRevision.id;
+    } finally {
+      closeDatabase(handle);
+    }
+    writeReviews(fixture.reviewsDir, [
+      reviewArtifact(),
+      reviewArtifact({ deckId: betaId, revisionId: betaRevisionId }),
+    ]);
+    const first = await run(fixture.dbPath, enqueueArgs('qualified', ['--json']));
+    expect(first.exitCode).toBe(0);
+    const second = await run(
+      fixture.dbPath,
+      enqueueArgs('qualified', ['--deck', betaId, '--json']),
+    );
+    expect(second.exitCode).toBe(0);
+    const firstId = (JSON.parse(first.out) as { enqueued: Array<{ experimentId: string }> })
+      .enqueued[0]?.experimentId;
+    const secondSummary = JSON.parse(second.out) as {
+      enqueued: Array<{ experimentId: string; created: boolean }>;
+    };
+    // Before the fix the same-hash key let Beta extend Alpha's frozen
+    // experiment (created=false, Alpha's id).
+    expect(secondSummary.enqueued[0]?.created).toBe(true);
+    expect(secondSummary.enqueued[0]?.experimentId).not.toBe(firstId);
+    const rows = experimentRows();
+    expect(rows).toHaveLength(2);
+    expect(new Set(rows.map((row) => row.collectionMode))).toEqual(new Set(['qualified']));
+  });
+
+  it('still extends the same owned experiment on a re-request (legitimate extension)', async () => {
+    writeReviews(fixture.reviewsDir, [reviewArtifact()]);
+    const first = await run(fixture.dbPath, enqueueArgs('qualified', ['--json']));
+    expect(first.exitCode).toBe(0);
+    const firstId = (JSON.parse(first.out) as { enqueued: Array<{ experimentId: string }> })
+      .enqueued[0]?.experimentId;
+    const second = await run(fixture.dbPath, enqueueArgs('qualified', ['--games', '48', '--json']));
+    expect(second.exitCode).toBe(0);
+    const summary = JSON.parse(second.out) as {
+      enqueued: Array<{ experimentId: string; created: boolean; slotsInserted: number }>;
+    };
+    expect(summary.enqueued[0]?.created).toBe(false);
+    expect(summary.enqueued[0]?.experimentId).toBe(firstId);
+    expect(summary.enqueued[0]?.slotsInserted).toBe(24);
+    expect(archiveCounts().slots).toBe(48);
+  });
+});
+
+describe('the preview verdict combines every enqueue refusal condition (QUAL-SCR-015)', () => {
+  it('stays available with the gate disabled and shows the refusal in the verdict', async () => {
+    vi.stubEnv('GAUNTLET_ENABLED', 'false');
+    writeReviews(fixture.reviewsDir, [reviewArtifact()]);
+    const result = await run(fixture.dbPath, previewArgs('qualified', ['--json']));
+    expect(result.exitCode).toBe(0);
+    const report = gauntletRunPreviewReportSchema.parse(JSON.parse(result.out));
+    const deck = report.decks[0]!;
+    expect(deck.admission.admitted).toBe(true);
+    expect(deck.collection.enqueuesWork).toBe(false);
+    expect(
+      deck.collection.refusalReasons.some((reason) => reason.includes('GAUNTLET_ENABLED=false')),
+    ).toBe(true);
+    const human = await run(fixture.dbPath, previewArgs('qualified'));
+    expect(human.exitCode).toBe(0);
+    expect(human.out).toContain('collection verdict (qualified): REFUSED');
+    expect(human.out).toContain('GAUNTLET_ENABLED=false');
+  });
+
+  it('refuses the verdict for an eligibility failure in both modes', async () => {
+    // A hard bracket-label mismatch is exactly what enqueue refuses.
+    const handle = openDatabase(fixture.dbPath);
+    try {
+      upsertDeckMetadata(handle.db, fixture.deckId, {
+        familyId: null,
+        targetBracket: 1,
+        buildStatus: 'unknown',
+        budgetCents: null,
+        notes: null,
+        labels: [],
+      });
+    } finally {
+      closeDatabase(handle);
+    }
+    for (const mode of ['qualified', 'exploratory'] as const) {
+      const result = await run(fixture.dbPath, previewArgs(mode, ['--json']));
+      expect(result.exitCode).toBe(0);
+      const report = gauntletRunPreviewReportSchema.parse(JSON.parse(result.out));
+      const deck = report.decks[0]!;
+      expect(deck.eligibility.ok).toBe(false);
+      expect(deck.collection.enqueuesWork).toBe(false);
+      expect(
+        deck.collection.refusalReasons.some((reason) =>
+          reason.includes('does not match the benchmark bracket'),
+        ),
+      ).toBe(true);
+    }
+  });
+
+  it('surfaces the numeric-bracket warning for an unlabeled deck', async () => {
+    // No label: the numeric estimate (bracket 1 under the synthetic ruleset)
+    // skews against the pack's bracket 3 and must be surfaced, not hidden.
+    const handle = openDatabase(fixture.dbPath);
+    try {
+      upsertDeckMetadata(handle.db, fixture.deckId, {
+        familyId: null,
+        targetBracket: null,
+        buildStatus: 'unknown',
+        budgetCents: null,
+        notes: null,
+        labels: [],
+      });
+    } finally {
+      closeDatabase(handle);
+    }
+    const result = await run(fixture.dbPath, previewArgs('exploratory', ['--json']));
+    expect(result.exitCode).toBe(0);
+    const report = gauntletRunPreviewReportSchema.parse(JSON.parse(result.out));
+    const deck = report.decks[0]!;
+    expect(deck.eligibility.ok).toBe(true);
+    expect(
+      deck.warnings.some((warning) =>
+        warning.includes('estimates bracket 1 against pack bracket 3'),
+      ),
+    ).toBe(true);
+    expect(
+      report.warnings.some((warning) =>
+        warning.includes('estimates bracket 1 against pack bracket 3'),
+      ),
+    ).toBe(true);
+    expect(deck.collection.enqueuesWork).toBe(true);
+    const human = await run(fixture.dbPath, previewArgs('exploratory'));
+    expect(human.out).toContain('estimates bracket 1 against pack bracket 3');
   });
 });

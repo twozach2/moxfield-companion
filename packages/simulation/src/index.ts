@@ -9,3 +9,4 @@ export * from './experimentWorker.js';
 
 export * from './deckSource.js';
 export * from './readinessService.js';
+export * from './pilotRecipes.js';

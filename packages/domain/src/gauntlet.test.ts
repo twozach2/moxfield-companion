@@ -269,10 +269,19 @@ describe('experiment key', () => {
   });
 
   it('never pools a qualified collection with an exploratory one (VAL-QUAL-012)', () => {
-    // Mode-bound keys are v4: an exploratory enqueue can neither extend a
-    // qualified experiment nor silently relabel its slots.
-    const qualified = computeGauntletExperimentKey({ ...base, collectionMode: 'qualified' });
-    const exploratory = computeGauntletExperimentKey({ ...base, collectionMode: 'exploratory' });
+    // Qualified keys bind the exact subject (see QUAL-SCR-016 below) and
+    // never pool with an exploratory collection.
+    const subject = { deckId: 'deck-a', revisionId: 'revision-a' };
+    const qualified = computeGauntletExperimentKey({
+      ...base,
+      collectionMode: 'qualified',
+      focalIdentity: subject,
+    });
+    const exploratory = computeGauntletExperimentKey({
+      ...base,
+      collectionMode: 'exploratory',
+      focalIdentity: subject,
+    });
     expect(qualified).not.toBe(exploratory);
     // Mode-bound keys also stay separate from the pre-mode v2/v3 eras.
     expect(qualified).not.toBe(computeGauntletExperimentKey(base));
@@ -289,6 +298,42 @@ describe('experiment key', () => {
     );
     expect(computeGauntletExperimentKey({ ...focal, collectionMode: 'exploratory' })).not.toBe(
       computeGauntletExperimentKey(focal),
+    );
+  });
+
+  it('refuses a qualified key that does not bind the exact subject (QUAL-SCR-016)', () => {
+    // A qualified collection without an exact owned deck/revision identity
+    // would let a same-hash subject extend another frozen experiment; the
+    // key contract refuses to compute one instead of pooling.
+    expect(() => computeGauntletExperimentKey({ ...base, collectionMode: 'qualified' })).toThrow(
+      /qualified experiment key must bind the exact focal subject/,
+    );
+  });
+
+  it('binds the exact owned subject on qualified keys regardless of focal flags (QUAL-SCR-016)', () => {
+    // Two decks with the SAME functional hash are different owned subjects:
+    // their qualified keys must differ even though no focal-launcher flag
+    // distinguishes them, while a re-request of one subject keeps its key
+    // so legitimate allocation extension still lands on the same experiment.
+    const subjectA = { deckId: 'deck-a', revisionId: 'revision-a' };
+    const subjectB = { deckId: 'deck-b', revisionId: 'revision-b' };
+    const keyA = computeGauntletExperimentKey({
+      ...base,
+      collectionMode: 'qualified',
+      focalIdentity: subjectA,
+    });
+    const keyB = computeGauntletExperimentKey({
+      ...base,
+      collectionMode: 'qualified',
+      focalIdentity: subjectB,
+    });
+    expect(keyA).not.toBe(keyB);
+    expect(keyA).toBe(
+      computeGauntletExperimentKey({
+        ...base,
+        collectionMode: 'qualified',
+        focalIdentity: subjectA,
+      }),
     );
   });
 });

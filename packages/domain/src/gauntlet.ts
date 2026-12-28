@@ -1,3 +1,4 @@
+import { invalidInput } from './errors.js';
 import { sha256Hex, stableStringify } from './hashing.js';
 
 /**
@@ -201,24 +202,44 @@ export interface GauntletExperimentKeyInput {
    */
   pilotProfile: string;
   pilotMonteCarlo: string;
-  /** Focal launcher eras pin the exact archive subject as well as its functional hash. */
+  /**
+   * The exact owned archive subject the experiment freezes. Focal launcher
+   * eras have always pinned it (v3); a QUALIFIED collection pins it too
+   * (v5, QUAL-SCR-016) so a same-hash subject can never extend another
+   * experiment's frozen work, even on the default arm without focal flags.
+   */
   focalIdentity?: { deckId: string; revisionId: string };
   /**
    * Explicit collection mode of the request ('qualified' | 'exploratory').
-   * Mode-bound keys are version v4 and never pool a qualified collection
-   * with an exploratory one: an exploratory enqueue can neither extend a
-   * qualified experiment nor silently relabel its slots. Omitting the mode
-   * preserves the pre-mode v2/v3 keys for legacy callers and tests.
+   * Mode-bound keys never pool a qualified collection with an exploratory
+   * one: an exploratory enqueue can neither extend a qualified experiment
+   * nor silently relabel its slots. Exploratory keys are version v4 (the
+   * pre-QUAL-SCR-016 mode vocabulary); qualified keys are v5 and REQUIRE
+   * the exact focal subject. Omitting the mode preserves the pre-mode
+   * v2/v3 keys for legacy callers and tests.
    */
   collectionMode?: 'qualified' | 'exploratory';
 }
 
 export function computeGauntletExperimentKey(input: GauntletExperimentKeyInput): string {
+  if (input.collectionMode === 'qualified' && input.focalIdentity === undefined) {
+    throw invalidInput(
+      'a qualified experiment key must bind the exact focal subject (deck and revision); ' +
+        'default-arm qualified collections freeze their owned identity too so same-hash ' +
+        'subjects cannot extend another frozen experiment',
+    );
+  }
   const record = {
     adapterVersion: input.adapterVersion,
     engineBuild: input.engineBuild,
     experimentKeyVersion:
-      input.collectionMode === undefined ? (input.focalIdentity === undefined ? 'v2' : 'v3') : 'v4',
+      input.collectionMode === undefined
+        ? input.focalIdentity === undefined
+          ? 'v2'
+          : 'v3'
+        : input.collectionMode === 'qualified'
+          ? 'v5'
+          : 'v4',
     ...(input.collectionMode === undefined ? {} : { collectionMode: input.collectionMode }),
     ...(input.focalIdentity === undefined ? {} : { focalIdentity: input.focalIdentity }),
     focalFunctionalHash: input.focalFunctionalHash,

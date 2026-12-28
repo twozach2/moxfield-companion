@@ -7,16 +7,21 @@ import type {
   GauntletReadinessReview,
   ReadinessEvidenceInput,
 } from '@moxfield-companion/contracts';
+import { invalidInput } from '@moxfield-companion/domain';
 import { evaluateRunAdmission, type RunAdmissionDecision } from '@moxfield-companion/analysis';
 import {
+  countDeckMatchingRecipes,
   focalRuntimeVersion,
   GAUNTLET_PINNED_ENGINE_BUILD,
   loadReadinessEvidence,
   loadReadinessReviewArtifacts,
+  parsePilotRecipes,
   readinessEnvironment,
   resolveEngineLocation,
   resourcesTreeDigest,
+  type GauntletDeckInput,
   type LoadedReviewArtifact,
+  type PilotRecipes,
 } from '@moxfield-companion/simulation';
 import {
   getRevision,
@@ -205,6 +210,72 @@ function fileSha256(filePath: string): string | null {
   }
 }
 
+/** The focal adapter's recipe-byte bound: a nonempty TSV no larger than 16 KiB. */
+const MAX_RECIPES_BYTES = 16 * 1024;
+
+/** A requested custom recipe binding, validated before any collection work. */
+export interface RequestedPilotRecipes {
+  file: string;
+  digest: string;
+  recipes: PilotRecipes;
+}
+
+/**
+ * Loads and validates the requested custom recipe file the same way the
+ * focal adapter and the Java launcher will: byte bounds (nonempty, ≤16 KiB,
+ * mirroring the adapter's readRecipes) and the strict executable binding
+ * syntax (mirroring ManaLoopRecipe.loadFile). Returns null when no custom
+ * recipes were requested. Called before any handle is opened so a garbage
+ * binding refuses at enqueue time, never at Java worker startup.
+ */
+export function loadRequestedPilotRecipes(
+  focalArm: 'stock' | 'custom' | null,
+  recipesFile: string | null,
+): RequestedPilotRecipes | null {
+  if (focalArm !== 'custom' || recipesFile === null) {
+    return null;
+  }
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(recipesFile);
+  } catch {
+    throw invalidInput('the focal recipe file must be a nonempty TSV no larger than 16 KiB');
+  }
+  if (!stat.isFile() || stat.size === 0 || stat.size > MAX_RECIPES_BYTES) {
+    throw invalidInput('the focal recipe file must be a nonempty TSV no larger than 16 KiB');
+  }
+  const recipes = parsePilotRecipes(fs.readFileSync(recipesFile, 'utf8'));
+  const digest = fileSha256(recipesFile);
+  if (digest === null) {
+    throw invalidInput('the focal recipe file must be a nonempty TSV no larger than 16 KiB');
+  }
+  return { file: recipesFile, digest, recipes };
+}
+
+/**
+ * The enqueue refusal a custom recipe binding incurs for one focal deck:
+ * at least one supplied row must match the deck the way the Java
+ * launcher's selectPlans filters rows (mainboard pieces, commander-board
+ * support allowances). Null when the binding is applicable.
+ */
+export function pilotRecipesRefusal(
+  requested: RequestedPilotRecipes,
+  deck: GauntletDeckInput,
+): string | null {
+  const matching = countDeckMatchingRecipes(requested.recipes, {
+    mainboard: new Set(
+      deck.slots.filter((slot) => slot.board === 'mainboard').map((slot) => slot.rawName),
+    ),
+    commanders: new Set(
+      deck.slots.filter((slot) => slot.board === 'commanders').map((slot) => slot.rawName),
+    ),
+  });
+  if (matching > 0) {
+    return null;
+  }
+  return `no supplied recipe matches the focal mainboard (${requested.file})`;
+}
+
 /** The pinned install's build stamp, or null when unreadable. */
 function readBuildStamp(home: string): string | null {
   try {
@@ -309,6 +380,7 @@ export function evaluateDeckCollectionAdmission(
     requestedResourcesDigest: options.requestedResourcesDigest,
     requestedAdapterVersion: options.requestedAdapterVersion,
     reviewedEngineJarSha256: inputs.evidence.identity?.engineJarSha256 ?? null,
+    reviewedRecipesDigest: inputs.evidence.identity?.recipesDigest ?? null,
     requestedEngineBuildMatchesPin: options.requestedEngineBuildMatchesPin,
     mirrorScenarios: pod.mirrorScenarios.get(deckRow.id) ?? [],
     podOpponentMainboards: pod.opponentMainboards,

@@ -51,6 +51,14 @@ export interface RunAdmissionInput {
    */
   reviewedEngineJarSha256: string | null;
   /**
+   * sha256 the loaded fixture evidence recorded for the reviewed recipes
+   * file; null when the evidence is unavailable or records none. A legacy
+   * review artifact that omits the optional runtime.recipesSha256 pin
+   * establishes the requested recipe bytes only through this identity —
+   * never by assumption.
+   */
+  reviewedRecipesDigest: string | null;
+  /**
    * Identity of the requested install's Forge resources tree; null when
    * the tree is missing or unreadable.
    */
@@ -362,13 +370,37 @@ function evaluateFocalBindingIdentities(
     return;
   }
   if (review.runtime.recipesSha256 === undefined) {
-    // Legacy review artifact: the reviewed recipes identity binds only
-    // through the fixture-evidence digest (readiness stale-recipe).
-    // The requested file cannot be byte-verified, so say so instead of
-    // assuming a match.
-    warnings.push(
-      'review artifact does not pin the custom recipes bytes (runtime.recipesSha256); the requested recipe file is checked for validity only, and the reviewed recipes identity binds through the fixture-evidence digest',
-    );
+    // Legacy review artifact: the review itself pins no recipes bytes, so
+    // the requested bytes must be established against the applicable
+    // reviewed evidence (the fixture evidence's recorded recipes identity).
+    // A warning is not a match: without that establishment a qualified
+    // custom collection is refused, not admitted on assumption.
+    if (input.reviewedRecipesDigest === null) {
+      blockers.push(
+        blocker(
+          'stale-recipe',
+          'the active review pins no recipes bytes and the loaded fixture evidence records no recipes identity; the requested recipe bytes cannot be established against the reviewed evidence',
+        ),
+      );
+    } else if (input.requestedRecipesDigest === null) {
+      blockers.push(
+        blocker(
+          'stale-recipe',
+          'requested recipe binding is unavailable (file missing or unreadable); the active review pins no recipes bytes, so the requested recipe bytes cannot be established against the reviewed evidence',
+        ),
+      );
+    } else if (input.requestedRecipesDigest !== input.reviewedRecipesDigest) {
+      blockers.push(
+        blocker(
+          'stale-recipe',
+          'requested recipe file bytes do not match the recipes identity recorded in the loaded fixture evidence (the active review pins no recipes bytes)',
+        ),
+      );
+    } else {
+      warnings.push(
+        'review artifact does not pin the custom recipes bytes (runtime.recipesSha256); the requested recipe file was verified against the recipes identity recorded in the loaded fixture evidence',
+      );
+    }
   } else if (input.requestedRecipesDigest === null) {
     blockers.push(
       blocker(

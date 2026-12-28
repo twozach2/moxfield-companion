@@ -59,6 +59,8 @@ import {
   buildPodContext,
   evaluateDeckCollectionAdmission,
   loadAdmissionInputs,
+  loadRequestedPilotRecipes,
+  pilotRecipesRefusal,
   resolveRequestedRuntimeIdentities,
 } from '../runAdmission.js';
 import { loadRuleset } from '../rulesets.js';
@@ -797,6 +799,14 @@ function registerGauntletExperimentCommands(program: Command, gauntlet: Command)
         );
       }
       const loaded = loadRuleset(config.rulesetsDir, config.rulesetId);
+      // Custom-binding syntax is validated before ANY handle is opened, in
+      // both modes: a garbage recipe TSV must refuse at enqueue time, never
+      // materialize work whose rejection waits for Java worker startup
+      // (QUAL-SCR-014).
+      const requestedRecipes = loadRequestedPilotRecipes(
+        (opts.focalArm as 'stock' | 'custom' | undefined) ?? null,
+        opts.focalRecipes ?? null,
+      );
       if (mode === 'qualified') {
         if (!loaded.verified) {
           throw invalidInput(
@@ -868,6 +878,17 @@ function registerGauntletExperimentCommands(program: Command, gauntlet: Command)
                 refusals.push(`${deckRow.name}: [${blocker.code}] ${blocker.detail}`);
               }
             }
+            // Focal applicability of the requested custom binding, checked
+            // on the read-only open like every other qualified gate: a
+            // focal-unmatched TSV refuses here instead of materializing
+            // slots the Java worker would reject at startup.
+            if (requestedRecipes !== null) {
+              const focalDeck = loadGauntletDeck(readOnly.db, deckRow.id);
+              const refusal = pilotRecipesRefusal(requestedRecipes, focalDeck);
+              if (refusal !== null) {
+                refusals.push(`${deckRow.name}: ${refusal}`);
+              }
+            }
           }
           for (const warning of pod.snapshotWarnings) {
             refusals.push(warning);
@@ -904,6 +925,20 @@ function registerGauntletExperimentCommands(program: Command, gauntlet: Command)
             );
         if (candidates.length === 0) {
           throw invalidInput(`deck not found: ${opts.deck ?? '(no candidates)'}`);
+        }
+        // Exploratory enqueues get the same pre-write custom-binding check:
+        // the refusal lands before any pack/experiment/slot write, so no
+        // slots exist whose rejection waits for Java worker startup.
+        if (requestedRecipes !== null) {
+          for (const deckRow of candidates) {
+            const focalDeck = loadGauntletDeck(handle.db, deckRow.id);
+            const refusal = pilotRecipesRefusal(requestedRecipes, focalDeck);
+            if (refusal !== null) {
+              throw invalidInput(
+                `custom focal collection refused before any work committed (${deckRow.name}: ${refusal})`,
+              );
+            }
+          }
         }
         registerBenchmarkPack(handle.db, {
           id: manifestOutcome.manifest.packId,
@@ -964,9 +999,13 @@ function registerGauntletExperimentCommands(program: Command, gauntlet: Command)
             pilotProfile,
             pilotMonteCarlo: config.gauntlet.aiMonteCarlo,
             collectionMode: mode,
-            ...(binding === undefined
-              ? {}
-              : { focalIdentity: { deckId: focal.deckId, revisionId: focal.revisionId } }),
+            // Qualified collections freeze the exact owned subject even on
+            // the default arm: a same-hash deck must never extend another
+            // frozen experiment (QUAL-SCR-016). Focal launcher eras keep
+            // their v4-era subject binding; exploratory keys are unchanged.
+            ...(mode === 'qualified' || binding !== undefined
+              ? { focalIdentity: { deckId: focal.deckId, revisionId: focal.revisionId } }
+              : {}),
           });
           const { experiment, created } = findOrCreateExperiment(handle.db, {
             packId: manifestOutcome.manifest.packId,

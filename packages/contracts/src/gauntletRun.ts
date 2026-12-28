@@ -142,11 +142,29 @@ export const gauntletRunPreviewDeckSchema = z.strictObject({
     ok: z.boolean(),
     reason: z.string().min(1).nullable(),
   }),
+  /**
+   * Non-gating observations for this deck's collection (numeric-bracket
+   * skew warnings, binding disclosures): surfaced, never silently dropped.
+   */
+  warnings: z.array(z.string().min(1)),
   /** The full readiness record, exactly as `gauntlet readiness` derives it. */
   readiness: deckReadinessRecordSchema,
   planLines: z.array(gauntletRunPreviewPlanLineSchema),
   /** Scenario slugs whose pinned opponents include this focal deck. */
   mirrorScenarios: z.array(z.string().min(1)),
+  /**
+   * The combined verdict the enqueue command would reach for this deck
+   * under the requested mode: every known refusal condition (disabled
+   * gate, eligibility failure, unreproducible opponent snapshot, recipe
+   * binding refusal, qualified admission blockers) folded into one
+   * would-it-commit-work answer, not just the pure admission verdict.
+   */
+  collection: z.strictObject({
+    /** enqueue would create or extend work for this deck. */
+    enqueuesWork: z.boolean(),
+    /** Every refusal condition enqueue would hit, in deterministic order. */
+    refusalReasons: z.array(z.string().min(1)),
+  }),
   admission: gauntletRunPreviewAdmissionSchema,
   estimate: gauntletRunPreviewEstimateSchema,
 });

@@ -62,6 +62,12 @@ function formatDeckSection(deck: PreviewDeck, plannedSlots: number): string[] {
       ? '  eligibility: ok (ruleset audit, lifecycle, bracket)'
       : `  eligibility: REFUSED — ${deck.eligibility.reason ?? 'unknown reason'}`,
   );
+  if (deck.warnings.length > 0) {
+    lines.push('  warnings:');
+    for (const warning of deck.warnings) {
+      lines.push(`  - ${warning}`);
+    }
+  }
   lines.push(`  readiness: ${deck.readiness.status}`);
   if (deck.readiness.blockers.length > 0) {
     lines.push('  readiness blockers:');
@@ -98,6 +104,17 @@ function formatDeckSection(deck: PreviewDeck, plannedSlots: number): string[] {
   );
   for (const blocker of deck.admission.blockers) {
     lines.push(`  - [${blocker.code}] ${blocker.detail}`);
+  }
+  // The combined verdict folds every enqueue refusal condition (gate,
+  // eligibility, snapshot, binding, admission) into one displayed answer.
+  lines.push(
+    `  collection verdict (${deck.admission.mode}): ` +
+      (deck.collection.enqueuesWork
+        ? 'enqueue would commit work for this deck'
+        : 'REFUSED — enqueue would commit no work for this deck'),
+  );
+  for (const reason of deck.collection.refusalReasons) {
+    lines.push(`  - ${reason}`);
   }
   lines.push(
     deck.estimate.measured
@@ -320,6 +337,9 @@ export function registerGauntletPreview(program: Command, gauntlet: Command): vo
               aiMonteCarlo: config.gauntlet.aiMonteCarlo,
             },
             loaded,
+            // The preview stays available with the gate disabled; the
+            // combined verdict reports the refusal enqueue would raise.
+            gauntletEnabled: config.gauntlet.enabled,
             focalArm: opts.focalArm ?? null,
             launcherJar: opts.focalLauncher ?? null,
             recipesFile: opts.focalRecipes ?? null,

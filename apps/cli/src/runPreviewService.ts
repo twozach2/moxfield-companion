@@ -4,8 +4,10 @@ import type {
   GauntletRunPreviewReport,
   GauntletRunPreviewPlanLine,
 } from '@moxfield-companion/contracts';
+import { GAUNTLET_RUN_PREVIEW_REPORT_VERSION } from '@moxfield-companion/contracts';
 import {
   GAUNTLET_PINNED_ENGINE_BUILD,
+  loadGauntletDeck,
   resolveEngineLocation,
   SIMULATION_ADAPTER_VERSION,
 } from '@moxfield-companion/simulation';
@@ -21,6 +23,8 @@ import {
   buildPodContext,
   evaluateDeckCollectionAdmission,
   loadAdmissionInputs,
+  loadRequestedPilotRecipes,
+  pilotRecipesRefusal,
   resolveRequestedRuntimeIdentities,
   type PodContext,
   type RequestedRuntimeIdentities,
@@ -58,6 +62,12 @@ export interface RunPreviewRequest {
   gauntlet: RunPreviewConfig;
   /** Loaded dated ruleset, resolved by the command exactly as enqueue does. */
   loaded: LoadedRuleset;
+  /**
+   * Whether the enqueue gate is enabled. The preview stays available with
+   * the gate disabled; the displayed verdict still reports the refusal
+   * enqueue would raise (QUAL-SCR-015).
+   */
+  gauntletEnabled: boolean;
   focalArm: 'stock' | 'custom' | null;
   launcherJar: string | null;
   recipesFile: string | null;
@@ -138,6 +148,35 @@ function buildPlanLines(
 type PreviewIdentities = RequestedRuntimeIdentities;
 
 /**
+ * The requested custom recipe binding as the preview sees it. Unlike
+ * enqueue — which throws before any open — the preview stays inspectable:
+ * a refused binding becomes a disclosure warning plus a per-deck refusal
+ * reason in the combined verdict, exactly what enqueue would raise.
+ */
+type PreviewPilotRecipes =
+  | { kind: 'none' }
+  | { kind: 'error'; reason: string }
+  | { kind: 'loaded'; recipes: ReturnType<typeof loadRequestedPilotRecipes> & object };
+
+function resolvePreviewPilotRecipes(
+  request: RunPreviewRequest,
+  warnings: string[],
+): PreviewPilotRecipes {
+  if (request.focalArm !== 'custom' || request.recipesFile === null) {
+    return { kind: 'none' };
+  }
+  try {
+    const loaded = loadRequestedPilotRecipes('custom', request.recipesFile);
+    return loaded === null ? { kind: 'none' } : { kind: 'loaded', recipes: loaded };
+  } catch (error) {
+    const reason =
+      error instanceof Error ? error.message : 'requested recipe binding is unreadable';
+    warnings.push(`requested recipe binding would refuse at enqueue: ${reason}`);
+    return { kind: 'error', reason };
+  }
+}
+
+/**
  * Resolves the requested runtime identities the same way enqueue later
  * binds them: engine location + build stamp + desktop-jar bytes +
  * resources-tree identity, requested launcher/recipe file digests and the
@@ -184,6 +223,7 @@ function buildPreviewDeckSection(
   inputs: ReturnType<typeof loadAdmissionInputs>,
   identities: PreviewIdentities,
   plannedSlots: number,
+  recipes: PreviewPilotRecipes,
 ): GauntletRunPreviewReport['decks'][number] {
   const evaluated = evaluateDeckCollectionAdmission(handle, deckRow, pod, inputs, {
     mode: request.mode,
@@ -200,6 +240,37 @@ function buildPreviewDeckSection(
     requestedAdapterVersion: identities.adapterVersion,
     requestedEngineBuildMatchesPin: identities.engineBuildMatchesPin,
   });
+  // The displayed verdict combines every condition enqueue would refuse on
+  // (QUAL-SCR-015) — not only the pure admission verdict, which never sees
+  // the disabled gate, eligibility failures or unreproducible snapshots.
+  const refusalReasons: string[] = [];
+  if (!request.gauntletEnabled) {
+    refusalReasons.push(
+      'GAUNTLET_ENABLED=false: enqueue refuses to run the pinned engine locally; set GAUNTLET_ENABLED=true to allow it',
+    );
+  }
+  if (!evaluated.eligibility.ok) {
+    refusalReasons.push(evaluated.eligibility.reason ?? 'deck is ineligible');
+  }
+  if (recipes.kind === 'error') {
+    refusalReasons.push(recipes.reason);
+  } else if (recipes.kind === 'loaded') {
+    const focalDeck = loadGauntletDeck(handle.db, deckRow.id);
+    const refusal = pilotRecipesRefusal(recipes.recipes, focalDeck);
+    if (refusal !== null) {
+      refusalReasons.push(refusal);
+    }
+  }
+  if (request.mode === 'qualified') {
+    for (const warning of pod.snapshotWarnings) {
+      refusalReasons.push(warning);
+    }
+    if (!evaluated.admission.admitted) {
+      for (const blocker of evaluated.admission.blockers) {
+        refusalReasons.push(`[${blocker.code}] ${blocker.detail}`);
+      }
+    }
+  }
   const throughput = measuredThroughput(handle, deckRow.id, request.manifest.packId);
   return {
     deckId: deckRow.id,
@@ -207,9 +278,14 @@ function buildPreviewDeckSection(
     revisionId: evaluated.readiness.revisionId,
     functionalHash: evaluated.readiness.functionalHash,
     eligibility: { ok: evaluated.eligibility.ok, reason: evaluated.eligibility.reason },
+    warnings: evaluated.warnings,
     readiness: evaluated.readiness,
     planLines: buildPlanLines(evaluated.activeReview, evaluated.readiness.candidates),
     mirrorScenarios: evaluated.mirrorScenarios,
+    collection: {
+      enqueuesWork: refusalReasons.length === 0,
+      refusalReasons,
+    },
     admission: {
       mode: request.mode,
       admitted: evaluated.admission.admitted,
@@ -286,16 +362,27 @@ export function buildRunPreviewReport(
       `fixture evidence unavailable: ${inputs.evidence.unavailableReason ?? 'not configured'}`,
     );
   }
+  const recipes = resolvePreviewPilotRecipes(request, warnings);
 
   const decks = request.decks.map((deckRow) =>
-    buildPreviewDeckSection(handle, deckRow, request, pod, inputs, identities, plannedSlots),
+    buildPreviewDeckSection(
+      handle,
+      deckRow,
+      request,
+      pod,
+      inputs,
+      identities,
+      plannedSlots,
+      recipes,
+    ),
   );
   for (const deck of decks) {
     warnings.push(...deck.readiness.warnings.map((warning) => `${deck.deckName}: ${warning}`));
+    warnings.push(...deck.warnings.map((warning) => `${deck.deckName}: ${warning}`));
   }
 
   return {
-    schemaVersion: 1,
+    schemaVersion: GAUNTLET_RUN_PREVIEW_REPORT_VERSION,
     command: 'gauntlet-run-preview',
     ok: true,
     mode: request.mode,
