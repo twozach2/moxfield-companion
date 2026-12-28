@@ -387,7 +387,9 @@ describe('unsafe or unresolved bindings fail explicitly (VAL-QUAL-015)', () => {
     ]);
     const result = attempt(VARIANT_BASALT_KINNAN, surface);
     expect(result.decision).toBe('rejected');
-    expect(reasonCodes(result)).toEqual(['missing-support']);
+    // Both the absent required support and the resulting non-productive loop
+    // (produced mana only repays the untap cost) are named explicitly.
+    expect(reasonCodes(result)).toEqual(['missing-support', 'restricted-mana-unfundable']);
     expect(result.proposal).toBeNull();
   });
 
@@ -559,17 +561,41 @@ describe('unsafe or unresolved bindings fail explicitly (VAL-QUAL-015)', () => {
   });
 
   it('rejects handler shapes the existing strict handler cannot represent', () => {
+    // Five distinct supports exceed the strict Java handler's 4-support
+    // cardinality (ManaLoopRecipe rejects supports.size() > 4).
+    const supports: Array<[string, string]> = [
+      ['Support Alpha', '20000000-0000-0000-0000-0000000000a1'],
+      ['Support Beta', '20000000-0000-0000-0000-0000000000a2'],
+      ['Support Gamma', '20000000-0000-0000-0000-0000000000a3'],
+      ['Support Delta', '20000000-0000-0000-0000-0000000000a4'],
+      ['Support Epsilon', '20000000-0000-0000-0000-0000000000a5'],
+    ];
+    const wideFamily = {
+      ...manaLoopCounterDamageFamily(),
+      registry: [
+        ...manaLoopCounterDamageFamily().registry,
+        ...supports.map(([name]) => ({
+          name,
+          roles: ['support' as const],
+          minQuantity: 1,
+          produces: [],
+          untapActivation: null,
+        })),
+      ],
+    };
     const variant = candidate('397-1', '397', [
       variantCard('Basalt Monolith', ORACLE_BASALT),
       variantCard('Walking Ballista', ORACLE_BALLISTA),
-      ...Array.from({ length: 5 }, () => variantCard('Kinnan, Bonder Prodigy', ORACLE_KINNAN)),
+      variantCard('Kinnan, Bonder Prodigy', ORACLE_KINNAN),
+      ...supports.map(([name, oracleId]) => variantCard(name, oracleId)),
     ]);
     const surface = deck([
       deckCard('Basalt Monolith', ORACLE_BASALT, 'mainboard'),
       deckCard('Walking Ballista', ORACLE_BALLISTA, 'mainboard'),
-      deckCard('Kinnan, Bonder Prodigy', ORACLE_KINNAN, 'mainboard', 5),
+      deckCard('Kinnan, Bonder Prodigy', ORACLE_KINNAN, 'mainboard'),
+      ...supports.map(([name, oracleId]) => deckCard(name, oracleId, 'mainboard')),
     ]);
-    const result = attempt(variant, surface);
+    const result = attempt(variant, surface, { family: wideFamily });
     expect(result.decision).toBe('rejected');
     expect(reasonCodes(result)).toEqual(['unsupported-handler-shape']);
     expect(result.proposal).toBeNull();
@@ -632,6 +658,204 @@ describe('unsafe or unresolved bindings fail explicitly (VAL-QUAL-015)', () => {
   });
 });
 
+describe('binding proposal validation hardening (QUAL-SCR-009..012)', () => {
+  it('rejects the Basalt/Ballista loop when the recorded productivity support (Kinnan) is omitted (QUAL-SCR-009)', () => {
+    // Basalt's {T}: add {C}{C}{C} only repays its own {3} untap: without the
+    // allowlisted productivity support the loop funds nothing and the strict
+    // recorded shape exercised Kinnan, so this must never propose fundable.
+    const variant = candidate('900-1', '900', [
+      variantCard('Basalt Monolith', ORACLE_BASALT),
+      variantCard('Walking Ballista', ORACLE_BALLISTA),
+    ]);
+    const surface = deck([
+      deckCard('Basalt Monolith', ORACLE_BASALT, 'mainboard'),
+      deckCard('Walking Ballista', ORACLE_BALLISTA, 'mainboard'),
+      deckCard('Unrelated Filler', ORACLE_OTHER, 'mainboard', 20),
+    ]);
+    const result = attempt(variant, surface);
+    expect(result.decision).toBe('rejected');
+    expect(reasonCodes(result)).toEqual(['restricted-mana-unfundable']);
+    expect(result.reasons[0]?.detail).toContain('only repays its own untap cost');
+    expect(result.reasons[0]?.detail).toContain('Kinnan, Bonder Prodigy');
+    expect(result.proposal).toBeNull();
+  });
+
+  it('still rejects a Kinnan-omitting candidate even when the deck happens to hold Kinnan (QUAL-SCR-009 control)', () => {
+    // The binder binds the variant's required pieces only: a candidate that
+    // omits the productivity support proposes a recipe row without it, and
+    // the deck's unrelated Kinnan copy cannot fund that proposal.
+    const variant = candidate('901-1', '901', [
+      variantCard('Basalt Monolith', ORACLE_BASALT),
+      variantCard('Walking Ballista', ORACLE_BALLISTA),
+    ]);
+    const surface = deck([
+      deckCard('Basalt Monolith', ORACLE_BASALT, 'mainboard'),
+      deckCard('Kinnan, Bonder Prodigy', ORACLE_KINNAN, 'mainboard'),
+      deckCard('Walking Ballista', ORACLE_BALLISTA, 'mainboard'),
+    ]);
+    const result = attempt(variant, surface);
+    expect(result.decision).toBe('rejected');
+    expect(reasonCodes(result)).toEqual(['restricted-mana-unfundable']);
+    expect(result.proposal).toBeNull();
+  });
+
+  it('keeps routing a template-dependent untap to review instead of judging productivity (QUAL-SCR-009 control)', () => {
+    // With a template slot the untap mechanism is unknown: review, and the
+    // funding/productivity evaluation cannot claim anything.
+    const variant = candidate(
+      '902-1',
+      '902',
+      [
+        variantCard('Basalt Monolith', ORACLE_BASALT),
+        variantCard('Walking Ballista', ORACLE_BALLISTA),
+      ],
+      {
+        templates: [
+          {
+            templateId: 7,
+            name: 'Another untap effect',
+            scryfallQuery: 't:enchantment o:untap',
+            quantity: 1,
+            zoneLocations: ['B'],
+            mustBeCommander: false,
+          },
+        ],
+        matchState: 'template-dependent',
+      },
+    );
+    const result = attempt(variant, DECK_BASALT_KINNAN);
+    expect(result.decision).toBe('needs-review');
+    expect(reasonCodes(result)).toEqual(['ambiguous-template']);
+    expect(result.proposal).toBeNull();
+  });
+
+  it('reports an absent unallowlisted extra required piece instead of proposing without it (QUAL-SCR-010)', () => {
+    const variant = candidate('910-1', '910', [
+      variantCard('Basalt Monolith', ORACLE_BASALT),
+      variantCard('Kinnan, Bonder Prodigy', ORACLE_KINNAN),
+      variantCard('Walking Ballista', ORACLE_BALLISTA),
+      variantCard('Grim Monolith', ORACLE_GRIM),
+    ]);
+    const surface = deck([
+      deckCard('Basalt Monolith', ORACLE_BASALT, 'mainboard'),
+      deckCard('Kinnan, Bonder Prodigy', ORACLE_KINNAN, 'mainboard'),
+      deckCard('Walking Ballista', ORACLE_BALLISTA, 'mainboard'),
+    ]);
+    const result = attempt(variant, surface);
+    expect(result.decision).toBe('rejected');
+    expect(reasonCodes(result)).toEqual(['unallowlisted-piece']);
+    expect(result.reasons.find((entry) => entry.code === 'unallowlisted-piece')?.detail).toContain(
+      'Grim Monolith',
+    );
+    expect(result.proposal).toBeNull();
+  });
+
+  it('binds a supported piece presented under a raw alias display name via its resolved identity (QUAL-SCR-011)', () => {
+    const surface = deck([
+      deckCard('Basalt Monolith', ORACLE_BASALT, 'mainboard'),
+      deckCard('Kinnan, Bonder Prodigy', ORACLE_KINNAN, 'mainboard'),
+      // The revision displays the payoff under a recognized alias; the
+      // resolved Oracle identity is what the reviewed registry binds.
+      deckCard('Ballista, Walking', ORACLE_BALLISTA, 'mainboard'),
+    ]);
+    const result = attempt(VARIANT_BASALT_KINNAN, surface);
+    expect(result.decision).toBe('proposed');
+    const payoff = result.proposal?.roles.find((role) => role.role === 'payoff');
+    expect(payoff?.oracleId).toBe(ORACLE_BALLISTA);
+    expect(payoff?.name).toBe('Ballista, Walking');
+    expect(result.proposal?.warnings.join(' ')).toContain('displays it as');
+    expect(result.proposal?.warnings.join(' ')).toContain('Walking Ballista');
+  });
+
+  it('aggregates duplicate required identities into one role claim instead of a conflict (QUAL-SCR-012)', () => {
+    // The dataset lists the same required card twice (two uses); one physical
+    // copy serves both, so the binder must coalesce, not conflict.
+    const variant = candidate('920-1', '920', [
+      variantCard('Basalt Monolith', ORACLE_BASALT),
+      variantCard('Basalt Monolith', ORACLE_BASALT),
+      variantCard('Kinnan, Bonder Prodigy', ORACLE_KINNAN),
+      variantCard('Walking Ballista', ORACLE_BALLISTA),
+    ]);
+    const surface = deck([
+      deckCard('Basalt Monolith', ORACLE_BASALT, 'mainboard'),
+      deckCard('Kinnan, Bonder Prodigy', ORACLE_KINNAN, 'mainboard'),
+      deckCard('Walking Ballista', ORACLE_BALLISTA, 'mainboard'),
+    ]);
+    const result = attempt(variant, surface);
+    expect(result.decision).toBe('proposed');
+    const roles = result.proposal?.roles ?? [];
+    expect(roles.map((role) => role.role)).toEqual(['producer', 'untapper', 'payoff', 'support']);
+    for (const role of roles) {
+      expect(role.quantity).toBe(1);
+    }
+  });
+
+  it('coalesces duplicate support entries into a single support role (QUAL-SCR-012)', () => {
+    const variant = candidate('921-1', '921', [
+      variantCard('Basalt Monolith', ORACLE_BASALT),
+      variantCard('Walking Ballista', ORACLE_BALLISTA),
+      variantCard('Kinnan, Bonder Prodigy', ORACLE_KINNAN),
+      variantCard('Kinnan, Bonder Prodigy', ORACLE_KINNAN),
+    ]);
+    const surface = deck([
+      deckCard('Basalt Monolith', ORACLE_BASALT, 'mainboard'),
+      deckCard('Kinnan, Bonder Prodigy', ORACLE_KINNAN, 'mainboard'),
+      deckCard('Walking Ballista', ORACLE_BALLISTA, 'mainboard'),
+    ]);
+    const result = attempt(variant, surface);
+    expect(result.decision).toBe('proposed');
+    const supports = result.proposal?.roles.filter((role) => role.role === 'support') ?? [];
+    expect(supports).toHaveLength(1);
+    expect(supports[0]?.name).toBe('Kinnan, Bonder Prodigy');
+    expect(supports[0]?.quantity).toBe(1);
+  });
+
+  it('rejects duplicate required pieces with conflicting commander placement (QUAL-SCR-012)', () => {
+    const variant = candidate('922-1', '922', [
+      variantCard('Basalt Monolith', ORACLE_BASALT),
+      variantCard('Walking Ballista', ORACLE_BALLISTA),
+      variantCard('Kinnan, Bonder Prodigy', ORACLE_KINNAN),
+      variantCard('Kinnan, Bonder Prodigy', ORACLE_KINNAN, { mustBeCommander: true }),
+    ]);
+    const surface = deck([
+      deckCard('Basalt Monolith', ORACLE_BASALT, 'mainboard'),
+      deckCard('Kinnan, Bonder Prodigy', ORACLE_KINNAN, 'mainboard'),
+      deckCard('Walking Ballista', ORACLE_BALLISTA, 'mainboard'),
+    ]);
+    const result = attempt(variant, surface);
+    expect(result.decision).toBe('rejected');
+    expect(reasonCodes(result)).toContain('conflicting-binding');
+    expect(result.proposal).toBeNull();
+  });
+
+  it('rejects a handler shape whose support identity also claims an engine role (QUAL-SCR-012)', () => {
+    // The strict Java handler rejects a support name equal to the producer,
+    // untapper or payoff; the binder must refuse the shape up front.
+    const sharedSupport = {
+      ...manaLoopCounterDamageFamily(),
+      registry: manaLoopCounterDamageFamily().registry.map((entry) =>
+        entry.name === 'Freed from the Real'
+          ? { ...entry, roles: ['untapper' as const, 'support' as const] }
+          : entry,
+      ),
+    };
+    const variant = candidate('923-1', '923', [
+      variantCard('Faeburrow Elder', ORACLE_ELDER),
+      variantCard('Freed from the Real', ORACLE_FREED),
+      variantCard('Walking Ballista', ORACLE_BALLISTA),
+    ]);
+    const surface = deck([
+      deckCard('Faeburrow Elder', ORACLE_ELDER, 'mainboard'),
+      deckCard('Freed from the Real', ORACLE_FREED, 'mainboard'),
+      deckCard('Walking Ballista', ORACLE_BALLISTA, 'mainboard'),
+    ]);
+    const result = attempt(variant, surface, { family: sharedSupport });
+    expect(result.decision).toBe('rejected');
+    expect(reasonCodes(result)).toEqual(['unsupported-handler-shape']);
+    expect(result.proposal).toBeNull();
+  });
+});
+
 describe('proposal evidence stays explicit', () => {
   it('keeps proposals inspectable with explicitly pending evidence when none is loaded', () => {
     const result = attempt(VARIANT_BASALT_KINNAN, DECK_BASALT_KINNAN, {
@@ -677,8 +901,14 @@ describe('binding is deterministic', () => {
     const result = attempt(variant, DECK_BASALT_KINNAN);
     expect(result.decision).toBe('rejected');
     // The engine roles are covered by Basalt, so the two absent registry
-    // pieces are missing variant pieces, and the variant has no payoff at all.
-    expect(reasonCodes(result)).toEqual(['missing-payoff', 'missing-piece', 'missing-piece']);
+    // pieces are missing variant pieces, the variant has no payoff at all,
+    // and the bound loop without Kinnan only repays its own untap cost.
+    expect(reasonCodes(result)).toEqual([
+      'missing-payoff',
+      'missing-piece',
+      'missing-piece',
+      'restricted-mana-unfundable',
+    ]);
     const details = result.reasons
       .filter((reason) => reason.code === 'missing-piece')
       .map((reason) => reason.detail);

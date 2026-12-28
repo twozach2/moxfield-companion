@@ -170,7 +170,8 @@ export function proposeFamilyBinding(input: BindingAttemptInput): BindingAttempt
   // precise; a piece that never resolved claims nothing.
   const { claims, supports } = assignRoles(pieces, reasons);
   reportUncoveredRoles(claims, pieces, family, reasons);
-  reportMissingPieces(pieces, claims, reasons);
+  reportMissingPieces(pieces, claims, unresolvedNames, reasons);
+  reportUnsupportedSupportShape(claims, supports, reasons);
   if (supports.length > 4) {
     reasons.push(
       reason(
@@ -183,6 +184,12 @@ export function proposeFamilyBinding(input: BindingAttemptInput): BindingAttempt
   // is carried, never interpreted: both need explicit review.
   collectReviewReasons(input.candidate, reasons);
   const funding = evaluateFunding(claims, input.deck.colors, reasons);
+  // A fully bound loop whose recorded productive shape exercised supports
+  // this binding lacks only repays its own untap cost: never fundable.
+  const productivityGap = missingProductivitySupports(claims, supports, family, input.candidate);
+  if (productivityGap !== null) {
+    reasons.push(reason('restricted-mana-unfundable', productivityGap));
+  }
 
   reasons.sort(byCodeDetail);
   if (reasons.some((entry) => !REVIEW_REASON_CODES.has(entry.code))) {
@@ -198,6 +205,45 @@ export function proposeFamilyBinding(input: BindingAttemptInput): BindingAttempt
   };
 }
 
+/**
+ * Coalesces duplicate required identities (QUAL-SCR-012): the dataset may
+ * list one card in several uses, and one physical copy serves them all, so
+ * duplicates merge into one requirement (strongest quantity, union of the
+ * listed zones) instead of producing duplicate role claims the strict
+ * handler row cannot represent. Duplicates that disagree on commander
+ * placement are a conflicting binding, not a merge.
+ */
+function coalesceRequiredCards(
+  required: readonly RequiredCard[],
+  reasons: BindingDecisionReason[],
+): RequiredCard[] {
+  const merged = new Map<string, RequiredCard>();
+  for (const card of required) {
+    const key = card.oracleId !== null ? `id:${card.oracleId}` : `name:${nameKey(card.name)}`;
+    const existing = merged.get(key);
+    if (existing === undefined) {
+      merged.set(key, card);
+      continue;
+    }
+    if (existing.mustBeCommander !== card.mustBeCommander) {
+      reasons.push(
+        reason(
+          'conflicting-binding',
+          `variant lists ${existing.name} twice with conflicting commander placement; the strict handler row binds one piece per identity`,
+        ),
+      );
+    }
+    merged.set(key, {
+      ...existing,
+      quantity: Math.max(existing.quantity, card.quantity),
+      zoneLocations: [...new Set([...existing.zoneLocations, ...card.zoneLocations])].sort(
+        compareStrings,
+      ),
+    });
+  }
+  return [...merged.values()];
+}
+
 /** Resolves every required variant piece against the deck surface. */
 function resolveRequiredPieces(
   required: readonly RequiredCard[],
@@ -207,7 +253,7 @@ function resolveRequiredPieces(
   reasons: BindingDecisionReason[],
 ): Piece[] {
   const pieces: Piece[] = [];
-  for (const card of required) {
+  for (const card of coalesceRequiredCards(required, reasons)) {
     const entry = registry.get(nameKey(card.name));
     if (card.oracleId === null) {
       reasons.push(
@@ -232,7 +278,7 @@ function resolveRequiredPieces(
       pieces.push(unresolvedPiece(card, card.oracleId, entry ?? null));
       continue;
     }
-    pieces.push(resolveResolvedPiece(card, matches, registry, reasons));
+    pieces.push(resolveResolvedPiece(card, matches, entry ?? null, registry, reasons));
   }
   return pieces;
 }
@@ -260,6 +306,7 @@ function unresolvedPiece(
 function resolveResolvedPiece(
   card: RequiredCard,
   matches: readonly DeckSlot[],
+  variantEntry: RegistryEntry | null,
   registry: ReadonlyMap<string, RegistryEntry>,
   reasons: BindingDecisionReason[],
 ): Piece {
@@ -272,7 +319,12 @@ function resolveResolvedPiece(
     preference
       .map((board) => matches.find((match) => match.board === board))
       .find((match) => match !== undefined) ?? matches[0]!;
-  const registryEntry = registry.get(nameKey(row.name));
+  // Identity-first role binding (QUAL-SCR-011): the piece matched the deck
+  // by its resolved Oracle id, so the reviewed registry entry travels with
+  // the variant's identity; the deck-side canonical name only fills the gap
+  // when the dataset named the piece differently. Raw display names are
+  // carried as display data and never decide the binding.
+  const registryEntry = variantEntry ?? registry.get(nameKey(row.name));
   if (registryEntry === undefined) {
     reasons.push(
       reason(
@@ -439,11 +491,15 @@ function reportUncoveredRoles(
 
 /**
  * Required pieces that never landed in the deck: name what is missing,
- * unless an uncovered-role reason above already carries the piece.
+ * unless an uncovered-role reason above already carries the piece. Every
+ * absent required piece surfaces (QUAL-SCR-010): unresolved identities are
+ * already reported, and a required piece outside the reviewed registry is
+ * named instead of silently disappearing after primary role coverage.
  */
 function reportMissingPieces(
   pieces: readonly Piece[],
   claims: ReadonlyMap<BindingRole, Piece>,
+  unresolvedNames: ReadonlySet<string>,
   reasons: BindingDecisionReason[],
 ): void {
   for (const piece of pieces) {
@@ -451,8 +507,19 @@ function reportMissingPieces(
       continue;
     }
     const entry = piece.entry;
-    if (entry === null || piece.oracleId === null) {
+    if (entry === null) {
+      if (piece.oracleId !== null && !unresolvedNames.has(nameKey(piece.variantName))) {
+        reasons.push(
+          reason(
+            'unallowlisted-piece',
+            `required piece ${piece.variantName} is absent from this revision and is not in the family's reviewed role registry; the binding cannot account for it`,
+          ),
+        );
+      }
       continue; // unresolved identity (already reported) or unallowlisted
+    }
+    if (piece.oracleId === null) {
+      continue; // unresolved identity (already reported)
     }
     if (entry.roles.some((role) => role !== 'support' && !claims.has(role))) {
       continue; // the uncovered-role reason already names this piece
@@ -473,6 +540,90 @@ function reportMissingPieces(
       ),
     );
   }
+}
+
+/**
+ * Support-shape facts the strict Java handler row cannot represent
+ * (ManaLoopRecipe rejects supports equal to the producer/untapper/payoff and
+ * duplicate support names before a recipe row can load).
+ */
+function reportUnsupportedSupportShape(
+  claims: ReadonlyMap<BindingRole, Piece>,
+  supports: readonly Piece[],
+  reasons: BindingDecisionReason[],
+): void {
+  const seen = new Map<string, number>();
+  for (const piece of supports) {
+    const name = piece.deckName ?? piece.variantName;
+    for (const role of ['producer', 'untapper', 'payoff'] as const) {
+      if (claims.get(role) === piece) {
+        reasons.push(
+          reason(
+            'unsupported-handler-shape',
+            `the strict handler row cannot list ${name} as both the ${role} and a support`,
+          ),
+        );
+      }
+    }
+    seen.set(name, (seen.get(name) ?? 0) + 1);
+  }
+  for (const [name, count] of [...seen.entries()].sort((a, b) => compareStrings(a[0], b[0]))) {
+    if (count > 1) {
+      reasons.push(
+        reason(
+          'unsupported-handler-shape',
+          `the strict handler row binds each support once; ${name} is claimed ${String(count)} times`,
+        ),
+      );
+    }
+  }
+}
+
+/**
+ * Productivity validation (QUAL-SCR-009): the recorded productive shape for
+ * the bound producer/untapper pair exercised specific supports. Without them
+ * the loop's produced mana only repays its own untap cost, so the binding
+ * cannot claim to fund the payoff. Template-dependent lines have no
+ * established untap mechanism and stay with their explicit review instead.
+ */
+function missingProductivitySupports(
+  claims: ReadonlyMap<BindingRole, Piece>,
+  supports: readonly Piece[],
+  family: BindingFamilyDefinition,
+  candidate: ReadinessCandidateRecord,
+): string | null {
+  if (candidate.templates.length > 0) {
+    return null;
+  }
+  const producerEntry = claims.get('producer')?.entry ?? null;
+  const untapperEntry = claims.get('untapper')?.entry ?? null;
+  if (producerEntry === null || untapperEntry === null) {
+    return null;
+  }
+  const shape = family.evidenceShapes.find(
+    (shapeCandidate) =>
+      shapeCandidate.producer === producerEntry.name &&
+      shapeCandidate.untapper === untapperEntry.name,
+  );
+  if (shape === undefined || shape.supportsExercised.length === 0) {
+    return null;
+  }
+  const bound = [
+    ...new Set(
+      supports
+        .map((piece) => piece.entry?.name)
+        .filter((name): name is string => name !== undefined),
+    ),
+  ].sort(compareStrings);
+  const missing = shape.supportsExercised.filter((name) => !bound.includes(name));
+  if (missing.length === 0) {
+    return null;
+  }
+  return (
+    `the bound loop's produced mana only repays its own untap cost: the recorded productive ` +
+    `${producerEntry.name} shape requires support ${missing.join(', ')}; this binding binds ` +
+    `${bound.length === 0 ? 'no supports' : bound.join(', ')}`
+  );
 }
 
 /** Findings that route to explicit review instead of rejection. */
@@ -716,7 +867,7 @@ function pushRole(
   }
   if (piece.variantName !== piece.deckName) {
     warnings.push(
-      `dataset names this piece ${piece.variantName}; the local catalog resolves it as ${piece.deckName}`,
+      `dataset names this piece ${piece.variantName}; this revision displays it as ${piece.deckName}`,
     );
   }
   roles.push({

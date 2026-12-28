@@ -6,16 +6,21 @@ import path from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   catalogCards,
+  catalogNames,
+  catalogPrintings,
   closeDatabase,
   createComboDatasetImporter,
   insertRevision,
   insertRevisionCards,
+  listDecks,
   openDatabase,
   setDeckCurrentRevision,
   upsertDeck,
 } from '@moxfield-companion/storage';
+import { nameKey } from '@moxfield-companion/domain';
 import { gauntletProposalsReportSchema } from '@moxfield-companion/contracts';
 import { resetOutputWriters } from './io.js';
+import { loadDeckCandidateInventory } from './deckCandidateInventory.js';
 import { cleanTempDirs, runCli, stubHermeticGateDefaults } from './testSupport.js';
 
 /**
@@ -52,6 +57,7 @@ function revisionCard(
   oracleId: string | null,
   quantity = 1,
   board: RevisionCard['board'] = 'mainboard',
+  overrides: Partial<RevisionCard> = {},
 ): RevisionCard {
   return {
     board,
@@ -66,6 +72,7 @@ function revisionCard(
     finish: 'nonfoil',
     language: null,
     tags: [],
+    ...overrides,
   };
 }
 
@@ -496,6 +503,162 @@ describe('gauntlet proposals report (VAL-QUAL-013/014)', () => {
       expect(report.decks[0]?.warnings.join(' ')).toContain('no active local combo dataset');
     } finally {
       fs.rmSync(empty, { recursive: true, force: true });
+    }
+  });
+
+  it('binds supported pieces imported via alias and printing coordinates on the normal canonicalName=null path (QUAL-SCR-011)', async () => {
+    const dir = fs.mkdtempSync(path.join(tmpdir(), 'mfc-proposals-alias-'));
+    try {
+      const dbPath = path.join(dir, 'library.sqlite');
+      let deckId = '';
+      const handle = openDatabase(dbPath);
+      try {
+        // Normal imports retain canonicalName=null and a raw display name
+        // (csv.ts); the catalog resolves aliases and printing coordinates at
+        // query time, and that resolved identity must drive role binding.
+        const catalogRows: Array<[string, string, string]> = [
+          [ORACLE_BASALT, 'Basalt Monolith', '[]'],
+          [ORACLE_KINNAN, 'Kinnan, Bonder Prodigy', '["G","U"]'],
+          [ORACLE_BALLISTA, 'Walking Ballista', '[]'],
+        ];
+        for (const [oracleId, name, colorIdentityJson] of catalogRows) {
+          handle.db
+            .insert(catalogCards)
+            .values({ oracleId, name, nameKey: nameKey(name), colorIdentityJson })
+            .run();
+        }
+        handle.db
+          .insert(catalogNames)
+          .values([
+            {
+              nameKey: nameKey('Basalt Monolith'),
+              oracleId: ORACLE_BASALT,
+              kind: 'canonical',
+              printingId: null,
+            },
+            {
+              nameKey: nameKey('Kinnan, Bonder Prodigy'),
+              oracleId: ORACLE_KINNAN,
+              kind: 'canonical',
+              printingId: null,
+            },
+            {
+              nameKey: nameKey('Walking Ballista'),
+              oracleId: ORACLE_BALLISTA,
+              kind: 'canonical',
+              printingId: null,
+            },
+            {
+              nameKey: nameKey('Ballista, Walking'),
+              oracleId: ORACLE_BALLISTA,
+              kind: 'alias',
+              printingId: null,
+            },
+          ])
+          .run();
+        handle.db
+          .insert(catalogPrintings)
+          .values({
+            id: 'pid-basalt-alias',
+            oracleId: ORACLE_BASALT,
+            name: 'Basalt Monolith',
+            nameKey: nameKey('Basalt Monolith'),
+            setCode: 'M10',
+            collectorNumber: '201',
+            language: 'en',
+          })
+          .run();
+        const now = '2026-12-28T00:00:00.000Z';
+        const deck = upsertDeck(handle.db, {
+          source: 'import',
+          externalId: 'epsilon',
+          name: 'Epsilon Alias Imports',
+          format: null,
+          visibility: 'public',
+          sourceUrl: null,
+          lastSeenAt: now,
+        });
+        deckId = deck.id;
+        const revision = insertRevision(handle.db, {
+          id: 'rev-e1',
+          deckId: deck.id,
+          contentHash: 'e'.repeat(32),
+          functionalHash: 'e1'.repeat(16),
+          printingHash: 'ep'.repeat(16),
+          sourceUpdatedAt: null,
+          observedAt: now,
+          normalizationVersion: '1',
+          rawRef: null,
+          completeness: 'complete',
+        });
+        insertRevisionCards(handle.db, revision.id, [
+          revisionCard('Ballista, Walking', null, 1, 'mainboard', { canonicalName: null }),
+          revisionCard('Basalt Monolith', null, 1, 'mainboard', {
+            canonicalName: null,
+            setCode: 'M10',
+            collectorNumber: '201',
+          }),
+          revisionCard('Kinnan, Bonder Prodigy', null, 1, 'mainboard', { canonicalName: null }),
+        ]);
+        setDeckCurrentRevision(handle.db, deck.id, revision.id, now);
+        const importer = createComboDatasetImporter(handle.db, {
+          source: 'spellbook',
+          version: '7.7.2',
+          datasetTimestamp: '2026-12-20T14:10:51.204144+00:00',
+          digest: DATASET_DIGEST,
+          sourceUrl: 'https://json.commanderspellbook.com/variants.json.gz',
+        });
+        importer.addVariant(
+          comboVariant('300-1-2', '300', [
+            { name: 'Basalt Monolith', oracleId: ORACLE_BASALT },
+            { name: 'Kinnan, Bonder Prodigy', oracleId: ORACLE_KINNAN },
+            { name: 'Walking Ballista', oracleId: ORACLE_BALLISTA },
+          ]),
+        );
+        importer.finish();
+      } finally {
+        closeDatabase(handle);
+      }
+      // Inventory projection: the resolved canonical name rides alongside the
+      // resolved Oracle identity while the raw import display stays separate.
+      const inventoryHandle = openDatabase(dbPath);
+      try {
+        const deckRow = listDecks(inventoryHandle.db)[0];
+        expect(deckRow).toBeDefined();
+        const inventory = loadDeckCandidateInventory(inventoryHandle, deckRow!, null);
+        const ballista = inventory.slots.find((slot) => slot.rawName === 'Ballista, Walking');
+        expect(ballista?.canonicalName).toBe('Walking Ballista');
+        expect(ballista?.oracleId).toBe(ORACLE_BALLISTA);
+        expect(ballista?.rawName).toBe('Ballista, Walking');
+        const basalt = inventory.slots.find((slot) => slot.rawName === 'Basalt Monolith');
+        expect(basalt?.canonicalName).toBe('Basalt Monolith');
+        expect(basalt?.oracleId).toBe(ORACLE_BASALT);
+      } finally {
+        closeDatabase(inventoryHandle);
+      }
+      const { out, exitCode } = await run(dbPath, [
+        'gauntlet',
+        'proposals',
+        '--deck',
+        deckId,
+        '--json',
+      ]);
+      expect(exitCode).toBe(0);
+      const report = gauntletProposalsReportSchema.parse(JSON.parse(out));
+      const entry = report.decks[0]?.candidates[0];
+      expect(entry?.variantId).toBe('300-1-2');
+      expect(entry?.decision).toBe('proposed');
+      expect(entry?.proposal?.roles.map((role) => [role.role, role.name])).toEqual([
+        ['producer', 'Basalt Monolith'],
+        ['untapper', 'Basalt Monolith'],
+        ['payoff', 'Walking Ballista'],
+        ['support', 'Kinnan, Bonder Prodigy'],
+      ]);
+      expect(entry?.proposal?.resources.funding.status).toBe('fundable');
+      expect(entry?.proposal?.executable).toBe(false);
+      expect(entry?.proposal?.reviewed).toBe(false);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 

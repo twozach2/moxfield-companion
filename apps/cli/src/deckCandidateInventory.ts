@@ -28,7 +28,11 @@ import { resolveReadinessRevision } from '@moxfield-companion/simulation';
 interface InventorySlot {
   board: string;
   quantity: number;
+  /** Catalog-resolved canonical name when the slot resolved; otherwise the
+   * revision's canonical (or raw) display name. Role binding consumes this
+   * resolved identity, never the raw alias display. */
   canonicalName: string;
+  /** Raw import display name, retained separately from resolution. */
   rawName: string;
   oracleId: string | null;
   colorIdentity: readonly string[];
@@ -111,10 +115,15 @@ export function loadDeckCandidateInventory(
       .map((row) => row.canonicalName ?? row.rawName),
     slots: cards.map((row, index) => {
       const catalog = resolved[index];
+      // Query-time catalog resolution is the shared identity source: a slot
+      // resolved from a recognized alias or printing coordinates carries the
+      // catalog's canonical name for role binding (QUAL-SCR-011), while the
+      // raw import display name stays available separately.
+      const resolvedName = catalog?.status === 'resolved' ? catalog.name : null;
       return {
         board: row.board,
         quantity: row.quantity,
-        canonicalName: row.canonicalName ?? row.rawName,
+        canonicalName: resolvedName ?? row.canonicalName ?? row.rawName,
         rawName: row.rawName,
         oracleId: catalog?.status === 'resolved' ? (catalog.oracleId ?? null) : null,
         colorIdentity: catalog?.colorIdentity ?? [],
