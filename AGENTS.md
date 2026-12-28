@@ -81,6 +81,15 @@ destructive migrations.
 
 - ESM only (`"type": "module"`); relative imports need explicit `.js`
   extensions (NodeNext).
+- Naming (enforced by `@typescript-eslint/naming-convention` in
+  `eslint.config.js`): types/classes are `PascalCase`, functions, methods,
+  parameters and locals are `camelCase`, module-level constants are
+  `UPPER_CASE` (schema/registry objects may be `PascalCase`). Boundary
+  shapes that mirror external schemas may keep their source casing: raw SQL
+  row generics and Zod wire payloads use snake_case (SQLite columns,
+  `oracle_id`, `scryfall_id`) and are mapped into camelCase domain types at
+  the repository/provider boundary. Quoted non-identifier keys (HTTP header
+  names, display-key maps) are exempt.
 - Zod schemas for every external boundary live in `@moxfield-companion/contracts`.
 - CLI: `--json` prints machine-readable reports on stdout; diagnostics and
   human summaries distinguish stdout/stderr per PLAN.md §13.1; exit codes
