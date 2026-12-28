@@ -180,10 +180,11 @@ describe('forge pilot qualification runner', () => {
     }
   });
 
-  it('never reaches a fixture run with an unconfigured engine', () => {
-    const outcome = runRunner(['--fixtures', 'stock-first'], undefined);
-    expect(outcome.status).toBe(1); // sh parameter-expansion failure, no engine touched
-    expect(outcome.result).toBeNull();
+  it.each([undefined, ''])('reports missing Forge configuration (%j) as blocked', (forgeHome) => {
+    const outcome = runRunner(['--fixtures', 'stock-first'], forgeHome);
+    expect(outcome.status).toBe(2);
+    expect(outcome.stderr).toContain('set FORGE_HOME to the pinned');
+    expect(outcome.result).toMatchObject({ status: 'blocked', stage: 'pin', results: [] });
   });
 
   it('rejects unknown arguments with the usage exit code', () => {

@@ -171,7 +171,8 @@ blocked_exit() { # stage reason
   exit 2
 }
 
-forge_home=${FORGE_HOME:?Set FORGE_HOME to the pinned 2.0.17-SNAPSHOT-12.27 installation}
+forge_home=${FORGE_HOME:-}
+[ -n "$forge_home" ] || blocked_exit pin "set FORGE_HOME to the pinned ${pin_label} installation"
 forge_home=$(CDPATH='' cd -- "$forge_home" && pwd) || blocked_exit pin "cannot enter FORGE_HOME: $forge_home"
 jar="$forge_home/forge-gui-desktop-2.0.17-SNAPSHOT-jar-with-dependencies.jar"
 if [ ! -f "$jar" ] || [ ! -f "$forge_home/res/cardsfolder/cardsfolder.zip" ] \
