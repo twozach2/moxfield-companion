@@ -91,6 +91,27 @@ destructive migrations.
   the repository/provider boundary. Quoted non-identifier keys (HTTP header
   names, display-key maps) are exempt.
 - Zod schemas for every external boundary live in `@moxfield-companion/contracts`.
+- Layer boundaries are enforced by `no-restricted-imports` in
+  `eslint.config.js`; dependencies point strictly downward and each package
+  may import only what its `package.json` declares: domain imports nothing;
+  contracts/analysis/providers/storage may use domain (+ contracts);
+  simulation adds storage; sync adds providers and storage; `apps/cli` may
+  use everything. Nothing may import `@moxfield-companion/cli`.
+- Size and complexity gates: `max-lines` caps files at 1500 code lines
+  (blank lines/comments excluded) and `complexity` caps functions at the
+  current worst (110). `pnpm complexity:check` additionally ratchets
+  complexity debt in CI: it prints the full histogram and fails if any
+  function exceeds the ceiling or if the inventory of functions over
+  complexity 25 grows (budget 15). Tighten the numbers as refactors land;
+  never raise them to land a change.
+- Duplication: `pnpm dup:check` (jscpd, config in `.jscpd.json`) fails when
+  duplicated lines exceed 4% (baseline 2.72% at min 50 tokens, TS/JS
+  sources). Extract shared helpers instead of pasting; do not raise the
+  threshold to admit new clones.
+- TODO/FIXME markers must reference their tracker (PLAN.md or an issue),
+  enforced by `pnpm check:todos`: write `TODO(#123): ...` or
+  `FIXME: see PLAN.md §7.3`. The scanner checks tracked files and fails CI
+  on orphan markers; track debt as issues, not comments.
 - CLI: `--json` prints machine-readable reports on stdout; diagnostics and
   human summaries distinguish stdout/stderr per PLAN.md §13.1; exit codes
   come from `@moxfield-companion/domain` `AppError.exitCode`
