@@ -180,6 +180,7 @@ pnpm pkgs:check     # workspace dependency consistency (manypkg)
 pnpm dup:check      # jscpd duplication budget
 pnpm complexity:check  # cyclomatic-complexity debt ratchet
 pnpm check:todos    # TODO/FIXME markers must reference their tracker (see PLAN.md §13)
+pnpm check:flags    # feature-gate audit: declared, consumed and documented
 pnpm check:agents-md  # AGENTS.md links and commands must match the repo
 pnpm docs:generate  # regenerate docs/cli-reference.md from the commander tree
 pnpm docs:check     # fail when docs/cli-reference.md is stale

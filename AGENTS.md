@@ -70,6 +70,7 @@ pnpm pkgs:check     # manypkg: workspace dependency consistency
 pnpm dup:check      # jscpd duplication budget (config: .jscpd.json)
 pnpm complexity:check  # cyclomatic-complexity debt ratchet
 pnpm check:todos    # TODO/FIXME markers must reference their tracker (see PLAN.md §13)
+pnpm check:flags    # env gates: declared, consumed and documented, or the audit fails
 pnpm check:agents-md  # this file's links and pnpm commands must match the repo
 pnpm docs:generate  # regenerate docs/cli-reference.md from the commander tree
 pnpm docs:check     # fail when docs/cli-reference.md is stale
@@ -128,6 +129,13 @@ destructive migrations.
   enabled as a repository setting for vulnerability alerts; do not
   re-add a `.github/dependabot.yml` while Renovate manages versions, and
   do not bump dependencies past Renovate's policy by hand.
+- **Feature gates:** the repository's flags are its environment gates. Every
+  gate must be declared in `apps/cli/src/config.ts` or a provider adapter,
+  documented in `.env.example`, and consumed downstream; `pnpm check:flags`
+  fails CI on gates that are read-but-undeclared, declared-but-unconsumed,
+  documented-but-unimplemented, or stale audit bookkeeping. Retire a gate by
+  removing it from code, `.env.example` and any audit allowlist in the same
+  change.
 - **Labels:** `type:*` (bug, feature, chore, docs, tech-debt),
   `area:*` (packages + cli/docs/ci — auto-applied by the labeler workflow),
   `priority:P0…P3` (P0 = broken shipped behavior, P3 = nice to have),
