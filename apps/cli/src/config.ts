@@ -11,7 +11,6 @@ import {
 export interface CompanionConfig {
   databasePath: string;
   exportDir: string;
-  logLevel: string;
   rulesetId: string;
   rulesetsDir: string;
   gauntlet: GauntletConfig;
@@ -23,7 +22,7 @@ export interface CompanionConfig {
  * refuses to run unless GAUNTLET_ENABLED=true, while read-only commands
  * (doctor, packs list) work regardless.
  */
-export interface GauntletConfig {
+interface GauntletConfig {
   enabled: boolean;
   /** Pinned Forge install directory (containing the desktop jar + res/). */
   forgeHome: string;
@@ -64,7 +63,7 @@ export interface GauntletConfig {
  * (2.0.17-SNAPSHOT-12.17). The engine loads profiles from that directory at
  * runtime; this list is the fail-closed validation surface for FORGE_AI_PROFILE.
  */
-export const FORGE_AI_PROFILES = [
+const FORGE_AI_PROFILES = [
   'Cautious',
   'Default',
   'Experimental',
@@ -86,7 +85,7 @@ function envEnum<T extends string>(name: string, fallback: T, allowed: readonly 
   return raw as T;
 }
 
-export function resolveGauntletConfig(): GauntletConfig {
+function resolveGauntletConfig(): GauntletConfig {
   const enabled = (process.env.GAUNTLET_ENABLED ?? '').trim().toLowerCase() === 'true';
   const aiProfile = (process.env.FORGE_AI_PROFILE ?? '').trim();
   if (aiProfile !== '' && !(FORGE_AI_PROFILES as readonly string[]).includes(aiProfile)) {
@@ -246,13 +245,11 @@ export function loadConfig(dbPathOverride?: string): CompanionConfig {
   const databasePath =
     dbPathOverride?.trim() || (process.env.DATABASE_PATH ?? '').trim() || 'data/companion.sqlite';
   const exportDir = (process.env.EXPORT_DIR ?? '').trim() || 'exports';
-  const logLevel = (process.env.LOG_LEVEL ?? '').trim() || 'info';
   const rulesetId = (process.env.RULESET_ID ?? '').trim() || 'commander-2026-12-14';
   const rulesetsDir = (process.env.RULESETS_DIR ?? '').trim() || 'rulesets';
   return {
     databasePath,
     exportDir,
-    logLevel,
     rulesetId,
     rulesetsDir,
     gauntlet: resolveGauntletConfig(),

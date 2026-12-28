@@ -1,0 +1,52 @@
+# Area labels are applied automatically to pull requests by path. Type and
+# priority labels are chosen by the author (see the PR template and
+# AGENTS.md for the taxonomy).
+area:cli:
+  - changed-files:
+      - any-glob-to-any-file: apps/cli/**
+
+area:analysis:
+  - changed-files:
+      - any-glob-to-any-file: packages/analysis/**
+
+area:contracts:
+  - changed-files:
+      - any-glob-to-any-file: packages/contracts/**
+
+area:domain:
+  - changed-files:
+      - any-glob-to-any-file: packages/domain/**
+
+area:providers:
+  - changed-files:
+      - any-glob-to-any-file: packages/providers/**
+
+area:simulation:
+  - changed-files:
+      - any-glob-to-any-file: packages/simulation/**
+
+area:storage:
+  - changed-files:
+      - any-glob-to-any-file: packages/storage/**
+
+area:sync:
+  - changed-files:
+      - any-glob-to-any-file: packages/sync/**
+
+area:docs:
+  - changed-files:
+      - any-glob-to-any-file:
+          - docs/**
+          - '*.md'
+
+area:ci:
+  - changed-files:
+      - any-glob-to-any-file:
+          - .github/**
+          - scripts/**
+
+dependencies:
+  - changed-files:
+      - any-glob-to-any-file:
+          - pnpm-lock.yaml
+          - '**/package.json'

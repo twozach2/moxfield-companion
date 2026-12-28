@@ -17,7 +17,7 @@ export interface LoadedRuleset {
   verified: boolean;
 }
 
-export function rulesetPath(rulesetsDir: string, id: string): string {
+function rulesetPath(rulesetsDir: string, id: string): string {
   if (!/^[a-z0-9-]+$/.test(id)) {
     throw invalidInput(`invalid ruleset id "${id}"`);
   }
@@ -60,14 +60,4 @@ export function loadRuleset(rulesetsDir: string, id: string): LoadedRuleset {
     throw invalidInput(`ruleset "${id}" is inconsistent: ${detail}`);
   }
   return { ruleset, filePath: file, verified: isVerifiedRuleset(ruleset) };
-}
-
-/** List available ruleset ids (filenames without extension), sorted. */
-export function listRulesets(rulesetsDir: string): string[] {
-  if (!fs.existsSync(rulesetsDir)) return [];
-  return fs
-    .readdirSync(rulesetsDir)
-    .filter((name) => name.endsWith('.json'))
-    .map((name) => name.slice(0, -'.json'.length))
-    .sort();
 }

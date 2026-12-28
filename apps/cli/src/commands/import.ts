@@ -14,7 +14,7 @@ const STATUS_MARKS: Record<DeckImportOutcome['status'], string> = {
   failed: '✗',
 };
 
-export function formatImportReport(report: ImportReport): string {
+function formatImportReport(report: ImportReport): string {
   const lines: string[] = [];
   lines.push(report.dryRun ? 'Import preview (dry run; nothing written)' : 'Import report');
   for (const deck of report.decks) {
