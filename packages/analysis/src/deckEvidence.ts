@@ -1,4 +1,8 @@
-import { compareStrings } from '@moxfield-companion/domain';
+import {
+  compareStrings,
+  classifyFocalResult,
+  resolveRecordedFocalSeat,
+} from '@moxfield-companion/domain';
 import type { GauntletOutcome } from '@moxfield-companion/contracts';
 
 /**
@@ -17,6 +21,8 @@ export interface EvidenceTrial {
   opponentDeckIds?: string[];
   /** Focal-centric classification recorded by the producing run. */
   focalOutcome?: GauntletOutcome | null;
+  /** 1-based focal seat recorded by the producing run; null for legacy
+   * rows (resolved inside from unique deck-id occupancy, never guessed). */
   focalSeat?: number | null;
   winnerSeat: number | null;
   seats: Array<{ deckId: string }>;
@@ -70,10 +76,13 @@ export interface DeckEvidence {
   /** One tally per (evidence class, compatibility key) pair. */
   tallies: EvidenceClassTally[];
   /**
-   * Focal-perspective outcomes per (opponent, class partition): in a
-   * multiplayer game the focal deck beat the table or lost to it, so each
-   * opponent present records the focal deck's own result. Mirrors count
-   * once per occupied seat.
+   * Focal-perspective outcomes per (opponent, class partition). Each row
+   * counts opponent-seat exposures, not whole games: a pod with two seats
+   * of the same opponent deck contributes two exposures to that matchup,
+   * and every exposure carries the focal deck's own result (natural
+   * win/loss/draw, censoring timeout, or recorded error). Mirrors count
+   * once per occupied seat and never appear in the mirror deck's own
+   * report.
    */
   matchups: EvidenceMatchup[];
   /** Durable experiments behind this deck, sorted by priority then id. */
@@ -102,19 +111,6 @@ function emptyTally(): EvidenceTally {
   return { games: 0, wins: 0, losses: 0, draws: 0, timeouts: 0, errors: 0 };
 }
 
-/** The producing run's focal classification is authoritative; deriving the
- * seat from the pod is the legacy fallback and is only sound when the focal
- * deck occupies a unique deck id. */
-function focalResult(trial: EvidenceTrial, deckId: string): 'win' | 'loss' | 'unresolved' {
-  if (trial.focalOutcome === 'win' || trial.focalOutcome === 'loss') {
-    return trial.focalOutcome;
-  }
-  const focalSeat = trial.focalSeat ?? trial.seats.findIndex((seat) => seat.deckId === deckId) + 1;
-  if (focalSeat === 0) return 'unresolved';
-  if (trial.winnerSeat === null) return 'unresolved';
-  return trial.winnerSeat === focalSeat ? 'win' : 'loss';
-}
-
 export function computeDeckEvidence(
   deckId: string,
   trials: EvidenceTrial[],
@@ -134,14 +130,16 @@ export function computeDeckEvidence(
     }
     tally.games += 1;
 
-    const result =
-      trial.outcome === 'timeout'
-        ? 'timeout'
-        : trial.outcome === 'error' || trial.outcome === 'loss'
-          ? 'error'
-          : trial.outcome === 'draw'
-            ? 'draw'
-            : focalResult(trial, deckId);
+    // The recorded focal outcome is authoritative; without it the seat
+    // table resolves the focal seat only when the focal deck occupies
+    // exactly one seat. Unprovable provenance is a conservative error,
+    // never a natural loss (accounting remediation).
+    const result = classifyFocalResult({
+      outcome: trial.outcome,
+      focalOutcome: trial.focalOutcome ?? null,
+      winnerSeat: trial.winnerSeat,
+      focalSeat: resolveRecordedFocalSeat(trial.focalSeat ?? null, deckId, trial.seats),
+    });
 
     if (result === 'timeout') {
       tally.timeouts += 1;
@@ -171,11 +169,17 @@ export function computeDeckEvidence(
         };
         matchupByKey.set(key, matchup);
       }
+      // One exposure per occupied opponent seat: repeated opponents
+      // contribute multiple exposures, and every exposure is a game the
+      // focal deck played against that opponent id — never the opponent's
+      // own focal record.
       matchup.games += 1;
       if (result === 'timeout') {
         matchup.timeouts += 1;
       } else if (result === 'error') {
-        matchup.losses += 1;
+        // Recorded errors (including the defensive raw global loss) are
+        // error exposures, never natural matchup losses.
+        matchup.errors += 1;
       } else if (result === 'draw') {
         matchup.draws += 1;
       } else if (result === 'win') {

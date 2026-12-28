@@ -9,7 +9,13 @@ import type {
   DeckShowReport,
   DeckDiffReport,
 } from '@moxfield-companion/contracts';
-import { gauntletCompareReportSchema } from '@moxfield-companion/contracts';
+import {
+  gauntletCompareReportSchema,
+  gauntletEvidenceReportSchema,
+  gauntletStandingsReportSchema,
+  gauntletStatusDetailReportSchema,
+  gauntletStatusListReportSchema,
+} from '@moxfield-companion/contracts';
 import { resetOutputWriters, setOutputWriters } from './io.js';
 import { buildProgram } from './program.js';
 import {
@@ -18,6 +24,8 @@ import {
   completeBatch,
   ensureExperimentSlots,
   findOrCreateExperiment,
+  insertGauntletRun,
+  insertGauntletTrial,
   listBenchmarkScenarios,
   listDecks,
   openDatabase,
@@ -666,6 +674,507 @@ describe('companion CLI (end-to-end, in-process)', () => {
       } finally {
         vi.unstubAllEnvs();
       }
+    });
+  });
+
+  describe('gauntlet focal accounting reports', () => {
+    const SEAT_POLICY = 'trial-balanced-24-v2';
+    const NOW = '2026-01-01T00:00:00.000Z';
+
+    interface AccountingFixture {
+      dbPath: string;
+      focalId: string;
+      opponentIds: string[];
+      experimentId: string;
+      dir: string;
+    }
+
+    /** Imports the synthetic library and seeds mixed certified slots plus
+     * legacy benchmark trials whose provenance the reports must classify
+     * conservatively (global winners, raw losses, unprovable rows). */
+    async function seedAccountingFixture(prefix: string): Promise<AccountingFixture> {
+      const dir = makeTempDir(prefix);
+      const dbPath = path.join(dir, 'library.sqlite');
+      const imported = await run(dbPath, [
+        'import',
+        '--manifest',
+        path.join(FIXTURE_DIR, 'manifest.json'),
+      ]);
+      expect(imported.exitCode).toBe(0);
+      const handle = openDatabase(dbPath);
+      try {
+        const allDecks = listDecks(handle.db);
+        const focal = allDecks.find((deck) => deck.externalId === 'sunfall-vanguard');
+        const ember = allDecks.find((deck) => deck.externalId === 'ember-brew');
+        const tide = allDecks.find((deck) => deck.externalId === 'tide-partners');
+        if (!focal?.currentRevisionId || !ember || !tide) throw new Error('fixture decks missing');
+        const opponentIds = [ember.id, tide.id];
+        const packId = 'pack-accounting';
+        registerBenchmarkPack(handle.db, {
+          id: packId,
+          digest: 'a'.repeat(64),
+          name: 'Accounting pack',
+          seatPolicy: SEAT_POLICY,
+          createdAt: NOW,
+          scenarios: [
+            {
+              slug: 'mixed',
+              archetype: 'aggro',
+              // Ember occupies two pod roles: repeated-opponent exposures.
+              opponentDeckIds: [ember.id, ember.id, tide.id],
+              opponents: [ember, ember, tide].map((deck) => ({
+                deckId: deck.id,
+                revisionId: deck.currentRevisionId ?? 'rev',
+                functionalHash: 'c'.repeat(64),
+              })),
+            },
+          ],
+        });
+        const { experiment } = findOrCreateExperiment(handle.db, {
+          packId,
+          packDigest: 'a'.repeat(64),
+          seatPolicy: SEAT_POLICY,
+          focalDeckId: focal.id,
+          focalRevisionId: focal.currentRevisionId,
+          focalFunctionalHash: 'b'.repeat(64),
+          engineBuild: 'test-engine',
+          engineHome: '/fake',
+          adapterVersion: '1',
+          rulesProfile: {},
+          timeLimitPerGameMs: 120_000,
+          pilotProfile: 'default',
+          pilotMc: 'off',
+          now: NOW,
+          experimentKey: 'accounting-key',
+          targetGamesPerArchetype: 10,
+        });
+        ensureExperimentSlots(
+          handle.db,
+          experiment,
+          listBenchmarkScenarios(handle.db, packId),
+          NOW,
+        );
+        // Claim one slot per lease (each seat order is its own group) and
+        // settle through the real lease path. Claim order is independent of
+        // slotIndex, so reshaping below keys off the claimed slot ids.
+        const claimed: Array<{ id: string; focalSeat: number }> = [];
+        const leases: ReturnType<typeof claimNextBatch>[] = [];
+        for (let index = 0; index < 8; index++) {
+          const claim = claimNextBatch(handle.db, {
+            workerId: 'worker-1',
+            batchSize: 8,
+            leaseTtlMs: 60_000,
+            now: NOW,
+            pilotProfile: 'default',
+            pilotMc: 'off',
+          });
+          if (claim === null || claim.slots.length !== 1) throw new Error('expected one slot');
+          const slot = claim.slots[0];
+          if (slot === undefined) throw new Error('missing slot');
+          claimed.push({ id: slot.id, focalSeat: slot.focalSeat });
+          leases.push(claim);
+        }
+        claimed.forEach((slot, index) => {
+          const winSeat = index === 1 || index >= 4 ? slot.focalSeat : (slot.focalSeat % 4) + 1;
+          completeBatch(handle.db, {
+            leaseId: leases[index]?.lease.id ?? '',
+            now: NOW,
+            results: [
+              index === 2
+                ? {
+                    slotId: slot.id,
+                    outcome: 'draw' as const,
+                    focalOutcome: 'draw' as const,
+                    winnerSeat: null,
+                    turns: 10,
+                    durationMs: 1000,
+                    endReason: 'natural',
+                    message: null,
+                  }
+                : index === 3
+                  ? {
+                      slotId: slot.id,
+                      outcome: 'timeout' as const,
+                      focalOutcome: 'timeout' as const,
+                      winnerSeat: null,
+                      turns: null,
+                      durationMs: 1000,
+                      endReason: 'adapter_watchdog',
+                      message: null,
+                    }
+                  : {
+                      slotId: slot.id,
+                      outcome: 'win' as const,
+                      focalOutcome: index === 0 ? ('loss' as const) : ('win' as const),
+                      winnerSeat: winSeat,
+                      turns: 10,
+                      durationMs: 1000,
+                      endReason: 'natural',
+                      message: null,
+                    },
+            ],
+            interruptionReason: null,
+          });
+        });
+        // Reshape four settled rows into the historical/defensive forms the
+        // reports must classify without inventing results or seats.
+        const reshape = (
+          slot: { id: string; focalSeat: number } | undefined,
+          patch: { outcome: string; focalOutcome: string | null; winnerSeat: number | null },
+        ): void => {
+          if (slot === undefined) throw new Error('missing claimed slot');
+          handle.sqlite
+            .prepare(
+              'UPDATE gauntlet_experiment_slots SET outcome = ?, focal_outcome = ?, winner_seat = ? WHERE id = ?',
+            )
+            .run(patch.outcome, patch.focalOutcome, patch.winnerSeat, slot.id);
+        };
+        reshape(claimed[4], { outcome: 'win', focalOutcome: null, winnerSeat: null }); // unprovable
+        reshape(claimed[5], { outcome: 'loss', focalOutcome: 'loss', winnerSeat: 1 }); // raw loss = error
+        reshape(claimed[6], { outcome: 'error', focalOutcome: null, winnerSeat: null }); // recorded error
+        // Derived focal loss: no recorded focal outcome, another seat won.
+        const otherSeat = (seat: number): number => (seat % 4) + 1;
+        reshape(claimed[7], {
+          outcome: 'win',
+          focalOutcome: null,
+          winnerSeat: otherSeat(claimed[7]?.focalSeat ?? 1),
+        });
+
+        // Legacy benchmark trials (no schedule version, no recorded seat):
+        // unique-occupancy derivation, defensive raw loss, ambiguous mirror
+        // and a suspect engine-clock timeout.
+        const legacyRun = insertGauntletRun(handle.db, {
+          packId,
+          focalDeckId: focal.id,
+          focalRevisionId: focal.currentRevisionId,
+          focalFunctionalHash: 'b'.repeat(64),
+          requestedGamesPerArchetype: 4,
+          configDigest: 'legacy-digest',
+          engineBuild: '2.0.17-SNAPSHOT-12.17',
+          engineHome: '/fake',
+          rulesProfile: {},
+          seatPolicy: 'balanced-24-v1',
+          timeLimitPerGameMs: 120_000,
+          startedAt: NOW,
+        });
+        const seatsOf = (deckIds: string[]) =>
+          deckIds.map((deckId, index) => ({
+            seat: index + 1,
+            deckId,
+            revisionId: `rev-${deckId}`,
+            functionalHash: 'c'.repeat(64),
+          }));
+        const legacyTrials = [
+          {
+            scenarioId: `${packId}:mixed`,
+            trialIndex: 0,
+            seats: seatsOf([focal.id, ember.id, tide.id, ember.id]),
+            outcome: 'win' as const,
+            focalOutcome: null,
+            winnerSeat: 3,
+            turns: 12,
+            durationMs: 30_000,
+          },
+          {
+            scenarioId: `${packId}:mixed`,
+            trialIndex: 1,
+            seats: seatsOf([focal.id, ember.id, tide.id, ember.id]),
+            outcome: 'loss' as const,
+            focalOutcome: null,
+            winnerSeat: 2,
+            turns: 5,
+            durationMs: 20_000,
+          },
+          {
+            scenarioId: `${packId}:mixed`,
+            trialIndex: 2,
+            seats: seatsOf([focal.id, focal.id, ember.id, tide.id]),
+            outcome: 'win' as const,
+            focalOutcome: null,
+            winnerSeat: 2,
+            turns: 8,
+            durationMs: 25_000,
+          },
+          {
+            scenarioId: `${packId}:mixed`,
+            trialIndex: 3,
+            seats: seatsOf([focal.id, ember.id, tide.id, ember.id]),
+            outcome: 'timeout' as const,
+            focalOutcome: null,
+            winnerSeat: null,
+            turns: null,
+            durationMs: 120_082,
+            qualityFlags: 'legacy_pilot,suspect_engine_clock',
+          },
+        ];
+        for (const legacyTrial of legacyTrials) {
+          insertGauntletTrial(handle.db, {
+            runId: legacyRun.id,
+            startedAt: NOW,
+            finishedAt: NOW,
+            message: null,
+            ...legacyTrial,
+          });
+        }
+        return { dbPath, focalId: focal.id, opponentIds, experimentId: experiment.id, dir };
+      } finally {
+        closeDatabase(handle);
+      }
+    }
+
+    it('emits schema-valid standings with coordinated trial provenance counters', async () => {
+      const { dbPath, focalId, opponentIds } = await seedAccountingFixture('mfc-cli-standings-');
+      const json = await run(dbPath, ['gauntlet', 'standings', '--json']);
+      expect(json.exitCode).toBe(0);
+      expect(json.err).toBe('');
+      const report = gauntletStandingsReportSchema.parse(JSON.parse(json.out));
+      expect(report.legacyTrials).toBe(4);
+      expect(report.certifiedTrials).toBe(8);
+      expect(report.suspectTrials).toBe(1);
+      const focalRows = report.standings.filter((row) => row.deckId === focalId);
+      expect(focalRows).toHaveLength(2);
+      const certified = focalRows.find((row) => row.evidenceClass === 'certified');
+      // Global winners stayed losses, the raw global loss and the
+      // unprovable row stayed errors: 1W/2L/1D/1 timeout/3 errors.
+      expect(certified?.focal).toEqual({
+        games: 8,
+        wins: 1,
+        losses: 2,
+        draws: 1,
+        timeouts: 1,
+        errors: 3,
+      });
+      const historical = focalRows.find((row) => row.evidenceClass === 'historical_pilot');
+      // Derived legacy loss, defensive raw-loss error, unprovable mirror
+      // error and the censored timeout: 0W/1L/0D/1 timeout/2 errors. The
+      // legacy-evidence flagger labels null-class runs historical_pilot.
+      expect(historical?.focal).toEqual({
+        games: 4,
+        wins: 0,
+        losses: 1,
+        draws: 0,
+        timeouts: 1,
+        errors: 2,
+      });
+      // Opponent appearances stay separate from focal records and use the
+      // winning-seat perspective only on natural appearances: across the
+      // four natural slots, one of ember's two pod seats won once (the
+      // other seat lost that game), and both drew the natural draw.
+      const emberRow = report.standings.find(
+        (row) => row.deckId === opponentIds[0] && row.evidenceClass === 'certified',
+      );
+      expect(emberRow?.opponent).toEqual({
+        games: 8,
+        wins: 1,
+        losses: 5,
+        draws: 2,
+        timeouts: 0,
+        errors: 0,
+      });
+      const human = await run(dbPath, ['gauntlet', 'standings']);
+      expect(human.out).toContain('as opponent (appearances, not focal games)');
+      expect(human.out).toContain('8 certified (trial-balanced-24-v2)');
+      expect(human.out).toContain('4 legacy pilot');
+      expect(human.out).toContain('1 suspect engine-clock');
+    });
+
+    it('emits schema-valid evidence with labeled opponent-seat exposures', async () => {
+      const { dbPath, focalId, opponentIds } = await seedAccountingFixture('mfc-cli-evidence-');
+      const json = await run(dbPath, ['gauntlet', 'evidence', focalId, '--json']);
+      expect(json.exitCode).toBe(0);
+      expect(json.err).toBe('');
+      const report = gauntletEvidenceReportSchema.parse(JSON.parse(json.out));
+      expect(report.tallies).toHaveLength(2);
+      const certified = report.tallies.find((tally) => tally.evidenceClass === 'certified');
+      expect(certified).toMatchObject({
+        games: 8,
+        wins: 1,
+        losses: 2,
+        draws: 1,
+        timeouts: 1,
+        errors: 3,
+      });
+      const emberCertified = report.matchups.find(
+        (matchup) =>
+          matchup.opponentDeckId === opponentIds[0] && matchup.evidenceClass === 'certified',
+      );
+      // Ember occupies two pod roles per game: eight resolved games give
+      // sixteen exposures carrying the focal result, errors separate from
+      // natural losses.
+      expect(emberCertified).toMatchObject({
+        games: 16,
+        wins: 2,
+        losses: 4,
+        draws: 2,
+        timeouts: 2,
+        errors: 6,
+        unit: 'opponent-seat-exposures',
+      });
+      const emberHistorical = report.matchups.find(
+        (matchup) =>
+          matchup.opponentDeckId === opponentIds[0] && matchup.evidenceClass === 'historical_pilot',
+      );
+      // Legacy partition: every occupied ember seat carries the focal
+      // result per trial — derived loss (2), defensive raw-loss error (2),
+      // unprovable mirror error (1) and censored timeout (2).
+      expect(emberHistorical).toMatchObject({
+        games: 7,
+        wins: 0,
+        losses: 2,
+        draws: 0,
+        timeouts: 2,
+        errors: 3,
+        unit: 'opponent-seat-exposures',
+      });
+      const human = await run(dbPath, ['gauntlet', 'evidence', focalId]);
+      expect(human.out).toContain('opponent-seat exposures');
+      expect(human.out).toContain('16 exposures');
+    });
+
+    it('reports focal-perspective progress and rejects unknown selectors', async () => {
+      const { dbPath, experimentId } = await seedAccountingFixture('mfc-cli-status-');
+      const json = await run(dbPath, ['gauntlet', 'status', experimentId, '--json']);
+      expect(json.exitCode).toBe(0);
+      expect(json.err).toBe('');
+      const report = gauntletStatusDetailReportSchema.parse(JSON.parse(json.out));
+      // Two global wins by other seats are focal losses; the raw loss, the
+      // recorded error and the unprovable row stay errors.
+      expect(report.outcomes).toEqual({ wins: 1, losses: 2, draws: 1, timeouts: 1, errors: 3 });
+      expect(report.slots).toEqual({
+        total: 10,
+        pending: 2,
+        leased: 0,
+        resolved: 8,
+        failed: 0,
+      });
+      expect(report.warnings).toEqual([]);
+      const human = await run(dbPath, ['gauntlet', 'status', experimentId]);
+      expect(human.out).toContain('outcomes (focal perspective): 1W/2L/1D');
+      expect(human.out).toContain('2 pending');
+
+      const listJson = await run(dbPath, ['gauntlet', 'status', '--json']);
+      expect(listJson.exitCode).toBe(0);
+      const listReport = gauntletStatusListReportSchema.parse(JSON.parse(listJson.out));
+      expect(listReport.experiments).toHaveLength(1);
+      expect(listReport.experiments[0]).toMatchObject({
+        resolved: 8,
+        pending: 2,
+        failed: 0,
+      });
+
+      const unknownExperiment = await run(dbPath, ['gauntlet', 'status', 'no-such-experiment']);
+      expect(unknownExperiment.exitCode).toBe(2);
+      expect(unknownExperiment.err).toContain('experiment not found');
+      expect(unknownExperiment.out).toBe('');
+
+      const unknownDeck = await run(dbPath, ['gauntlet', 'evidence', 'no-such-deck', '--json']);
+      expect(unknownDeck.exitCode).toBe(2);
+      expect(unknownDeck.out).toBe('');
+    });
+
+    it('keeps empty and pending-only archives schema-valid and quiet', async () => {
+      const dir = makeTempDir('mfc-cli-empty-');
+      const dbPath = path.join(dir, 'library.sqlite');
+      await run(dbPath, ['import', '--manifest', path.join(FIXTURE_DIR, 'manifest.json')]);
+      const standings = await run(dbPath, ['gauntlet', 'standings', '--json']);
+      expect(standings.exitCode).toBe(0);
+      const standingsReport = gauntletStandingsReportSchema.parse(JSON.parse(standings.out));
+      expect(standingsReport.standings).toEqual([]);
+      expect(standingsReport.legacyTrials).toBe(0);
+      expect(standingsReport.certifiedTrials).toBe(0);
+      expect(standingsReport.suspectTrials).toBe(0);
+      const standingsHuman = await run(dbPath, ['gauntlet', 'standings']);
+      expect(standingsHuman.out).toContain('Decks with recorded evidence: 0');
+
+      const statusList = await run(dbPath, ['gauntlet', 'status', '--json']);
+      expect(statusList.exitCode).toBe(0);
+      const listReport = gauntletStatusListReportSchema.parse(JSON.parse(statusList.out));
+      expect(listReport.experiments).toEqual([]);
+
+      // A pending-only experiment has no outcomes at all — never invented
+      // wins or losses.
+      const handle = openDatabase(dbPath);
+      let pendingExperimentId: string;
+      try {
+        const allDecks = listDecks(handle.db);
+        const focal = allDecks.find((deck) => deck.externalId === 'sunfall-vanguard');
+        const ember = allDecks.find((deck) => deck.externalId === 'ember-brew');
+        if (!focal?.currentRevisionId || !ember) throw new Error('fixture decks missing');
+        registerBenchmarkPack(handle.db, {
+          id: 'pack-pending',
+          digest: 'd'.repeat(64),
+          name: 'Pending pack',
+          seatPolicy: SEAT_POLICY,
+          createdAt: NOW,
+          scenarios: [
+            {
+              slug: 'quiet',
+              archetype: 'control',
+              opponentDeckIds: [ember.id, ember.id, ember.id],
+              opponents: [ember, ember, ember].map((deck) => ({
+                deckId: deck.id,
+                revisionId: deck.currentRevisionId ?? 'rev',
+                functionalHash: 'e'.repeat(64),
+              })),
+            },
+          ],
+        });
+        const { experiment } = findOrCreateExperiment(handle.db, {
+          packId: 'pack-pending',
+          packDigest: 'd'.repeat(64),
+          seatPolicy: SEAT_POLICY,
+          focalDeckId: focal.id,
+          focalRevisionId: focal.currentRevisionId,
+          focalFunctionalHash: 'b'.repeat(64),
+          engineBuild: 'test-engine',
+          engineHome: '/fake',
+          adapterVersion: '1',
+          rulesProfile: {},
+          timeLimitPerGameMs: 120_000,
+          pilotProfile: 'default',
+          pilotMc: 'off',
+          now: NOW,
+          experimentKey: 'pending-key',
+          targetGamesPerArchetype: 4,
+        });
+        ensureExperimentSlots(
+          handle.db,
+          experiment,
+          listBenchmarkScenarios(handle.db, 'pack-pending'),
+          NOW,
+        );
+        pendingExperimentId = experiment.id;
+      } finally {
+        closeDatabase(handle);
+      }
+      const pendingStatus = await run(dbPath, [
+        'gauntlet',
+        'status',
+        pendingExperimentId,
+        '--json',
+      ]);
+      expect(pendingStatus.exitCode).toBe(0);
+      const pendingReport = gauntletStatusDetailReportSchema.parse(JSON.parse(pendingStatus.out));
+      expect(pendingReport.slots).toEqual({
+        total: 4,
+        pending: 4,
+        leased: 0,
+        resolved: 0,
+        failed: 0,
+      });
+      expect(pendingReport.outcomes).toEqual({
+        wins: 0,
+        losses: 0,
+        draws: 0,
+        timeouts: 0,
+        errors: 0,
+      });
+      const evidenceHuman = await run(dbPath, ['gauntlet', 'evidence', 'sunfall-vanguard']);
+      expect(evidenceHuman.exitCode).toBe(0);
+      // No played games yet: no tally line appears and the experiment's
+      // remaining work is exposed honestly.
+      expect(evidenceHuman.out).not.toContain('W/');
+      expect(evidenceHuman.out).toContain('0 resolved, 4 pending');
     });
   });
 });

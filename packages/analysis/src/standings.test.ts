@@ -184,4 +184,136 @@ describe('computeStandings', () => {
     expect(byKey.get('key-engine-a/historical_pilot')).toMatchObject({ games: 1, wins: 1 });
     expect(byKey.get('null/null')).toMatchObject({ games: 1, losses: 1 });
   });
+
+  it('classifies all 16 focal/winner seat combinations as 4 wins and 12 losses', () => {
+    // Perspective fixture (VAL-ACC-002): every focal seat 1-4 crossed with
+    // every winner seat 1-4, each focal deck pinned to its own seat.
+    const trials: StandingTrial[] = [];
+    for (let focalSeat = 1; focalSeat <= 4; focalSeat++) {
+      for (let winnerSeat = 1; winnerSeat <= 4; winnerSeat++) {
+        const occupants = ['p1', 'p2', 'p3', 'p4'].map((deckId, index) => ({
+          deckId: index === focalSeat - 1 ? `focal-${focalSeat}` : deckId,
+        }));
+        trials.push(
+          trial({
+            packId: 'pack-perspective',
+            focalDeckId: `focal-${focalSeat}`,
+            seats: occupants,
+            winnerSeat,
+            focalSeat,
+            scheduleVersion: 'trial-balanced-24-v2',
+          }),
+        );
+      }
+    }
+    const standings = computeStandings(trials);
+    let wins = 0;
+    let losses = 0;
+    for (let focalSeat = 1; focalSeat <= 4; focalSeat++) {
+      const row = standings.find(
+        (entry) => entry.packId === 'pack-perspective' && entry.deckId === `focal-${focalSeat}`,
+      );
+      expect(row?.focal).toMatchObject({ games: 4, draws: 0, timeouts: 0, errors: 0 });
+      wins += row?.focal.wins ?? 0;
+      losses += row?.focal.losses ?? 0;
+    }
+    expect(wins).toBe(4);
+    expect(losses).toBe(12);
+  });
+
+  it('keeps draw, error, watchdog and engine-clock censoring out of the natural record per seat', () => {
+    const trials: StandingTrial[] = [];
+    for (let focalSeat = 1; focalSeat <= 4; focalSeat++) {
+      const occupants = ['p1', 'p2', 'p3', 'p4'].map((deckId, index) => ({
+        deckId: index === focalSeat - 1 ? `focal-${focalSeat}` : deckId,
+      }));
+      const base = {
+        packId: 'pack-perspective',
+        focalDeckId: `focal-${focalSeat}`,
+        seats: occupants,
+        focalSeat,
+        scheduleVersion: 'trial-balanced-24-v2',
+      };
+      trials.push(
+        trial({ ...base, outcome: 'draw', winnerSeat: null }),
+        // Watchdog censoring: adapter timeout, no winner.
+        trial({ ...base, outcome: 'timeout', winnerSeat: null }),
+        // Engine-clock censoring: same timeout class, never a draw/loss.
+        trial({ ...base, outcome: 'timeout', winnerSeat: null }),
+        trial({ ...base, outcome: 'error', winnerSeat: null }),
+      );
+    }
+    const standings = computeStandings(trials);
+    for (let focalSeat = 1; focalSeat <= 4; focalSeat++) {
+      const row = standings.find(
+        (entry) => entry.packId === 'pack-perspective' && entry.deckId === `focal-${focalSeat}`,
+      );
+      expect(row?.focal).toMatchObject({
+        games: 4,
+        wins: 0,
+        losses: 0,
+        draws: 1,
+        timeouts: 2,
+        errors: 1,
+      });
+      // Censoring never attributes appearances to opponents either.
+      expect(row?.opponent.games).toBe(0);
+    }
+  });
+
+  it('counts unprovable winner/focal provenance as errors, never natural losses', () => {
+    const standings = computeStandings([
+      // Global win whose winner seat was never recorded: nothing natural
+      // can be derived for the focal deck or any opponent.
+      trial({ seats: FOUR_SEATS, outcome: 'win', winnerSeat: null, focalSeat: 1 }),
+      // Legacy mirror row: the focal deck fills two seats, so the focal
+      // result is unprovable even though the winning seat itself is known.
+      trial({
+        seats: [{ deckId: 'focal' }, { deckId: 'focal' }, { deckId: 'a' }, { deckId: 'b' }],
+        outcome: 'win',
+        winnerSeat: 2,
+      }),
+    ]);
+    const focal = standings.find((row) => row.deckId === 'focal');
+    expect(focal?.focal).toMatchObject({ games: 2, wins: 0, losses: 0, errors: 2 });
+    // The first trial attributes nothing to opponents.
+    // The second trial's winning seat is known, so the losing opponents
+    // still see one natural loss each (winning-seat perspective).
+    const a = standings.find((row) => row.deckId === 'a');
+    const b = standings.find((row) => row.deckId === 'b');
+    expect(a?.opponent).toMatchObject({ games: 1, wins: 0, losses: 1, draws: 0 });
+    expect(b?.opponent).toMatchObject({ games: 1, wins: 0, losses: 1, draws: 0 });
+  });
+
+  it('agrees between recorded focal outcomes and safely derived legacy perspectives', () => {
+    // Legacy row without a recorded seat: the unique-occupancy derivation
+    // and a separately recorded focal outcome must classify identically.
+    const derived = computeStandings([
+      trial({ seats: FOUR_SEATS, winnerSeat: 3, focalSeat: null, focalOutcome: null }),
+    ]);
+    const recorded = computeStandings([
+      trial({ seats: FOUR_SEATS, winnerSeat: 3, focalSeat: null, focalOutcome: 'loss' }),
+    ]);
+    const derivedFocal = derived.find((row) => row.deckId === 'focal');
+    const recordedFocal = recorded.find((row) => row.deckId === 'focal');
+    expect(derivedFocal?.focal).toEqual(recordedFocal?.focal);
+    expect(derivedFocal?.focal).toMatchObject({ games: 1, losses: 1 });
+    // The recorded outcome stays authoritative even against a conflicting
+    // seat table (mirror fallback would otherwise guess seat 1).
+    const mirrorSeats = [
+      { deckId: 'mirror' },
+      { deckId: 'mirror' },
+      { deckId: 'mirror' },
+      { deckId: 'mirror' },
+    ];
+    const conflicting = computeStandings([
+      trial({ focalDeckId: 'mirror', seats: mirrorSeats, winnerSeat: 1, focalOutcome: 'loss' }),
+    ]);
+    expect(conflicting.find((row) => row.deckId === 'mirror')?.focal).toMatchObject({
+      games: 1,
+      wins: 0,
+      losses: 1,
+      errors: 0,
+    });
+  });
 });

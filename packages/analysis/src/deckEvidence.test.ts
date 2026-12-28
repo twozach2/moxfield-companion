@@ -139,6 +139,69 @@ describe('computeDeckEvidence', () => {
     expect(evidence.tallies[0]).toMatchObject({ games: 1, wins: 1, losses: 0 });
   });
 
+  it('separates matchup exposures for [A,A,B]: errors never increment losses', () => {
+    // VAL-ACC-006 fixture: six trials against two A seats and one B seat —
+    // one focal win, one natural focal loss, one draw, one timeout, one
+    // recorded error and one raw-global-loss error (legacy error semantics).
+    const pod = [{ deckId: 'focal' }, { deckId: 'A' }, { deckId: 'A' }, { deckId: 'B' }];
+    const base = { seats: pod, focalSeat: 1, compatibilityKey: 'k', evidenceClass: 'certified' };
+    const evidence = computeDeckEvidence(
+      'focal',
+      [
+        trial({ ...base, outcome: 'win', winnerSeat: 1 }), // focal win
+        trial({ ...base, outcome: 'win', winnerSeat: 2 }), // natural focal loss
+        trial({ ...base, outcome: 'draw', winnerSeat: null }),
+        trial({ ...base, outcome: 'timeout', winnerSeat: null }),
+        trial({ ...base, outcome: 'error', winnerSeat: null }),
+        trial({ ...base, outcome: 'loss', winnerSeat: 2 }), // raw global loss = error
+      ],
+      [],
+    );
+    expect(evidence.tallies[0]).toMatchObject({
+      games: 6,
+      wins: 1,
+      losses: 1,
+      draws: 1,
+      timeouts: 1,
+      errors: 2,
+    });
+    // Every occupied opponent seat is one exposure: A is exposed twice per
+    // trial (twelve total), B once per trial (six total). Repeated
+    // opponents are distinct exposure units, not one merged game.
+    const vsA = evidence.matchups.find((m) => m.opponentDeckId === 'A');
+    const vsB = evidence.matchups.find((m) => m.opponentDeckId === 'B');
+    expect(vsA).toMatchObject({
+      games: 12,
+      wins: 2,
+      losses: 2,
+      draws: 2,
+      timeouts: 2,
+      errors: 4,
+    });
+    expect(vsB).toMatchObject({
+      games: 6,
+      wins: 1,
+      losses: 1,
+      draws: 1,
+      timeouts: 1,
+      errors: 2,
+    });
+  });
+
+  it('keeps unprovable focal provenance out of matchup losses', () => {
+    const evidence = computeDeckEvidence(
+      'focal',
+      [
+        // Global win with no winner seat and no recorded focal outcome.
+        trial({ seats: FOUR_SEATS, outcome: 'win', winnerSeat: null }),
+      ],
+      [],
+    );
+    expect(evidence.tallies[0]).toMatchObject({ games: 1, wins: 0, losses: 0, errors: 1 });
+    const vsAggro = evidence.matchups.find((m) => m.opponentDeckId === 'aggro');
+    expect(vsAggro).toMatchObject({ games: 1, wins: 0, losses: 0, errors: 1 });
+  });
+
   it('surfaces remaining work and compatibility flags per experiment', () => {
     const evidence = computeDeckEvidence(
       'focal',

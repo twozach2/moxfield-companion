@@ -1,4 +1,8 @@
-import { compareStrings } from '@moxfield-companion/domain';
+import {
+  compareStrings,
+  classifyFocalResult,
+  resolveRecordedFocalSeat,
+} from '@moxfield-companion/domain';
 import type { GauntletOutcome } from '@moxfield-companion/contracts';
 
 /**
@@ -109,35 +113,35 @@ export function computeStandings(trials: StandingTrial[]): DeckStanding[] {
       trial.evidenceClass ?? null,
     );
     focal.focal.games += 1;
-    if (trial.outcome === 'timeout') {
+    // The recorded focal outcome is authoritative; without it, the seat
+    // table resolves the focal seat only when the focal deck occupies
+    // exactly one seat (mirror rows stay unguessed). Unprovable provenance
+    // counts as a conservative error: never a natural loss and never in
+    // the natural win/loss/draw denominator (accounting remediation).
+    const result = classifyFocalResult({
+      outcome: trial.outcome,
+      focalOutcome: trial.focalOutcome ?? null,
+      winnerSeat: trial.winnerSeat,
+      focalSeat: resolveRecordedFocalSeat(trial.focalSeat ?? null, trial.focalDeckId, trial.seats),
+    });
+    if (result === 'timeout') {
       focal.focal.timeouts += 1;
-    } else if (trial.outcome === 'error' || trial.outcome === 'loss') {
-      // 'loss' is not a raw outcome; treat defensively as an unresolved slot.
+    } else if (result === 'error') {
       focal.focal.errors += 1;
-    } else if (trial.outcome === 'draw') {
+    } else if (result === 'draw') {
       focal.focal.draws += 1;
+    } else if (result === 'win') {
+      focal.focal.wins += 1;
     } else {
-      // A resolved win/loss from the focal deck's perspective. The run's
-      // own focal classification is authoritative; deriving the seat from
-      // the deck table is the fallback for rows missing it, and is only
-      // sound when the focal deck occupies a unique deck id in the pod
-      // (mirror copies would otherwise always match the first seat).
-      let focalWon: boolean;
-      if (trial.focalOutcome === 'win' || trial.focalOutcome === 'loss') {
-        focalWon = trial.focalOutcome === 'win';
-      } else {
-        const focalSeat =
-          trial.focalSeat ?? trial.seats.findIndex((seat) => seat.deckId === trial.focalDeckId) + 1;
-        focalWon = trial.winnerSeat !== null && trial.winnerSeat === focalSeat;
-      }
-      if (focalWon) {
-        focal.focal.wins += 1;
-      } else {
-        focal.focal.losses += 1;
-      }
+      focal.focal.losses += 1;
     }
 
     if (trial.outcome !== 'win' && trial.outcome !== 'draw') {
+      continue;
+    }
+    if (trial.outcome === 'win' && trial.winnerSeat === null) {
+      // A global win with no recorded winner cannot attribute any
+      // opponent result; appearances stay unattributed rather than guessed.
       continue;
     }
     for (let index = 0; index < trial.seats.length; index++) {

@@ -196,7 +196,7 @@ Options:
 
 ### `companion gauntlet standings`
 
-Per-deck W/L/D across all recorded trials, split by evidence class and pack
+Per-deck focal W/L/D plus opponent-seat appearances across all recorded trials, split by evidence class and pack
 
 Options:
 
@@ -204,7 +204,7 @@ Options:
 
 ### `companion gauntlet evidence`
 
-One deck's evidence: tallies by evidence class and compatibility key, matchup outcomes, remaining work
+One deck's evidence: focal tallies by evidence class and compatibility key, per-opponent seat exposures, remaining work
 
 Options:
 
@@ -253,7 +253,7 @@ Options:
 
 ### `companion gauntlet status`
 
-Experiment progress: slot ledger counts, seat coverage, throughput, ETA
+Experiment progress: slot ledger counts, focal-perspective outcomes, seat coverage, throughput, ETA
 
 Options:
 

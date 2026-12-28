@@ -1,5 +1,11 @@
 import { eq, sql } from 'drizzle-orm';
-import { invalidInput, newId, trialBalanced24SeatOrder } from '@moxfield-companion/domain';
+import {
+  classifyFocalResult,
+  invalidInput,
+  newId,
+  trialBalanced24SeatOrder,
+} from '@moxfield-companion/domain';
+import type { FocalResultClass } from '@moxfield-companion/domain';
 import type { DbExecutor } from '../db.js';
 import { asExecutor } from '../db.js';
 import type {
@@ -584,11 +590,31 @@ export function abortLease(db: DbExecutor, leaseId: string, now: string, reason:
 export interface ExperimentProgress {
   experiment: GauntletExperimentRow;
   slots: { total: number; pending: number; leased: number; resolved: number; failed: number };
+  /**
+   * Resolved slots from the focal deck's perspective: the recorded focal
+   * outcome is authoritative, a global win resolves from the winner seat
+   * vs the slot's scheduled focal seat, and a raw global `loss` stays a
+   * recorded error under the existing ledger semantics. Unprovable
+   * provenance counts as a conservative error — never a natural loss and
+   * never a natural completion.
+   */
   outcomes: { wins: number; losses: number; draws: number; timeouts: number; errors: number };
   /** Resolved slot counts per (scenario, focal seat) — seat coverage. */
   seatCoverage: Array<{ scenarioId: string; focalSeat: number; resolved: number }>;
   resolvedLastHour: number;
 }
+
+/** Plural tally keys of the progress outcome record, by classified result. */
+const PROGRESS_OUTCOME_KEYS: Record<
+  FocalResultClass,
+  'wins' | 'losses' | 'draws' | 'timeouts' | 'errors'
+> = {
+  win: 'wins',
+  loss: 'losses',
+  draw: 'draws',
+  timeout: 'timeouts',
+  error: 'errors',
+};
 
 export function experimentProgress(
   db: DbExecutor,
@@ -613,20 +639,39 @@ export function experimentProgress(
     else if (row.state === 'failed') slots.failed += row.n;
   }
   const outcomeRows = db
-    .select({ outcome: gauntletExperimentSlots.outcome, n: sql<number>`COUNT(*)` })
+    .select({
+      outcome: gauntletExperimentSlots.outcome,
+      focalOutcome: gauntletExperimentSlots.focalOutcome,
+      winnerSeat: gauntletExperimentSlots.winnerSeat,
+      focalSeat: gauntletExperimentSlots.focalSeat,
+      n: sql<number>`COUNT(*)`,
+    })
     .from(gauntletExperimentSlots)
     .where(
       sql`${gauntletExperimentSlots.experimentId} = ${experimentId} AND ${gauntletExperimentSlots.state} = 'resolved'`,
     )
-    .groupBy(gauntletExperimentSlots.outcome)
+    .groupBy(
+      gauntletExperimentSlots.outcome,
+      gauntletExperimentSlots.focalOutcome,
+      gauntletExperimentSlots.winnerSeat,
+      gauntletExperimentSlots.focalSeat,
+    )
     .all();
   const outcomes = { wins: 0, losses: 0, draws: 0, timeouts: 0, errors: 0 };
   for (const row of outcomeRows) {
-    if (row.outcome === 'win') outcomes.wins += row.n;
-    else if (row.outcome === 'loss') outcomes.losses += row.n;
-    else if (row.outcome === 'draw') outcomes.draws += row.n;
-    else if (row.outcome === 'timeout') outcomes.timeouts += row.n;
-    else if (row.outcome === 'error') outcomes.errors += row.n;
+    // Raw global outcomes are not focal results: a global win only counts
+    // for the focal deck when the focal seat won, and unprovable
+    // provenance stays a conservative error, never a natural loss.
+    outcomes[
+      PROGRESS_OUTCOME_KEYS[
+        classifyFocalResult({
+          outcome: row.outcome ?? '',
+          focalOutcome: row.focalOutcome ?? null,
+          winnerSeat: row.winnerSeat ?? null,
+          focalSeat: row.focalSeat ?? null,
+        })
+      ]
+    ] += row.n;
   }
   const seatCoverage = db.all<{ scenarioId: string; focalSeat: number; resolved: number }>(sql`
       SELECT scenario_id AS scenarioId, focal_seat AS focalSeat, COUNT(*) AS resolved

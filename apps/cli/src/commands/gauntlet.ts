@@ -4,6 +4,8 @@ import type { Command } from 'commander';
 import { providerBlocked, invalidInput } from '@moxfield-companion/domain';
 import type {
   GauntletBenchmarkReport,
+  GauntletStatusDetailReport,
+  GauntletStatusListReport,
   GauntletEvidenceReport,
   GauntletOutcome,
   GauntletPackManifest,
@@ -507,7 +509,9 @@ function registerGauntletBenchmark(program: Command, gauntlet: Command): void {
 function registerGauntletStandings(program: Command, gauntlet: Command): void {
   gauntlet
     .command('standings')
-    .description('Per-deck W/L/D across all recorded trials, split by evidence class and pack')
+    .description(
+      'Per-deck focal W/L/D plus opponent-seat appearances across all recorded trials, split by evidence class and pack',
+    )
     .option('--json', 'machine-readable report on stdout', false)
     .action((options) =>
       runCommand(() => {
@@ -572,9 +576,12 @@ function registerGauntletStandings(program: Command, gauntlet: Command): void {
             ok: true,
             standings,
             warnings: [],
+            legacyTrials,
+            certifiedTrials,
+            suspectTrials,
           };
           if (opts.json) {
-            printJson({ ...report, legacyTrials, certifiedTrials, suspectTrials });
+            printJson(report);
           } else {
             const lines: string[] = [
               `Decks with recorded evidence: ${standings.length}`,
@@ -616,7 +623,8 @@ function registerGauntletStandings(program: Command, gauntlet: Command): void {
                 `  ${standing.deckName}${tag}\n` +
                   `    as focal:    ${standing.focal.wins}W/${standing.focal.losses}L/${standing.focal.draws}D` +
                   ` (${rate(standing.focal)}) · ${standing.focal.timeouts} timeouts · ${standing.focal.errors} errors\n` +
-                  `    as opponent: ${standing.opponent.wins}W/${standing.opponent.losses}L/${standing.opponent.draws}D` +
+                  `    as opponent (appearances, not focal games): ` +
+                  `${standing.opponent.wins}W/${standing.opponent.losses}L/${standing.opponent.draws}D` +
                   ` (${rate(standing.opponent)})`,
               );
             }
@@ -634,7 +642,7 @@ function registerGauntletEvidence(program: Command, gauntlet: Command): void {
   gauntlet
     .command('evidence')
     .description(
-      "One deck's evidence: tallies by evidence class and compatibility key, matchup outcomes, remaining work",
+      "One deck's evidence: focal tallies by evidence class and compatibility key, per-opponent seat exposures, remaining work",
     )
     .argument('<deck-id>', 'deck id, "import:<localKey>", or local key')
     .option('--json', 'machine-readable report on stdout', false)
@@ -670,14 +678,15 @@ function registerGauntletEvidence(program: Command, gauntlet: Command): void {
             deck.id,
             trials.map((row) => {
               const seats = JSON.parse(row.seatsJson) as Array<{ deckId: string }>;
-              const focalSeat = row.focalSeat ?? seats.findIndex((s) => s.deckId === deck.id) + 1;
               return {
                 outcome: row.outcome as GauntletOutcome,
                 opponentDeckIds: seats
                   .filter((seat) => seat.deckId !== deck.id)
                   .map((seat) => seat.deckId),
                 focalOutcome: (row.focalOutcome ?? null) as GauntletOutcome | null,
-                focalSeat,
+                // The recorded seat only; computeDeckEvidence resolves the
+                // legacy fallback itself and never guesses mirror seats.
+                focalSeat: row.focalSeat,
                 winnerSeat: row.winnerSeat,
                 seats,
                 compatibilityKey: row.experimentKey,
@@ -723,6 +732,7 @@ function registerGauntletEvidence(program: Command, gauntlet: Command): void {
             matchups: evidence.matchups.map((matchup) => ({
               ...matchup,
               opponentDeckName: names.get(matchup.opponentDeckId) ?? matchup.opponentDeckId,
+              unit: 'opponent-seat-exposures',
             })),
             experiments: evidence.experiments,
             warnings,
@@ -743,13 +753,16 @@ function registerGauntletEvidence(program: Command, gauntlet: Command): void {
             );
           }
           if (evidence.matchups.length > 0) {
-            lines.push('  matchups (focal perspective, per class partition):');
+            lines.push(
+              '  matchups (focal perspective; opponent-seat exposures, per class partition):',
+            );
             for (const matchup of evidence.matchups) {
               lines.push(
                 `    vs ${names.get(matchup.opponentDeckId) ?? matchup.opponentDeckId}` +
                   ` [${matchup.evidenceClass ?? 'legacy'}]: ` +
+                  `${String(matchup.games)} exposures — ` +
                   `${String(matchup.wins)}W/${String(matchup.losses)}L/${String(matchup.draws)}D` +
-                  ` · ${String(matchup.timeouts)} timeouts`,
+                  ` · ${String(matchup.timeouts)} timeouts · ${String(matchup.errors)} errors`,
               );
             }
           }
@@ -1261,7 +1274,9 @@ function registerGauntletExperimentCommands(program: Command, gauntlet: Command)
 
   gauntlet
     .command('status')
-    .description('Experiment progress: slot ledger counts, seat coverage, throughput, ETA')
+    .description(
+      'Experiment progress: slot ledger counts, focal-perspective outcomes, seat coverage, throughput, ETA',
+    )
     .argument('[experiment-id]', 'experiment id (omit for a list of all experiments)')
     .option('--json', 'machine-readable report on stdout', false)
     .action((experimentIdArg, options) =>
@@ -1289,12 +1304,14 @@ function registerGauntletExperimentCommands(program: Command, gauntlet: Command)
               };
             });
             if (opts.json) {
-              printJson({
+              const report: GauntletStatusListReport = {
                 schemaVersion: 1,
                 command: 'gauntlet-status',
                 ok: true,
                 experiments: rows,
-              });
+                warnings: [],
+              };
+              printJson(report);
             } else {
               print(
                 rows
@@ -1323,7 +1340,7 @@ function registerGauntletExperimentCommands(program: Command, gauntlet: Command)
             progress.resolvedLastHour > 0
               ? Math.round((progress.slots.pending / progress.resolvedLastHour) * 10) / 10
               : null;
-          const report = {
+          const report: GauntletStatusDetailReport = {
             schemaVersion: 1,
             command: 'gauntlet-status',
             ok: true,
@@ -1339,6 +1356,7 @@ function registerGauntletExperimentCommands(program: Command, gauntlet: Command)
             seatCoverage: progress.seatCoverage,
             resolvedLastHour: progress.resolvedLastHour,
             etaHours,
+            warnings: [],
           };
           if (opts.json) {
             printJson(report);
@@ -1347,7 +1365,7 @@ function registerGauntletExperimentCommands(program: Command, gauntlet: Command)
               `experiment ${progress.experiment.id.slice(0, 8)} [${progress.experiment.status}]\n` +
                 `  slots: ${String(progress.slots.resolved)} resolved / ${String(progress.slots.total)} planned ` +
                 `(${String(progress.slots.pending)} pending, ${String(progress.slots.leased)} leased, ${String(progress.slots.failed)} failed)\n` +
-                `  outcomes: ${String(progress.outcomes.wins)}W/${String(progress.outcomes.losses)}L/${String(progress.outcomes.draws)}D` +
+                `  outcomes (focal perspective): ${String(progress.outcomes.wins)}W/${String(progress.outcomes.losses)}L/${String(progress.outcomes.draws)}D` +
                 ` · ${String(progress.outcomes.timeouts)} timeouts · ${String(progress.outcomes.errors)} errors\n` +
                 `  throughput: ${String(progress.resolvedLastHour)} resolved/hour` +
                 (etaHours === null
