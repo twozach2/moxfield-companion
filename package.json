@@ -33,7 +33,7 @@
   "devDependencies": {
     "@manypkg/cli": "^0.25.1",
     "@types/node": "^26.0.0",
-    "@vitest/coverage-v8": "^4.1.12",
+    "@vitest/coverage-v8": "^5.1.2",
     "eslint": "^9.39.0",
     "husky": "^9.1.7",
     "jscpd": "^5.4.4",
@@ -43,6 +43,6 @@
     "tsx": "^4.20.0",
     "typescript": "^5.9.0",
     "typescript-eslint": "^8.46.0",
-    "vitest": "^4.0.0"
+    "vitest": "^5.1.2"
   }
 }
