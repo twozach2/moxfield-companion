@@ -13,15 +13,34 @@
     "typecheck": "tsc -b && tsc -p tsconfig.tooling.json --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
+    "test:coverage": "vitest run --coverage",
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "db:migrate": "tsx apps/cli/src/index.ts db migrate",
-    "companion": "tsx apps/cli/src/index.ts"
+    "companion": "tsx apps/cli/src/index.ts",
+    "prepare": "husky"
+  },
+  "lint-staged": {
+    "ignore": [
+      "data/**",
+      "exports/**",
+      "fixtures/**"
+    ],
+    "*.{ts,js,mjs,cjs}": [
+      "eslint --fix",
+      "prettier --write"
+    ],
+    "*.{json,md,yml,yaml}": [
+      "prettier --write"
+    ]
   },
   "devDependencies": {
     "@types/node": "^26.0.0",
+    "@vitest/coverage-v8": "^4.1.12",
     "eslint": "^9.39.0",
+    "husky": "^9.1.7",
+    "lint-staged": "^17.7.1",
     "prettier": "^3.6.0",
     "tsx": "^4.20.0",
     "typescript": "^5.9.0",
