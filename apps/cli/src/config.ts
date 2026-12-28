@@ -60,7 +60,8 @@ interface GauntletConfig {
 
 /**
  * AI profiles shipped in res/ai on the pinned engine build
- * (2.0.17-SNAPSHOT-12.17). The engine loads profiles from that directory at
+ * (2.0.17-SNAPSHOT-12.27; the 12.17 pin this replaces is retained as history
+ * in ADR-0008). The engine loads profiles from that directory at
  * runtime; this list is the fail-closed validation surface for FORGE_AI_PROFILE.
  */
 const FORGE_AI_PROFILES = [

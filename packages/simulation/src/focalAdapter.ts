@@ -172,10 +172,10 @@ export class ForgeFocalAdapter implements SimulationEngineAdapter {
     try {
       if (
         jarVersion !== '2.0.17-SNAPSHOT' ||
-        fs.readFileSync(path.join(home, 'build.txt'), 'utf8').trim() !== '2026-12-17 18:13:41'
+        fs.readFileSync(path.join(home, 'build.txt'), 'utf8').trim() !== '2026-12-27 18:13:59'
       ) {
         throw invalidInput(
-          'the focal launcher requires the pinned Forge 2.0.17-SNAPSHOT-12.17 build',
+          'the focal launcher requires the pinned Forge 2.0.17-SNAPSHOT-12.27 build',
         );
       }
       this.recipes = readRecipes(options.recipeFile, options.arm);
