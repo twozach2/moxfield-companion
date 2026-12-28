@@ -34,6 +34,7 @@ import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 
 import static companion.forgepilot.ComboPilot.Kind.NAME_CARD;
@@ -83,8 +84,21 @@ public final class PilotFixtures {
             });
             done.get(45, TimeUnit.SECONDS);
         } catch (Exception | AssertionError failure) {
-            failure.printStackTrace(System.err);
-            System.exit(1);
+            Throwable reported = failure;
+            if (failure instanceof ExecutionException wrapped && wrapped.getCause() != null) {
+                // done.get wraps the game-thread outcome; classify by the cause.
+                reported = wrapped.getCause();
+            }
+            if (!(reported instanceof AssertionError)) {
+                // Initialization/resource-I/O/internal-deadline aborts are
+                // infrastructure, never pilot assertion failures: the runner
+                // maps exit 3 to blocked and keeps unexecuted fixtures
+                // unverified. AssertionError (require()) stays exit 1.
+                System.err.println("PILOT_INFRASTRUCTURE_ABORT " + reported.getClass().getName()
+                        + (reported.getMessage() == null ? "" : ": " + reported.getMessage()));
+            }
+            reported.printStackTrace(System.err);
+            System.exit(reported instanceof AssertionError ? 1 : 3);
         }
         System.exit(0);
     }

@@ -10,12 +10,26 @@
 # one PILOT_SUITE_RESULT line on stdout and, when FORGE_PILOT_RESULTS points at
 # a file, the same JSON document there. Suite statuses are "passed" (exit 0),
 # "failed" (launcher assertion failure, exit 1) and "blocked" (missing/wrong
-# engine, compile failure, staging failure, abort or watchdog expiry, exit 2).
-# Fixtures the launcher never reported stay "unverified"; a block or assertion
-# failure is never reported as a pass. Expected observations come from the
-# frozen catalog below, which mirrors the launcher's own PASS literals in
-# tools/forge-pilot/PilotFixtures.java; packages/simulation's catalog-drift
-# test keeps them in step. Nothing here fabricates engine results.
+# engine, compile failure, staging failure, digest failure, launcher
+# infrastructure abort (JVM exit 3: initialization, resource I/O or the
+# launcher's internal suite deadline) or watchdog expiry, exit 2). Fixtures
+# the launcher never reported stay "unverified"; a block or assertion failure
+# is never reported as a pass, and after an assertion abort only the fixture
+# the launcher was running is failed — later cases never executed and stay
+# unverified. Each result row carries "terminal": true only when the frozen
+# launcher's assertions actually require a Forge-credited focal win for that
+# fixture (the finite terminal_for mapping below); bounded progress and
+# negative controls stay nonterminal, never inferred from win/draw prose.
+# Expected observations come from the frozen catalog below, which mirrors the
+# launcher's own assertion messages in tools/forge-pilot/PilotFixtures.java;
+# packages/simulation's catalog-drift test keeps them in step. Nothing here
+# fabricates engine results.
+#
+# --game/--check-decks/--check-recipes dispatch the PilotMatch entry directly
+# (no suite timeout, plain output, exit code passthrough) and never emit a
+# suite result. Provenance digests iterate portable POSIX newline reads (no
+# Bash `read -d`) and propagate every hashing failure, so damaged fixture or
+# recipe content can never silently collapse into an empty-stream digest.
 #
 # The runner compiles the frozen launcher sources for every invocation and
 # stages its own resources copy/link; on Windows the Git shell resolves the
@@ -92,13 +106,48 @@ tab=$(printf '\t')
 json_escape() { # $1 = raw text -> JSON string body (ASCII-safe summary)
   printf '%s' "$1" | LC_ALL=C sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | LC_ALL=C tr -d '\000-\010\013\014\016-\037' | LC_ALL=C sed 's/[^ -~]/?/g'
 }
-sha256_of() { sha256sum "$1" | LC_ALL=C sed 's/ .*//'; }
-first_line() { LC_ALL=C sed -n '1p' 2>/dev/null || :; }
-tree_digest() { # $1 = directory -> stable digest over relative names + file digests
-  dir=$1
-  LC_ALL=C find "$dir" -type f -print0 | LC_ALL=C sort -z | while IFS= read -r -d '' file; do
-    printf '%s\t%s\n' "${file#"$dir"/}" "$(sha256_of "$file")"
-  done | sha256sum | LC_ALL=C sed 's/ .*//'
+sha256_of() { # $1 = file -> hex digest; fails when the digest cannot be computed
+  digest_line=$(sha256sum -- "$1") || return 1
+  printf '%s\n' "$digest_line" | LC_ALL=C sed 's/ .*//'
+}
+first_line() { # [$1 = file] first line of the named file, or of stdin when called in a pipe
+  if [ "$#" -ge 1 ]; then
+    LC_ALL=C sed -n '1p' "$1" 2>/dev/null || :
+  else
+    LC_ALL=C sed -n '1p' 2>/dev/null || :
+  fi
+}
+# POSIX sh has no Bash `read -d ''` (dash rejects it) and no pipefail, so the
+# old piped digest loops could fail silently and publish an empty-stream
+# digest for whatever content. Digest through explicit intermediate files,
+# refuse empty listings and propagate every failure instead.
+tree_digest() { # $1 = directory -> digest over sorted relative names + file digests
+  tree_dir=$1
+  LC_ALL=C find "$tree_dir" -type f -print >"$scratch/digest.names" || return 1
+  [ -s "$scratch/digest.names" ] || return 1
+  LC_ALL=C sort "$scratch/digest.names" >"$scratch/digest.sorted" || return 1
+  : >"$scratch/digest.lines"
+  while IFS= read -r file; do
+    [ -n "$file" ] || continue
+    file_digest=$(sha256_of "$file") || return 1
+    printf '%s\t%s\n' "${file#"$tree_dir"/}" "$file_digest" >>"$scratch/digest.lines" || return 1
+  done <"$scratch/digest.sorted"
+  [ -s "$scratch/digest.lines" ] || return 1
+  sha256_of "$scratch/digest.lines"
+}
+recipes_digest_of() { # $1 = fixture directory -> digest over sorted recipe basenames + file digests
+  recipe_dir=$1
+  LC_ALL=C find "$recipe_dir" -type f -name '*.tsv' -print >"$scratch/recipe.names" || return 1
+  [ -s "$scratch/recipe.names" ] || return 1
+  LC_ALL=C sort "$scratch/recipe.names" >"$scratch/recipe.sorted" || return 1
+  : >"$scratch/recipe.lines"
+  while IFS= read -r file; do
+    [ -n "$file" ] || continue
+    file_digest=$(sha256_of "$file") || return 1
+    printf '%s\t%s\n' "${file##*/}" "$file_digest" >>"$scratch/recipe.lines" || return 1
+  done <"$scratch/recipe.sorted"
+  [ -s "$scratch/recipe.lines" ] || return 1
+  sha256_of "$scratch/recipe.lines"
 }
 
 # Fail closed. In suite mode a blocked run still emits its machine-readable
@@ -148,14 +197,18 @@ javac --release 17 -cp "$jar" -d "$scratch/classes" "$root"/tools/forge-pilot/*.
 # The suite freezes the same launcher jar that --build-launcher/--game use, so
 # suite provenance and worker provenance share one identity.
 jar --create --date="$launcher_freeze_date" --file "$scratch/launcher.jar" -C "$scratch/classes" .
-launcher_sha=$(sha256_of "$scratch/launcher.jar")
+launcher_sha=$(sha256_of "$scratch/launcher.jar") || blocked_exit prepare 'cannot digest the staged launcher jar'
 if [ "$entry" = build ]; then
   printf '%s\n' "launcher sha256 $launcher_sha" >&2
   (set -C; dd if="$scratch/launcher.jar" bs=65536 > "$output")
   exit 0
 fi
 
-if [ "$entry" = PilotMatch ]; then
+if [ "$entry" = companion.forgepilot.PilotMatch ]; then
+  # Non-suite dispatch (--game/--check-decks/--check-recipes): run the PilotMatch
+  # entry directly with plain output and its own exit code. No suite timeout,
+  # no per-fixture catalog and no qualification report: a standalone game or
+  # check must never be published as a zero-fixture suite pass.
   cd "$scratch"
   HOME="$scratch/home" XDG_CONFIG_HOME="$scratch/home/config" XDG_DATA_HOME="$scratch/home/data" \
     XDG_CACHE_HOME="$scratch/home/cache" java -Djava.awt.headless=true -Duser.home="$scratch/home" \
@@ -169,14 +222,9 @@ fi
 # ---------------------------------------------------------------------------
 java_version=$(java -version 2>&1 | first_line)
 java_home=$(java -XshowSettings:properties -version 2>&1 | LC_ALL=C sed -n 's/^ *java.home = //p' | LC_ALL=C sed -n '1p')
-engine_jar_sha=$(sha256_of "$jar")
-fixtures_digest=$(tree_digest "$root/fixtures/synthetic/forge-pilot")
-recipes_digest=$(
-  LC_ALL=C find "$root/fixtures/synthetic/forge-pilot" -type f -name '*.tsv' -print0 |
-    LC_ALL=C sort -z | while IFS= read -r -d '' file; do
-      printf '%s\t%s\n' "${file##*/}" "$(sha256_of "$file")"
-    done | sha256sum | LC_ALL=C sed 's/ .*//'
-)
+engine_jar_sha=$(sha256_of "$jar") || blocked_exit prepare 'cannot digest the pinned engine jar'
+fixtures_digest=$(tree_digest "$root/fixtures/synthetic/forge-pilot") || blocked_exit prepare 'cannot digest the frozen fixtures'
+recipes_digest=$(recipes_digest_of "$root/fixtures/synthetic/forge-pilot") || blocked_exit prepare 'cannot digest the frozen recipes'
 
 # Expected observation per reported fixture, mirroring the launcher's own
 # assertions. Names ending in "*" match by prefix because the launcher appends
@@ -437,8 +485,8 @@ expected_for() {
       'native-etb-persist') printf '%s' 'repeat the exact native return sequence without inventing a win:' ;;
       'native-etb-blink') printf '%s' 'repeat the exact native return sequence without inventing a win:' ;;
       'native-copy-twinflame') printf '%s' 'respond to the starter and resolve three or more legal copies:; convert hasty spell-copy tokens into a native combat win:' ;;
-      'native-copy-flicker') printf '%s' 'respond to the starter and resolve three or more legal copies:; convert hasty spell-copy tokens into a native combat win:' ;;
-      'native-copy-epiphany') printf '%s' 'respond to the starter and resolve three or more legal copies:; convert hasty spell-copy tokens into a native combat win:' ;;
+      'native-copy-flicker') printf '%s' 'respond to the starter and resolve three or more legal copies:' ;;
+      'native-copy-epiphany') printf '%s' 'respond to the starter and resolve three or more legal copies:' ;;
       'native-persist-damage') printf '%s' 'return the Angel, untap Station, and resolve lethal native damage:' ;;
       'native-persist-damage-disrupted') printf '%s' 'do not repeat after Giada is removed before persist returns the Angel:' ;;
       'native-life-blocked') printf '%s' 'do not start if the payoff is blocked:' ;;
@@ -466,6 +514,75 @@ expected_for() {
       'stock-first Thrasios selects funded last pieces and leaves blocked, short, or failed searches to Forge') printf '%s' 'complete an installed engine by tutoring for Ballista and win the table:; don'\''t tutor for a partial Ballista payoff:; delegate a search if Forge does not reveal the exact target:; revalidate the installed engine after interaction while the tutor is on the stack:; pay for the last support separately from the producer, deploy it, and finish:; don'\''t tutor when paying for it would use the producer or leave no way to deploy the target:; follow the exact Worldly Tutor through the natural draw into a win:; search for and legally attach the last missing untap Aura:; tutor for the missing Oracle, cast both spells, and confirm the Forge win:; don'\''t spend the basic mana Oracle and Consultation need on the search itself:' ;;
     *) : ;;
   esac
+}
+
+# Terminal capability per fixture, from the frozen launcher's actual
+# assertions in tools/forge-pilot/PilotFixtures.java: a fixture claims a
+# terminal pod outcome only when its assertions require a Forge-credited
+# focal win (Position.focalWin / oracleWin, including via requireRecastFinish
+# and the guarded twinflame check). Every other fixture is bounded progress
+# or a negative control and stays nonterminal. This finite mapping is kept in
+# step with the launcher by packages/simulation's forgePilotRunner tests;
+# classification never reads win/draw words out of the expected text.
+terminal_for() { # $1 = fixture name -> "yes" only for assertion-backed pod-win claims
+  case "$1" in
+      'oracle-consultation (focal seat 1)') terminal=yes ;;
+      'oracle-consultation (focal seat 2)') terminal=yes ;;
+      'oracle-consultation (focal seat 3)') terminal=yes ;;
+      'oracle-consultation (focal seat 4)') terminal=yes ;;
+      'tutor-for-oracle') terminal=yes ;;
+      'tutor-for-consultation') terminal=yes ;;
+      'tutor-both-pieces') terminal=yes ;;
+      'persist-giada-paragon') terminal=yes ;;
+      'persist-draw-two-pieces') terminal=yes ;;
+      'persist-draw-win') terminal=yes ;;
+      'assembly-ponder-payoff') terminal=yes ;;
+      'native-search-mana') terminal=yes ;;
+      'native-search-persist') terminal=yes ;;
+      'coordinator-switch-after-persist') terminal=yes ;;
+      'coordinator-legal-mana-payoff') terminal=yes ;;
+      'coordinator-recover-engine-and-payoff') terminal=yes ;;
+      'mana-counter-funded-pod') terminal=yes ;;
+      'mana-counter-full-life-pod') terminal=yes ;;
+      'mana-counter-low-yield-pod') terminal=yes ;;
+      'coordinator-mana-tutor-chain') terminal=yes ;;
+      'coordinator-recast-tutor-chain') terminal=yes ;;
+      'persist-damage-full-pod') terminal=yes ;;
+      'recast-free-reservoir-pod') terminal=yes ;;
+      'coordinator-mana-execution-chain') terminal=yes ;;
+      'recast-life-pod') terminal=yes ;;
+      'recast-life-assembly') terminal=yes ;;
+      'recast-life-tutor-to-win') terminal=yes ;;
+      'recast-life-hold-top') terminal=yes ;;
+      'recast-life-keep-reservoir') terminal=yes ;;
+      'sac-drain-assembly') terminal=yes ;;
+      'native-life-feedback') terminal=yes ;;
+      'native-copy-drain') terminal=yes ;;
+      'native-draw-damage') terminal=yes ;;
+      'native-treasure-win') terminal=yes ;;
+      'native-grave-drain') terminal=yes ;;
+      'native-combat-mana') terminal=yes ;;
+      'native-token-combat') terminal=yes ;;
+      'native-token-mana') terminal=yes ;;
+      'native-evolve-drain') terminal=yes ;;
+      'native-copy-twinflame') terminal=yes ;;
+      'native-persist-damage') terminal=yes ;;
+      'stock-first Giada executes, checks table lethality, and stops on disruption') terminal=yes ;;
+      'stock-first Giada re-casts a taxed commander only for a funded, legal finish') terminal=yes ;;
+      'stock-first Giada only guides a funded, exact pre-draw tutor') terminal=yes ;;
+      'stock-first Giada guides a paid Inventors'\'' Fair search only toward an available finish') terminal=yes ;;
+      'stock-first Vraska delegates draw-only and partial lines, resolves a funded Reservoir finish') terminal=yes ;;
+      'standalone Reservoir lets stock answer threats, then finishes on a payable last piece') terminal=yes ;;
+      'recast development guides paid searches for permission before a reachable payoff, respects paid X and native recovery') terminal=yes ;;
+      'stock-first Vraska converts exact hand and pre-draw searches, leaves partial or disrupted lines to Forge') terminal=yes ;;
+      'free recast assembles through visible Top, Emry, Sevinne, and Whir with native checks') terminal=yes ;;
+      'staged recast funds recovery or Whir before Forge, protects Top, and delegates short or broken finishes') terminal=yes ;;
+      'free recast promotes a funded payoff after scouting or searches before it, and stops on short or broken finishes') terminal=yes ;;
+      'stock-first Thrasios delegates speculative tutors and native recovery, resolves funded Ballista and Oracle finishes') terminal=yes ;;
+      'stock-first Thrasios selects funded last pieces and leaves blocked, short, or failed searches to Forge') terminal=yes ;;
+      *) terminal=no ;;
+  esac
+  printf '%s\n' "$terminal"
 }
 
 group_catalog() { # $1 = group -> ordered fixture names, one per line
@@ -895,10 +1012,22 @@ suite_reason=''
 case "$jvm_exit" in
   0) : ;;
   1)
+    # The frozen launcher exits 1 only for a thrown AssertionError (see
+    # PilotFixtures.main): a real pilot assertion failure.
     suite_status=failed
     suite_exit=1
     suite_reason=$(printf '%s' "$stderr_summary" | LC_ALL=C cut -c1-300)
     [ -n "$suite_reason" ] || suite_reason='launcher exited with an assertion failure'
+    ;;
+  3)
+    # The frozen launcher exits 3 for initialization/resource-I/O/internal
+    # deadline aborts (PILOT_INFRASTRUCTURE_ABORT on stderr): infrastructure,
+    # never a pilot assertion failure.
+    suite_status=blocked
+    suite_exit=2
+    suite_stage=launcher
+    suite_reason=$(printf '%s' "$stderr_summary" | LC_ALL=C cut -c1-300)
+    [ -n "$suite_reason" ] || suite_reason='the launcher aborted with an infrastructure failure before finishing the suite'
     ;;
   124)
     suite_status=blocked
@@ -936,12 +1065,17 @@ total_observed=$(LC_ALL=C wc -l <"$scratch/observed.tsv" | LC_ALL=C tr -d ' ')
 
 : >"$scratch/results.jsonl"
 emit_result() { # fixture expected status duration reason
-  printf '%s\t%s\t%s\t%s\t%s\n' \
-    "$(json_escape "$1")" "$(json_escape "$2")" "$3" "$4" "$(json_escape "$5")" >>"$scratch/results.jsonl"
+  case "$(terminal_for "$1")" in
+    yes) terminal_claim=true ;;
+    *) terminal_claim=false ;;
+  esac
+  printf '%s\t%s\t%s\t%s\t%s\t%s\n' \
+    "$(json_escape "$1")" "$(json_escape "$2")" "$3" "$4" "$(json_escape "$5")" "$terminal_claim" >>"$scratch/results.jsonl"
 }
 
 match_cursor=1
 matched_catalog=0
+failure_marked=0
 group_catalog "$group" >"$scratch/catalog.tsv" || : >"$scratch/catalog.tsv"
 while IFS= read -r cat_name; do
   [ -n "$cat_name" ] || continue
@@ -969,12 +1103,16 @@ while IFS= read -r cat_name; do
   fi
   if [ -n "$matched_duration" ]; then
     emit_result "$cat_name" "$expected" passed "$matched_duration" ''
-  elif [ "$suite_status" = failed ]; then
+  elif [ "$suite_status" = failed ] && [ "$failure_marked" -eq 0 ]; then
+    # The launcher stops at its first thrown assertion: only the case it was
+    # running is failed; every later catalog case never executed and stays
+    # truthfully unverified.
     failed_duration=0
     if [ -n "$jvm_exit_ts" ] && [ -n "$last_pass_ts" ]; then
       failed_duration=$((jvm_exit_ts - last_pass_ts))
     fi
     emit_result "$cat_name" "$expected" failed "$failed_duration" "$suite_reason"
+    failure_marked=1
     suite_stage=failure
   else
     emit_result "$cat_name" "$expected" unverified 0 ''
@@ -1012,8 +1150,8 @@ results_json_entries=$(LC_ALL=C awk -F'\t' '
   {
     if (NR > 1) printf ","
     reason = ($3 == "failed") ? "\"" $5 "\"" : "null"
-    printf "{\"fixture\":\"%s\",\"expected\":\"%s\",\"status\":\"%s\",\"durationMs\":%s,\"reason\":%s}",
-      $1, $2, $3, $4, reason
+    printf "{\"fixture\":\"%s\",\"expected\":\"%s\",\"status\":\"%s\",\"terminal\":%s,\"durationMs\":%s,\"reason\":%s}",
+      $1, $2, $3, $6, $4, reason
   }' "$scratch/results.jsonl")
 
 counts_json=$(printf '{"catalog":%d,"passed":%d,"failed":%d,"unverified":%d,"extra":%d}' \
