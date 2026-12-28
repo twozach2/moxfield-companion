@@ -16,6 +16,7 @@ import {
   loadReadinessEvidence,
   loadReadinessReviewArtifacts,
   parsePilotRecipes,
+  readPilotRecipeBytes,
   readinessEnvironment,
   resolveEngineLocation,
   resourcesTreeDigest,
@@ -214,9 +215,6 @@ function fileSha256(filePath: string): string | null {
   }
 }
 
-/** The focal adapter's recipe-byte bound: a nonempty TSV no larger than 16 KiB. */
-const MAX_RECIPES_BYTES = 16 * 1024;
-
 /** A requested custom recipe binding, validated before any collection work. */
 export interface RequestedPilotRecipes {
   file: string;
@@ -239,21 +237,19 @@ export function loadRequestedPilotRecipes(
   if (focalArm !== 'custom' || recipesFile === null) {
     return null;
   }
-  let stat: fs.Stats;
+  let bytes: Buffer;
   try {
-    stat = fs.statSync(recipesFile);
-  } catch {
-    throw invalidInput('the focal recipe file must be a nonempty TSV no larger than 16 KiB');
+    bytes = readPilotRecipeBytes(recipesFile);
+  } catch (error) {
+    throw invalidInput(
+      `cannot load focal recipes: ${error instanceof Error ? error.message : String(error)}`,
+    );
   }
-  if (!stat.isFile() || stat.size === 0 || stat.size > MAX_RECIPES_BYTES) {
-    throw invalidInput('the focal recipe file must be a nonempty TSV no larger than 16 KiB');
-  }
-  const recipes = parsePilotRecipes(fs.readFileSync(recipesFile, 'utf8'));
-  const digest = fileSha256(recipesFile);
-  if (digest === null) {
-    throw invalidInput('the focal recipe file must be a nonempty TSV no larger than 16 KiB');
-  }
-  return { file: recipesFile, digest, recipes };
+  return {
+    file: recipesFile,
+    digest: createHash('sha256').update(bytes).digest('hex'),
+    recipes: parsePilotRecipes(bytes.toString('utf8')),
+  };
 }
 
 /**
@@ -304,7 +300,8 @@ export function resolveRequestedRuntimeIdentities(input: {
   forgeJar?: string;
   focalArm: 'stock' | 'custom' | null;
   launcherJar: string | null;
-  recipesFile: string | null;
+  /** Digest of the exact recipe bytes already validated for this request. */
+  recipesDigest: string | null;
   /** Whether a qualified admission will fence on the requested bytes. */
   bindQualifiedIdentities: boolean;
 }): RequestedRuntimeIdentities {
@@ -326,10 +323,7 @@ export function resolveRequestedRuntimeIdentities(input: {
   }
   const launcherSha256 =
     input.focalArm === null || input.launcherJar === null ? null : fileSha256(input.launcherJar);
-  const recipesDigest =
-    input.focalArm === 'custom' && input.recipesFile !== null
-      ? fileSha256(input.recipesFile)
-      : null;
+  const recipesDigest = input.focalArm === 'custom' ? input.recipesDigest : null;
   // The adapter identity admission binds is the one the enqueue actually
   // binds in the experiment key: the focal composite for focal arms, the
   // simulation adapter version for the default arm. A review pinning one

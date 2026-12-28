@@ -68,14 +68,33 @@ function treeDigest(dir: string, buffer: Buffer): string {
   return sha256Hex(stableStringify(files.sort(([a], [b]) => compareStrings(a, b))));
 }
 
+/** Read and bound the same opened file for admission and focal execution. */
+export function readPilotRecipeBytes(file: string): Buffer {
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile() || stat.size === 0 || stat.size > MAX_RECIPES_BYTES) {
+      throw invalidInput('the focal recipe file must be a nonempty TSV no larger than 16 KiB');
+    }
+    // Allow one sentinel byte to detect growth without following an unbounded write.
+    const bytes = Buffer.allocUnsafe(stat.size + 1);
+    let read = 0;
+    while (read < bytes.length) {
+      const count = fs.readSync(fd, bytes, read, bytes.length - read, null);
+      if (count === 0) break;
+      read += count;
+    }
+    if (read !== stat.size) throw invalidInput('the focal recipe file changed while being read');
+    return bytes.subarray(0, read);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 function readRecipes(file: string | undefined, arm: FocalArm): Buffer | undefined {
   if (file === undefined) return undefined;
   if (arm === 'stock') throw invalidInput('the focal stock arm does not take recipes');
-  const stat = fs.statSync(file);
-  if (!stat.isFile() || stat.size === 0 || stat.size > MAX_RECIPES_BYTES) {
-    throw invalidInput('the focal recipe file must be a nonempty TSV no larger than 16 KiB');
-  }
-  return fs.readFileSync(file);
+  return readPilotRecipeBytes(file);
 }
 
 /**

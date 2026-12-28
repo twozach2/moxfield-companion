@@ -831,7 +831,7 @@ function registerGauntletExperimentCommands(program: Command, gauntlet: Command)
             forgeJar: config.gauntlet.forgeJar || undefined,
             focalArm: focalArm ?? null,
             launcherJar: opts.focalLauncher ?? null,
-            recipesFile: opts.focalRecipes ?? null,
+            recipesDigest: requestedRecipes?.digest ?? null,
             bindQualifiedIdentities: true,
           });
           const deckNames = new Map(listDecks(readOnly.db).map((deck) => [deck.id, deck.name]));
@@ -912,10 +912,18 @@ function registerGauntletExperimentCommands(program: Command, gauntlet: Command)
           `ruleset "${loaded.ruleset.id}" is a ${loaded.ruleset.status} ruleset awaiting human review; pass --allow-draft to proceed anyway`,
         );
       }
+      const { adapter, focal: focalAdapter } = configureAdapter(config, opts);
+      const binding = focalAdapter?.focalExecution;
+      if (
+        requestedRecipes !== null &&
+        binding?.pilotProfile !== `focal:custom:${requestedRecipes.digest}`
+      ) {
+        throw invalidInput(
+          'the focal recipe file changed after validation; retry with a stable file',
+        );
+      }
       const handle = openDatabase(config.databasePath);
       try {
-        const { adapter, focal: focalAdapter } = configureAdapter(config, opts);
-        const binding = focalAdapter?.focalExecution;
         const adapterVersion = binding?.adapterVersion ?? SIMULATION_ADAPTER_VERSION;
         const pilotProfile = binding?.pilotProfile ?? (config.gauntlet.aiProfile || 'default');
         const candidates = opts.all

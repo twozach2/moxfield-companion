@@ -1321,6 +1321,35 @@ describe('custom recipe bindings are validated before any write (QUAL-SCR-014)',
     expect(archiveCounts().experiments).toBe(1);
   });
 
+  it('refuses a recipe replaced between qualified validation and enqueue', async () => {
+    writeReviews(fixture.reviewsDir, [
+      reviewArtifact({ adapterVersion: fixture.focalAdapterVersion }),
+    ]);
+    const replacement = path.join(fixture.dir, 'replacement.tsv');
+    fs.writeFileSync(
+      replacement,
+      fs.readFileSync(fixture.recipesFile, 'utf8').replace(/\r?\n$/, '\n\n'),
+    );
+    const beforeSha = fileSha(fixture.dbPath);
+    const open = fs.openSync;
+    let reads = 0;
+    const spy = vi.spyOn(fs, 'openSync').mockImplementation((file, flags, mode) => {
+      if (file === fixture.recipesFile && ++reads === 2) {
+        fs.renameSync(replacement, fixture.recipesFile);
+      }
+      return open(file, flags, mode);
+    });
+    try {
+      const result = await run(fixture.dbPath, customArgs(fixture.recipesFile, 'qualified'));
+      expect(result.exitCode).toBe(2);
+      expect(result.err).toContain('the focal recipe file changed after validation');
+    } finally {
+      spy.mockRestore();
+    }
+    expect(fileSha(fixture.dbPath)).toBe(beforeSha);
+    expect(archiveCounts()).toEqual({ experiments: 0, slots: 0, packs: 0 });
+  });
+
   it('enqueues a qualified custom collection whose recipes match the review and the deck', async () => {
     writeReviews(fixture.reviewsDir, [
       reviewArtifact({ adapterVersion: fixture.focalAdapterVersion }),

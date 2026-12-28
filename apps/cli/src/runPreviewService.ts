@@ -185,6 +185,7 @@ function resolvePreviewPilotRecipes(
  */
 function resolvePreviewIdentities(
   request: RunPreviewRequest,
+  recipesDigest: string | null,
   warnings: string[],
 ): RequestedRuntimeIdentities {
   const { gauntlet } = request;
@@ -193,7 +194,7 @@ function resolvePreviewIdentities(
     forgeJar: gauntlet.forgeJar || undefined,
     focalArm: request.focalArm,
     launcherJar: request.launcherJar,
-    recipesFile: request.recipesFile,
+    recipesDigest,
     bindQualifiedIdentities: request.mode === 'qualified',
   });
   if (identities.engineStamp === null) {
@@ -344,7 +345,12 @@ export function buildRunPreviewReport(
     forgeHome: gauntlet.forgeHome || undefined,
     forgeJar: gauntlet.forgeJar || undefined,
   });
-  const identities = resolvePreviewIdentities(request, warnings);
+  const recipes = resolvePreviewPilotRecipes(request, warnings);
+  const identities = resolvePreviewIdentities(
+    request,
+    recipes.kind === 'loaded' ? recipes.recipes.digest : null,
+    warnings,
+  );
   if (request.mode === 'exploratory') {
     warnings.push(
       'exploratory collection: enqueued work stays preliminary (mode exploratory) and is never qualification evidence',
@@ -363,7 +369,6 @@ export function buildRunPreviewReport(
       `fixture evidence unavailable: ${inputs.evidence.unavailableReason ?? 'not configured'}`,
     );
   }
-  const recipes = resolvePreviewPilotRecipes(request, warnings);
 
   const decks = request.decks.map((deckRow) =>
     buildPreviewDeckSection(
