@@ -8,13 +8,17 @@ import type {
   DeckRow,
 } from '@moxfield-companion/storage';
 import {
+  countRevisionsByDeck,
   findDeck,
   getDeckMetadata,
   getRevision,
   getRevisionCards,
+  getRevisionCardsForRevisions,
+  listDeckMetadata,
   listDecks,
   listObservations,
   listRevisionsChronologically,
+  listRevisionsByIds,
 } from '@moxfield-companion/storage';
 
 /** Resolve a CLI --id reference: deck UUID, "import:<key>", or local key. */
@@ -110,12 +114,48 @@ export function getLibrarySummaries(
   const rows = [...listDecks(handle.db)].sort(
     (a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id),
   );
+  // Set-based read model: a constant number of statements regardless of
+  // library size. The per-deck summarizeDeck loop this replaces issued four
+  // queries per deck (the classic N+1 shape); the query-count regression
+  // test in libraryQuery.test.ts fails if per-row statements creep back in.
+  const currentRevisionIds = [
+    ...new Set(
+      rows.map((deck) => deck.currentRevisionId).filter((id): id is string => id !== null),
+    ),
+  ];
+  const metadataByDeckId = new Map(listDeckMetadata(handle.db).map((row) => [row.deckId, row]));
+  const revisionById = new Map(
+    listRevisionsByIds(handle.db, currentRevisionIds).map((row) => [row.id, row]),
+  );
+  const revisionCountByDeckId = new Map(
+    countRevisionsByDeck(handle.db).map((row) => [row.deckId, row.n]),
+  );
+  const cardsByRevisionId = new Map<string, DeckCardRow[]>();
+  for (const card of getRevisionCardsForRevisions(handle.db, currentRevisionIds)) {
+    const bucket = cardsByRevisionId.get(card.revisionId);
+    if (bucket === undefined) {
+      cardsByRevisionId.set(card.revisionId, [card]);
+    } else {
+      bucket.push(card);
+    }
+  }
   const summaries: DeckSummary[] = [];
   for (const deck of rows) {
     if (filter.format !== undefined && deck.format !== filter.format) {
       continue;
     }
-    summaries.push(summarizeDeck(handle, deck));
+    const revision =
+      deck.currentRevisionId !== null ? (revisionById.get(deck.currentRevisionId) ?? null) : null;
+    const cards = revision !== null ? (cardsByRevisionId.get(revision.id) ?? []) : [];
+    summaries.push(
+      summaryFor(
+        deck,
+        revision,
+        cards,
+        metadataByDeckId.get(deck.id),
+        revisionCountByDeckId.get(deck.id) ?? 0,
+      ),
+    );
   }
   return summaries;
 }

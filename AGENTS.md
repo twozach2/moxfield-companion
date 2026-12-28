@@ -61,12 +61,25 @@ pnpm install
 pnpm build          # tsc -b — project references; this is also the typecheck
 pnpm typecheck      # build + tsconfig.tooling.json
 pnpm test           # vitest run
+pnpm test:coverage  # vitest run --coverage; global thresholds enforced (see vitest.config.ts)
 pnpm lint           # eslint
 pnpm format         # prettier --write .
 pnpm format:check
+pnpm knip           # unused dependencies, exports and files (config: knip.json)
+pnpm pkgs:check     # manypkg: workspace dependency consistency
+pnpm dup:check      # jscpd duplication budget (config: .jscpd.json)
+pnpm complexity:check  # cyclomatic-complexity debt ratchet
+pnpm check:todos    # TODO/FIXME markers must reference their tracker (see PLAN.md §13)
+pnpm check:flags    # env gates: declared, consumed and documented, or the audit fails
+pnpm check:agents-md  # this file's links and pnpm commands must match the repo
+pnpm docs:generate  # regenerate docs/cli-reference.md from the commander tree
+pnpm docs:check     # fail when docs/cli-reference.md is stale
 pnpm db:migrate     # tsx apps/cli/src/index.ts db migrate
 pnpm companion …    # run the CLI from source
 ```
+
+A husky pre-commit hook runs lint-staged (eslint --fix + prettier) on staged
+files; it uses pnpm when available and falls back to `npx --no-install`.
 
 Generated migration SQL lives in `packages/storage/migrations/`; regenerate
 with `pnpm --filter @moxfield-companion/storage generate:migrations` after
@@ -77,7 +90,66 @@ destructive migrations.
 
 - ESM only (`"type": "module"`); relative imports need explicit `.js`
   extensions (NodeNext).
+- Naming (enforced by `@typescript-eslint/naming-convention` in
+  `eslint.config.js`): types/classes are `PascalCase`, functions, methods,
+  parameters and locals are `camelCase`, module-level constants are
+  `UPPER_CASE` (schema/registry objects may be `PascalCase`). Boundary
+  shapes that mirror external schemas may keep their source casing: raw SQL
+  row generics and Zod wire payloads use snake_case (SQLite columns,
+  `oracle_id`, `scryfall_id`) and are mapped into camelCase domain types at
+  the repository/provider boundary. Quoted non-identifier keys (HTTP header
+  names, display-key maps) are exempt.
 - Zod schemas for every external boundary live in `@moxfield-companion/contracts`.
+- Layer boundaries are enforced by `no-restricted-imports` in
+  `eslint.config.js`; dependencies point strictly downward and each package
+  may import only what its `package.json` declares: domain imports nothing;
+  contracts/analysis/providers/storage may use domain (+ contracts);
+  simulation adds storage; sync adds providers and storage; `apps/cli` may
+  use everything. Nothing may import `@moxfield-companion/cli`.
+- Size and complexity gates: `max-lines` caps files at 1500 code lines
+  (blank lines/comments excluded) and `complexity` caps functions at the
+  current worst (110). `pnpm complexity:check` additionally ratchets
+  complexity debt in CI: it prints the full histogram and fails if any
+  function exceeds the ceiling or if the inventory of functions over
+  complexity 25 grows (budget 15). Tighten the numbers as refactors land;
+  never raise them to land a change.
+- Duplication: `pnpm dup:check` (jscpd, config in `.jscpd.json`) fails when
+  duplicated lines exceed 4% (baseline 2.72% at min 50 tokens, TS/JS
+  sources). Extract shared helpers instead of pasting; do not raise the
+  threshold to admit new clones.
+- TODO/FIXME markers must reference their tracker (PLAN.md or an issue),
+  enforced by `pnpm check:todos`: write `TODO(#123): ...` or
+  `FIXME: see PLAN.md §7.3`. The scanner checks tracked files and fails CI
+  on orphan markers; track debt as issues, not comments.
+- **Dependency freshness:** Renovate (`renovate.json`) is the single
+  dependency-update manager for npm and GitHub Actions: weekly, minor/patch
+  grouped into one PR, `minimumReleaseAge: 14 days` so freshly published
+  releases are held before they can be merged (the supply-chain gate;
+  major bumps stay separate PRs). Dependabot security updates remain
+  enabled as a repository setting for vulnerability alerts; do not
+  re-add a `.github/dependabot.yml` while Renovate manages versions, and
+  do not bump dependencies past Renovate's policy by hand.
+- **Feature gates:** the repository's flags are its environment gates. Every
+  gate must be declared in `apps/cli/src/config.ts` or a provider adapter,
+  documented in `.env.example`, and consumed downstream; `pnpm check:flags`
+  fails CI on gates that are read-but-undeclared, declared-but-unconsumed,
+  documented-but-unimplemented, or stale audit bookkeeping. Retire a gate by
+  removing it from code, `.env.example` and any audit allowlist in the same
+  change.
+- **Labels:** `type:*` (bug, feature, chore, docs, tech-debt),
+  `area:*` (packages + cli/docs/ci — auto-applied by the labeler workflow),
+  `priority:P0…P3` (P0 = broken shipped behavior, P3 = nice to have),
+  `status:*` (triaged, blocked), `dependencies`. Every open issue and PR
+  carries exactly one `type:` and one `priority:`.
+- **Observability:** none, by policy — no telemetry, tracing, metrics,
+  analytics or error reporting. Local stderr diagnostics and `doctor`
+  are the only diagnostic surfaces; CI static analysis (CodeQL) is the
+  security-review surface. See
+  [docs/adr/0012-no-observability-policy.md](docs/adr/0012-no-observability-policy.md).
+- **CLI reference:** `docs/cli-reference.md` is generated by
+  `pnpm docs:generate` from `apps/cli/src/program.ts` — regenerate and
+  commit it whenever the commander tree changes (`pnpm docs:check` fails
+  CI otherwise).
 - CLI: `--json` prints machine-readable reports on stdout; diagnostics and
   human summaries distinguish stdout/stderr per PLAN.md §13.1; exit codes
   come from `@moxfield-companion/domain` `AppError.exitCode`

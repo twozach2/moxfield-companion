@@ -1,4 +1,4 @@
-import { eq, sql } from 'drizzle-orm';
+import { eq, inArray, sql } from 'drizzle-orm';
 import { newId } from '@moxfield-companion/domain';
 import type { NormalizedCardSlot } from '@moxfield-companion/domain';
 import type { DbExecutor } from '../db.js';
@@ -87,6 +87,54 @@ export function insertRevisionCards(
  */
 export function getRevisionCards(db: DbExecutor, revisionId: string): DeckCardRow[] {
   return db.select().from(deckCards).where(eq(deckCards.revisionId, revisionId)).all();
+}
+
+/** Revisions by id in one statement; the set-based alternative to getRevision loops. */
+export function listRevisionsByIds(
+  db: DbExecutor,
+  revisionIds: readonly string[],
+): DeckRevisionRow[] {
+  if (revisionIds.length === 0) {
+    return [];
+  }
+  return db
+    .select()
+    .from(deckRevisions)
+    .where(inArray(deckRevisions.id, [...revisionIds]))
+    .all();
+}
+
+/**
+ * One grouped COUNT per deck: the set-based replacement for calling
+ * `countRevisions` (or `listRevisionsChronologically().length`) per deck.
+ */
+export function countRevisionsByDeck(db: DbExecutor): Array<{ deckId: string; n: number }> {
+  return db
+    .select({ deckId: deckRevisions.deckId, n: sql<number>`COUNT(*)` })
+    .from(deckRevisions)
+    .groupBy(deckRevisions.deckId)
+    .all();
+}
+
+/**
+ * Cards for many revisions in one statement. Rows are returned in global
+ * rowid order, which preserves each revision's canonical insertion order
+ * (slots are inserted sorted), so grouping by revisionId in the caller
+ * reproduces exactly what `getRevisionCards` returns per revision.
+ */
+export function getRevisionCardsForRevisions(
+  db: DbExecutor,
+  revisionIds: readonly string[],
+): DeckCardRow[] {
+  if (revisionIds.length === 0) {
+    return [];
+  }
+  return db
+    .select()
+    .from(deckCards)
+    .where(inArray(deckCards.revisionId, [...revisionIds]))
+    .orderBy(sql`rowid`)
+    .all();
 }
 
 /**

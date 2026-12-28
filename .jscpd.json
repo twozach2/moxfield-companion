@@ -1,0 +1,20 @@
+{
+  "min-tokens": 50,
+  "threshold": 4,
+  "reporters": ["console"],
+  "output": "./coverage/jscpd",
+  "formats-exts": {
+    "typescript": ["ts"],
+    "javascript": ["js", "mjs", "cjs", "jsx", "tsx"]
+  },
+  "ignore": [
+    "**/dist/**",
+    "**/coverage/**",
+    "**/node_modules/**",
+    "**/data/**",
+    "**/exports/**",
+    "**/fixtures/**",
+    "**/migrations/**",
+    "**/*.d.ts"
+  ]
+}
