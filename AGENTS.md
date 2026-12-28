@@ -61,12 +61,16 @@ pnpm install
 pnpm build          # tsc -b — project references; this is also the typecheck
 pnpm typecheck      # build + tsconfig.tooling.json
 pnpm test           # vitest run
+pnpm test:coverage  # vitest run --coverage; global thresholds enforced (see vitest.config.ts)
 pnpm lint           # eslint
 pnpm format         # prettier --write .
 pnpm format:check
 pnpm db:migrate     # tsx apps/cli/src/index.ts db migrate
 pnpm companion …    # run the CLI from source
 ```
+
+A husky pre-commit hook runs lint-staged (eslint --fix + prettier) on staged
+files; it uses pnpm when available and falls back to `npx --no-install`.
 
 Generated migration SQL lives in `packages/storage/migrations/`; regenerate
 with `pnpm --filter @moxfield-companion/storage generate:migrations` after

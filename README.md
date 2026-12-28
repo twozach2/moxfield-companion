@@ -174,7 +174,11 @@ pnpm lint           # eslint (type-aware on sources)
 pnpm format:check   # prettier
 pnpm build          # tsc -b (project references; also the typecheck)
 pnpm test           # vitest, fixture-driven, no network
+pnpm test:coverage  # vitest with coverage; global thresholds enforced in CI
 ```
+
+A pre-commit hook (husky + lint-staged) lints and formats staged files;
+branch protection on `main` requires the CI `check` job to pass.
 
 Agent constraints: [AGENTS.md](AGENTS.md). Architecture notes:
 [docs/architecture.md](docs/architecture.md). Access policy:
