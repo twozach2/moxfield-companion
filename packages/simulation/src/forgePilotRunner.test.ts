@@ -513,11 +513,15 @@ describe('forge pilot qualification runner', () => {
         'respond to the starter and resolve three or more legal copies:',
       );
     }
-    // The harness boundary stays explicit: infrastructure aborts are reported
-    // distinctly from AssertionError, and the runner never infers terminality
-    // from words.
+    // The harness boundary stays explicit: assertion aborts carry
+    // PILOT_ASSERTION_ABORT, infrastructure aborts PILOT_INFRASTRUCTURE_ABORT,
+    // and the runner never infers terminality from words.
+    expect(launcherJava).toContain('PILOT_ASSERTION_ABORT');
     expect(launcherJava).toContain('PILOT_INFRASTRUCTURE_ABORT');
     expect(launcherJava).toContain('System.exit(reported instanceof AssertionError ? 1 : 3);');
+    // Exit 1 alone proves nothing: only the harness's assertion marker may
+    // label a fixture failed (unmarked exit 1 is blocked infrastructure).
+    expect(runnerScript).toContain('PILOT_ASSERTION_ABORT');
   });
 
   it('records asserted terminal capability per fixture in machine-readable results', () => {
@@ -579,8 +583,10 @@ describe('forge pilot qualification runner', () => {
         .join('\\n')}\\n`;
       const outcome = runRunnerWithShims(['--fixtures', 'stock-first'], home, {
         stdout: passes,
+        // The real launcher prints this marker for a thrown AssertionError
+        // before the stack trace and exit 1; the shim mirrors it.
         stderr:
-          'java.lang.AssertionError: expected both casts and one name decision: []\n\tat deep.stack\n',
+          'PILOT_ASSERTION_ABORT java.lang.AssertionError: expected both casts and one name decision: []\n\tat deep.stack\n',
         exit: 1,
       });
       expect(outcome.status).toBe(1);
@@ -600,11 +606,13 @@ describe('forge pilot qualification runner', () => {
       }
       expect(rows[3]?.fixture).toBe(catalog[3]);
       expect(rows[3]?.status).toBe('failed');
+      expect(String(rows[3]?.reason)).toContain('PILOT_ASSERTION_ABORT');
       expect(String(rows[3]?.reason)).toContain('expected both casts and one name decision');
       expect(Number(rows[3]?.durationMs)).toBeGreaterThanOrEqual(0);
       for (let index = 4; index < catalog.length; index++) {
         expect(rows[index]?.status, `case ${index} stays unverified`).toBe('unverified');
       }
+      expect(String(outcome.result?.reason)).toContain('PILOT_ASSERTION_ABORT');
       expect(String(outcome.result?.reason)).toContain('expected both casts and one name decision');
     } finally {
       fs.rmSync(home, { recursive: true, force: true });
@@ -641,6 +649,46 @@ describe('forge pilot qualification runner', () => {
       const rows = resultRows(outcome);
       for (const row of rows) {
         expect(row.status).not.toBe('failed');
+      }
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  }, 120_000);
+
+  it('treats an unmarked JVM exit 1 as blocked infrastructure, never an assertion failure', () => {
+    const home = makeFakeForgeHome(PIN_BUILD_STAMP, true);
+    try {
+      const catalog = runnerCatalog('stock-first');
+      // A pre-main JVM/startup failure exits 1 before PilotFixtures.main can
+      // classify anything: no PILOT_ASSERTION_ABORT marker, no PASS lines.
+      // The runner must never fabricate a pilot assertion failure from it.
+      const outcome = runRunnerWithShims(['--fixtures', 'stock-first'], home, {
+        stdout: '',
+        stderr:
+          'Error: Could not find or load main class companion.forgepilot.PilotFixtures\n' +
+          'Caused by: java.lang.ClassNotFoundException: companion.forgepilot.PilotFixtures\n',
+        exit: 1,
+      });
+      expect(outcome.status).toBe(2);
+      expect(outcome.result?.status).toBe('blocked');
+      expect(outcome.result?.stage).toBe('launcher');
+      expect(outcome.result?.ok).toBe(false);
+      expect(outcome.result?.exitCode).toBe(2);
+      expect(outcome.result?.jvm).toEqual({ exitCode: 1 });
+      // The captured stderr reason survives the block.
+      expect(String(outcome.result?.reason)).toContain('Could not find or load main class');
+      expect(outcome.result?.counts).toEqual({
+        catalog: catalog.length,
+        passed: 0,
+        failed: 0,
+        unverified: catalog.length,
+        extra: 0,
+      });
+      const rows = resultRows(outcome);
+      expect(rows).toHaveLength(catalog.length);
+      for (const row of rows) {
+        expect(row.status).toBe('unverified');
+        expect(row.reason).toBeNull();
       }
     } finally {
       fs.rmSync(home, { recursive: true, force: true });

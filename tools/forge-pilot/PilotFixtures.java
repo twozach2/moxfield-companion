@@ -89,7 +89,16 @@ public final class PilotFixtures {
                 // done.get wraps the game-thread outcome; classify by the cause.
                 reported = wrapped.getCause();
             }
-            if (!(reported instanceof AssertionError)) {
+            if (reported instanceof AssertionError) {
+                // Explicit assertion-abort evidence: the runner labels a
+                // fixture failed only when this marker is on the captured
+                // stderr, so a JVM/startup exit 1 that never reached this
+                // handler (unresolvable main class, unrecognized option,
+                // pre-main linkage failure, VM crash) can never masquerade
+                // as a pilot assertion failure.
+                System.err.println("PILOT_ASSERTION_ABORT " + reported.getClass().getName()
+                        + (reported.getMessage() == null ? "" : ": " + reported.getMessage()));
+            } else {
                 // Initialization/resource-I/O/internal-deadline aborts are
                 // infrastructure, never pilot assertion failures: the runner
                 // maps exit 3 to blocked and keeps unexecuted fixtures

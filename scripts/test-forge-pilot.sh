@@ -9,21 +9,23 @@
 # Fixture suites (default, stock-first, recast) emit machine-readable results:
 # one PILOT_SUITE_RESULT line on stdout and, when FORGE_PILOT_RESULTS points at
 # a file, the same JSON document there. Suite statuses are "passed" (exit 0),
-# "failed" (launcher assertion failure, exit 1) and "blocked" (missing/wrong
-# engine, compile failure, staging failure, digest failure, launcher
+# "failed" (harness-marked launcher assertion failure: exit 1 with a
+# PILOT_ASSERTION_ABORT line on the captured stderr) and "blocked" (missing/
+# wrong engine, compile failure, staging failure, digest failure, launcher
 # infrastructure abort (JVM exit 3: initialization, resource I/O or the
-# launcher's internal suite deadline) or watchdog expiry, exit 2). Fixtures
-# the launcher never reported stay "unverified"; a block or assertion failure
-# is never reported as a pass, and after an assertion abort only the fixture
-# the launcher was running is failed — later cases never executed and stay
-# unverified. Each result row carries "terminal": true only when the frozen
-# launcher's assertions actually require a Forge-credited focal win for that
-# fixture (the finite terminal_for mapping below); bounded progress and
-# negative controls stay nonterminal, never inferred from win/draw prose.
-# Expected observations come from the frozen catalog below, which mirrors the
-# launcher's own assertion messages in tools/forge-pilot/PilotFixtures.java;
-# packages/simulation's catalog-drift test keeps them in step. Nothing here
-# fabricates engine results.
+# launcher's internal suite deadline), an unmarked JVM exit 1 (startup
+# failure before the harness could classify anything) or watchdog expiry,
+# exit 2). Fixtures the launcher never reported stay "unverified"; a block or
+# assertion failure is never reported as a pass, and after an assertion abort
+# only the fixture the launcher was running is failed — later cases never
+# executed and stay unverified. Each result row carries "terminal": true only
+# when the frozen launcher's assertions actually require a Forge-credited
+# focal win for that fixture (the finite terminal_for mapping below); bounded
+# progress and negative controls stay nonterminal, never inferred from
+# win/draw prose. Expected observations come from the frozen catalog below,
+# which mirrors the launcher's own assertion messages in
+# tools/forge-pilot/PilotFixtures.java; packages/simulation's catalog-drift
+# test keeps them in step. Nothing here fabricates engine results.
 #
 # --game/--check-decks/--check-recipes dispatch the PilotMatch entry directly
 # (no suite timeout, plain output, exit code passthrough) and never emit a
@@ -1012,12 +1014,27 @@ suite_reason=''
 case "$jvm_exit" in
   0) : ;;
   1)
-    # The frozen launcher exits 1 only for a thrown AssertionError (see
-    # PilotFixtures.main): a real pilot assertion failure.
-    suite_status=failed
-    suite_exit=1
-    suite_reason=$(printf '%s' "$stderr_summary" | LC_ALL=C cut -c1-300)
-    [ -n "$suite_reason" ] || suite_reason='launcher exited with an assertion failure'
+    # Exit 1 labels a fixture failed only when the launcher itself marked the
+    # abort: a PILOT_ASSERTION_ABORT line on the captured stderr (see
+    # PilotFixtures.main, which prints it for a thrown AssertionError before
+    # exit 1). A JVM or startup failure the harness never classified — an
+    # unresolvable main class, an unrecognized option, a pre-main linkage or
+    # static-initializer error, a VM crash — also exits 1; calling that a
+    # pilot assertion would fabricate a fixture failure. An unmarked exit 1
+    # is infrastructure: blocked at stage launcher with every unreported
+    # fixture unverified and the captured stderr reason preserved.
+    if LC_ALL=C grep -q '^PILOT_ASSERTION_ABORT' "$scratch/stderr" 2>/dev/null; then
+      suite_status=failed
+      suite_exit=1
+      suite_reason=$(printf '%s' "$stderr_summary" | LC_ALL=C cut -c1-300)
+      [ -n "$suite_reason" ] || suite_reason='launcher exited with an assertion failure'
+    else
+      suite_status=blocked
+      suite_exit=2
+      suite_stage=launcher
+      suite_reason=$(printf '%s' "$stderr_summary" | LC_ALL=C cut -c1-300)
+      [ -n "$suite_reason" ] || suite_reason='launcher exited 1 without the harness assertion marker (JVM/startup failure before the suite ran)'
+    fi
     ;;
   3)
     # The frozen launcher exits 3 for initialization/resource-I/O/internal
