@@ -21,6 +21,12 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Workspace dependency consistency
+        run: pnpm pkgs:check
+
+      - name: Unused dependencies and exports
+        run: pnpm knip
+
       - name: Lint
         run: pnpm lint
 
@@ -36,8 +42,24 @@ jobs:
       - name: Tech debt markers
         run: pnpm check:todos
 
+      - name: Feature gate audit
+        run: pnpm check:flags
+
+      - name: AGENTS.md consistency
+        run: pnpm check:agents-md
+
       - name: Typecheck and build
         run: pnpm build
 
+      - name: Generated docs are current
+        run: pnpm docs:check
+
       - name: Test (coverage thresholds enforced)
         run: pnpm test:coverage
+
+      - name: Upload test report
+        uses: actions/upload-artifact@v4
+        with:
+          name: junit-report
+          path: coverage/junit.xml
+          if-no-files-found: error

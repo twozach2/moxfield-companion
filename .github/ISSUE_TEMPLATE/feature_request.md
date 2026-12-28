@@ -2,7 +2,7 @@
 name: Feature request
 about: A capability or milestone item the companion should support
 labels:
-  - feature
+  - type:feature
 title: ''
 ---
 

@@ -16,6 +16,12 @@ exports/
 # Tooling
 coverage/
 .DS_Store
+Thumbs.db
+
+# IDE configuration is local to each machine; the devcontainer and
+# recommended extensions are versioned in .devcontainer/devcontainer.json.
+.idea/
+.vscode/
 
 # Pack manifests are the reproducibility anchor for experiment keys
 # (ADR-0008 section 4.2): their digests partition evidence, so they are

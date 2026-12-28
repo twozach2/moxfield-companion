@@ -1,0 +1,62 @@
+name: PR quality report
+
+# Posts (and keeps updated) a single bot comment on every pull request with
+# the output of the quality gates: coverage, duplication, complexity debt
+# and TODO-marker output (marker policy: PLAN.md §13). Generated review
+# content for humans and agents.
+on:
+  pull_request:
+    types: [opened, synchronize]
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+
+      - name: Collect gate reports
+        run: |
+          {
+            echo '### Quality gates'
+            echo ''
+            echo '```'
+            pnpm test:coverage 2>&1 | grep -E 'All files|Tests |Test Files ' || true
+            echo ''
+            pnpm dup:check --silent 2>&1 | grep 'Duplications detection' || true
+            echo ''
+            node scripts/complexity-report.mjs | tail -n 13
+            echo ''
+            node scripts/check-todo.mjs
+            echo '```'
+          } > quality-report.md
+
+      - name: Find existing report comment
+        uses: peter-evans/find-comment@v3
+        id: find-comment
+        with:
+          issue-number: ${{ github.event.pull_request.number }}
+          comment-author: 'github-actions[bot]'
+          body-includes: '### Quality gates'
+
+      - name: Upsert report comment
+        uses: peter-evans/create-or-update-comment@v4
+        with:
+          comment-id: ${{ steps.find-comment.outputs.comment-id }}
+          issue-number: ${{ github.event.pull_request.number }}
+          body-path: quality-report.md
+          edit-mode: replace
