@@ -18,7 +18,7 @@ const EXIT_FOR_STATUS: Record<SyncReport['status'], number> = {
   failed: 5,
 };
 
-export function formatSyncReport(report: SyncReport): string {
+function formatSyncReport(report: SyncReport): string {
   const lines: string[] = [
     `Sync ${report.status}${report.dryRun ? ' (dry run)' : ''} — source ${report.source}` +
       (report.runId === null ? '' : ` · run ${report.runId}`),

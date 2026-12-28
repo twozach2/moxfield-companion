@@ -1,0 +1,20 @@
+name: Release please
+
+# Maintains a release PR (version bump + CHANGELOG.md from conventional
+# commits) and publishes a GitHub Release with generated notes when it is
+# merged. Milestones ship as releases; release notes are never hand-written.
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  release-please:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: googleapis/release-please-action@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}

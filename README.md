@@ -170,16 +170,30 @@ Imported deck data lives in `data/` (gitignored). Exports land in `exports/`
 ## Development
 
 ```bash
-pnpm lint           # eslint (type-aware on sources)
+pnpm lint           # eslint (type-aware on sources; layer + naming rules)
 pnpm format:check   # prettier
 pnpm build          # tsc -b (project references; also the typecheck)
 pnpm test           # vitest, fixture-driven, no network
 pnpm test:coverage  # vitest with coverage; global thresholds enforced in CI
+pnpm knip           # unused dependencies, exports and files
+pnpm pkgs:check     # workspace dependency consistency (manypkg)
+pnpm dup:check      # jscpd duplication budget
+pnpm complexity:check  # cyclomatic-complexity debt ratchet
+pnpm check:todos    # TODO/FIXME markers must reference their tracker (see PLAN.md §13)
+pnpm check:agents-md  # AGENTS.md links and commands must match the repo
+pnpm docs:generate  # regenerate docs/cli-reference.md from the commander tree
+pnpm docs:check     # fail when docs/cli-reference.md is stale
 ```
 
 A pre-commit hook (husky + lint-staged) lints and formats staged files;
-branch protection on `main` requires the CI `check` job to pass.
+branch protection on `main` requires the CI `check` job to pass. Release
+notes and versions come from [release-please](https://github.com/googleapis/release-please):
+merged conventional commits accumulate on a release PR, and merging it
+tags the release. Dependency updates are managed by Renovate (weekly,
+minor/patch grouped, new releases held for 14 days before they can be
+merged); Dependabot security alerts stay enabled.
 
 Agent constraints: [AGENTS.md](AGENTS.md). Architecture notes:
 [docs/architecture.md](docs/architecture.md). Access policy:
-[docs/access-policy.md](docs/access-policy.md).
+[docs/access-policy.md](docs/access-policy.md). Observability policy
+(no telemetry, by design): [docs/adr/0012-no-observability-policy.md](docs/adr/0012-no-observability-policy.md).
