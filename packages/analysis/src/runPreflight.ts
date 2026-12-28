@@ -315,21 +315,55 @@ function evaluateRequestedRuntimeIdentities(
 }
 
 /**
- * Custom-binding identity: the requested launcher/recipe bytes and the
- * focal adapter composite must be the reviewed ones. Unavailable
- * requested identities are refusals, not wildcard passes; legacy reviews
- * that omit a binding are disclosed rather than refused when every
- * component that binding is derived from is individually fenced.
+ * Binding identity: the adapter the collection would actually run must be
+ * the reviewed one in EVERY qualified admission path (QUAL-SCR-007) — a
+ * default-runtime request binds the simulation adapter version, a focal
+ * request the focal composite. A review that does not pin the adapter
+ * identity refuses unknown, and a mismatched adapter refuses stale-adapter:
+ * the legacy warning-only exception never applies to qualified admission.
+ * Focal arms additionally bind the requested launcher bytes, and the custom
+ * arm the requested recipe bytes; unavailable requested identities are
+ * refusals, not wildcard passes.
  */
 function evaluateFocalBindingIdentities(
   input: RunAdmissionInput,
   blockers: GauntletReadinessBlocker[],
   warnings: string[],
 ): void {
-  if (input.focalArm === null || input.activeReview === null) {
+  if (input.activeReview === null) {
     return;
   }
   const review = input.activeReview;
+  // The durable ledger binds an adapter identity for every experiment; a
+  // qualified collection may only admit onto the adapter the review
+  // qualified. A review without the pin leaves the qualification
+  // unverifiable, and a different requested adapter (the default runtime's
+  // version, or a drifted focal composite) is a stale adapter, never a
+  // silent reuse. An unavailable requested identity coincides with the
+  // component refusals below (launcher/engine/resources), so the request
+  // is refused either way without inventing a second mismatch detail.
+  const reviewAdapter = review.runtime.adapterVersion;
+  if (reviewAdapter === undefined) {
+    blockers.push(
+      blocker(
+        'unknown',
+        'the active review does not pin the focal adapter runtime identity (runtime.adapterVersion); the qualification dependency set is incomplete, so the requested adapter cannot be verified against what was reviewed',
+      ),
+    );
+  } else if (
+    input.requestedAdapterVersion !== null &&
+    reviewAdapter !== input.requestedAdapterVersion
+  ) {
+    blockers.push(
+      blocker(
+        'stale-adapter',
+        'requested focal adapter runtime identity does not match the reviewed adapter identity (engine/launcher/resources composite changed)',
+      ),
+    );
+  }
+  if (input.focalArm === null) {
+    return;
+  }
   if (input.requestedLauncherSha256 === null) {
     blockers.push(
       blocker(
@@ -346,26 +380,9 @@ function evaluateFocalBindingIdentities(
     );
   }
   // The composite runtime identity the durable ledger binds must
-  // reproduce from the requested bytes when the review pins it. Its
-  // absence is disclosed rather than refused: every component it is
-  // derived from (engine jar, launcher, resources) is individually
-  // fenced above.
-  const reviewAdapter = review.runtime.adapterVersion;
-  if (reviewAdapter === undefined) {
-    warnings.push(
-      'review artifact does not pin the focal adapter runtime identity (runtime.adapterVersion); the requested adapter composite is verified through its fenced engine, launcher and resources components',
-    );
-  } else if (
-    input.requestedAdapterVersion !== null &&
-    reviewAdapter !== input.requestedAdapterVersion
-  ) {
-    blockers.push(
-      blocker(
-        'stale-adapter',
-        'requested focal adapter runtime identity does not match the reviewed adapter identity (engine/launcher/resources composite changed)',
-      ),
-    );
-  }
+  // reproduce from the requested bytes when the review pins it; the
+  // adapter check above already refused an unpinned or mismatched one in
+  // every qualified path (QUAL-SCR-007).
   if (input.focalArm !== 'custom') {
     return;
   }

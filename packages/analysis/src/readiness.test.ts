@@ -9,7 +9,7 @@ import {
   deckReadinessRecordSchema,
   GAUNTLET_PILOT_TAXONOMY_VERSION,
 } from '@moxfield-companion/contracts';
-import { computeDeckReadiness } from './readiness.js';
+import { computeDeckReadiness, isSupportedTerminalLine } from './readiness.js';
 
 const DECK_ID = 'deck-a';
 const REVISION_ID = 'rev-a1';
@@ -57,6 +57,15 @@ function terminalCandidate(
       {
         oracleId: 'oracle-thassa',
         name: "Thassa's Oracle",
+        quantity: 1,
+        zoneLocations: ['B'],
+        mustBeCommander: false,
+        cardStates: null,
+        usedFace: null,
+      },
+      {
+        oracleId: 'oracle-consult',
+        name: 'Demonic Consultation',
         quantity: 1,
         zoneLocations: ['B'],
         mustBeCommander: false,
@@ -1090,5 +1099,136 @@ describe('qualification dependency binding (QUAL-SCR-007)', () => {
     const record = computeDeckReadiness(input);
     expect(record.status).toBe('partial');
     expect(codes(input)).toContain('stale-resources');
+  });
+
+  it('discloses a legacy review that pins no adapter identity without blocking the display', () => {
+    const legacy = review();
+    delete (legacy.runtime as { adapterVersion?: string }).adapterVersion;
+    const input = baseInput({
+      reviewApplications: [
+        { artifact: legacy, sourceFile: 'r1.json', state: 'applicable', reason: null },
+      ],
+    });
+    const record = computeDeckReadiness(input);
+    // The display stays readable: a legacy review is a warning, not a blocker.
+    expect(record.status).toBe('qualified');
+    expect(record.blockers).toEqual([]);
+    expect(record.warnings.join('\n')).toContain('does not pin the focal adapter runtime identity');
+  });
+});
+
+describe('declared handler families bind their actual pieces (QUAL-SCR-008)', () => {
+  function mislabeledReview(variantId: string): GauntletReadinessReview {
+    return review({
+      candidates: [
+        {
+          variantId,
+          role: 'required',
+          classification: {
+            loopFamily: 'L-UNIQUE',
+            payoffFamily: 'P-ORACLE',
+            handlerFamily: 'oracle-consultation',
+            capability: 'terminal',
+          },
+          ambiguous: false,
+          fixtures: [{ family: 'oracle-consultation', names: [ORACLE_FIXTURE] }],
+        },
+      ],
+    });
+  }
+
+  it('refuses a golem-shaped variant relabeled oracle-consultation (the positive mislabel)', () => {
+    // The variant is complete in this revision, but its required pieces are
+    // not the Oracle/Consultation pieces the declared handler family
+    // executes: deck membership of the family's pieces is what enables the
+    // reviewed handler, so the mislabel cannot qualify.
+    const golems = terminalCandidate({
+      variantId: 'var-golems-1',
+      comboId: '300',
+      requiredCards: [
+        {
+          oracleId: 'oracle-golem-2',
+          name: 'Synthetic Golem 2',
+          quantity: 1,
+          zoneLocations: ['B'],
+          mustBeCommander: false,
+          cardStates: null,
+          usedFace: null,
+        },
+        {
+          oracleId: 'oracle-golem-3',
+          name: 'Synthetic Golem 3',
+          quantity: 1,
+          zoneLocations: ['B'],
+          mustBeCommander: false,
+          cardStates: null,
+          usedFace: null,
+        },
+      ],
+    });
+    const input = baseInput({
+      candidates: [golems],
+      reviewApplications: [
+        {
+          artifact: mislabeledReview('var-golems-1'),
+          sourceFile: 'r1.json',
+          state: 'applicable',
+          reason: null,
+        },
+      ],
+    });
+    const record = computeDeckReadiness(input);
+    expect(record.status).not.toBe('qualified');
+    const blocker = record.blockers.find((entry) => entry.code === 'stale-handler');
+    expect(blocker?.detail).toContain('oracle-consultation');
+    expect(blocker?.detail).toContain("Thassa's Oracle");
+    expect(blocker?.detail).toContain('Demonic Consultation');
+    // The mislabeled line is not a supported terminal route, so neither the
+    // reducer nor the run preflight can derive a qualified status from it.
+    expect(
+      isSupportedTerminalLine(input.candidates, mislabeledReview('var-golems-1').candidates[0]!),
+    ).toBe(false);
+  });
+
+  it('keeps a partial piece set from claiming the family too', () => {
+    // Exactly one of the two family pieces is required: the declared family
+    // still does not match the plan the variant requires.
+    const oracleOnly = terminalCandidate({
+      variantId: 'var-half-1',
+      comboId: '301',
+      requiredCards: [
+        {
+          oracleId: 'oracle-thassa',
+          name: "Thassa's Oracle",
+          quantity: 1,
+          zoneLocations: ['B'],
+          mustBeCommander: false,
+          cardStates: null,
+          usedFace: null,
+        },
+      ],
+    });
+    const input = baseInput({
+      candidates: [oracleOnly],
+      reviewApplications: [
+        {
+          artifact: mislabeledReview('var-half-1'),
+          sourceFile: 'r1.json',
+          state: 'applicable',
+          reason: null,
+        },
+      ],
+    });
+    const record = computeDeckReadiness(input);
+    expect(record.status).not.toBe('qualified');
+    expect(record.blockers.some((entry) => entry.code === 'stale-handler')).toBe(true);
+  });
+
+  it('still qualifies the genuine two-piece plan the family executes', () => {
+    const input = baseInput();
+    const record = computeDeckReadiness(input);
+    expect(record.status).toBe('qualified');
+    expect(record.blockers).toEqual([]);
+    expect(isSupportedTerminalLine(input.candidates, review().candidates[0]!)).toBe(true);
   });
 });

@@ -56,6 +56,15 @@ function terminalCandidate() {
         cardStates: null,
         usedFace: null,
       },
+      {
+        oracleId: 'oracle-consult',
+        name: 'Demonic Consultation',
+        quantity: 1,
+        zoneLocations: ['B'],
+        mustBeCommander: false,
+        cardStates: null,
+        usedFace: null,
+      },
     ],
     templates: [],
     features: [
@@ -194,7 +203,9 @@ function admissionCase(overrides: AdmissionFixture = {}) {
       mode: 'qualified',
       readiness,
       activeReview,
-      focalArm: overrides.focalArm ?? 'custom',
+      // `??` would turn an explicit null focalArm (the default arm) into
+      // 'custom'; the default arm is a real admission path (QUAL-SCR-007).
+      focalArm: overrides.focalArm !== undefined ? overrides.focalArm : 'custom',
       requestedLauncherSha256: overrides.launcherSha ?? LAUNCHER,
       requestedRecipesDigest: overrides.recipesSha ?? RECIPES_DIGEST,
       requestedEngineBuildMatchesPin: overrides.enginePinOk ?? true,
@@ -462,7 +473,11 @@ describe('qualified admission refusals commit nothing (VAL-QUAL-012 negatives)',
     expect(blocker?.detail).toContain('adapter runtime identity does not match');
   });
 
-  it('warns instead of refusing when a focal review omits the redundant adapter composite', () => {
+  it('refuses qualified admission when the review pins no adapter identity (QUAL-SCR-007)', () => {
+    // The adapter identity is part of the qualification's dependency set:
+    // a review that does not bind it cannot be verified against the
+    // requested adapter, and the legacy warning-only exception never
+    // applies to qualified admission.
     const legacyReview = review();
     delete (legacyReview.runtime as { adapterVersion?: string }).adapterVersion;
     const readiness = computeDeckReadiness(readinessInput());
@@ -482,10 +497,41 @@ describe('qualified admission refusals commit nothing (VAL-QUAL-012 negatives)',
       mirrorScenarios: [],
       podOpponentMainboards: new Map(),
     });
+    expect(decision.admitted).toBe(false);
+    const blocker = decision.blockers.find((entry) => entry.code === 'unknown');
+    expect(blocker?.detail).toContain('does not pin the focal adapter runtime identity');
+    expect(decision.warnings.join('\n')).not.toContain('adapter runtime identity');
+  });
+
+  it('refuses a qualified default-arm request whose review pins the focal composite (QUAL-SCR-007)', () => {
+    // The default runtime's adapter identity is the simulation adapter
+    // version, not the focal composite. Admission must bind the adapter
+    // the collection would actually run in every qualified path: a focal
+    // review admits no default-runtime work.
+    const { decision } = admissionCase({ focalArm: null, adapterVersion: '1' });
+    expect(decision.admitted).toBe(false);
+    const blocker = decision.blockers.find((entry) => entry.code === 'stale-adapter');
+    expect(blocker?.detail).toContain('adapter runtime identity does not match');
+  });
+
+  it('admits a qualified default-arm request whose review pins the default adapter version', () => {
+    const { decision } = admissionCase({
+      focalArm: null,
+      adapterVersion: '1',
+      reviewOverrides: {
+        runtime: {
+          engineVersion: ENGINE_VERSION,
+          engineBuild: ENGINE_BUILD,
+          engineJarSha256: ENGINE_JAR,
+          launcherSha256: LAUNCHER,
+          resourcesSha256: RESOURCES_DIGEST,
+          adapterVersion: '1',
+          recipesSha256: RECIPES_DIGEST,
+        },
+      },
+    });
     expect(decision.admitted).toBe(true);
-    expect(decision.warnings.join('\n')).toContain(
-      'does not pin the focal adapter runtime identity',
-    );
+    expect(decision.blockers).toEqual([]);
   });
 
   it('refuses a requested launcher that differs from the reviewed launcher bytes', () => {

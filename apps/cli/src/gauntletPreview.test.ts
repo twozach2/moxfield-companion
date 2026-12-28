@@ -12,7 +12,11 @@ import {
   type GauntletPackManifest,
 } from '@moxfield-companion/contracts';
 import { stableStringify } from '@moxfield-companion/domain';
-import { resourcesTreeDigest } from '@moxfield-companion/simulation';
+import {
+  focalRuntimeVersion,
+  resourcesTreeDigest,
+  SIMULATION_ADAPTER_VERSION,
+} from '@moxfield-companion/simulation';
 import {
   catalogCards,
   claimNextBatch,
@@ -63,6 +67,10 @@ interface PreviewFixture {
   engineJarSha: string;
   /** Identity of the fake install's resources tree. */
   resourcesDigest: string;
+  /** The fake install's focal adapter composite (what a focal review pins). */
+  focalAdapterVersion: string;
+  /** The default runtime's adapter identity (what a default-arm review pins). */
+  defaultAdapterVersion: string;
   deckId: string;
   revisionId: string;
   functionalHash: string;
@@ -114,17 +122,24 @@ const GC_ORACLES = [
   'a0000000-0000-4000-8000-000000000003',
 ] as const;
 const BANNED_ORACLE = 'a0000000-0000-4000-8000-0000000000ff';
+// The reviewed plan's actual pieces: the declared oracle-consultation
+// handler family executes Thassa's Oracle + Demonic Consultation, so the
+// reviewed variant requires exactly those pieces (QUAL-SCR-008).
+const ORACLE_THASSA = 'b0000000-0000-4000-8000-0000000000c1';
+const ORACLE_CONSULT = 'b0000000-0000-4000-8000-0000000000c2';
 
 function golemOracle(n: number): string {
   return `${String(n).padStart(8, '0')}-1111-4111-8111-${String(n).padStart(12, '0')}`;
 }
 
-/** The 100-card synthetic subject: commander, game changers, golem bulk. */
+/** The 100-card synthetic subject: commander, the reviewed plan's pieces, game changers, golem bulk. */
 function syntheticDeckCards(): RevisionCard[] {
   return [
     revisionCard('Synthetic Command Core', golemOracle(1), 'commanders'),
+    revisionCard("Thassa's Oracle", ORACLE_THASSA),
+    revisionCard('Demonic Consultation', ORACLE_CONSULT),
     ...GC_ORACLES.map((gcOracle, index) => revisionCard(`Game Changer ${index + 1}`, gcOracle)),
-    ...Array.from({ length: 96 }, (_, index) =>
+    ...Array.from({ length: 94 }, (_, index) =>
       revisionCard(`Synthetic Golem ${String(index + 2)}`, golemOracle(index + 2)),
     ),
   ];
@@ -215,6 +230,8 @@ function reviewArtifact(
     variantId: string;
     /** The reviewed recipes identity checked against the evidence's record. */
     recipesEvidenceDigest: string;
+    /** The adapter identity the review pins (default arm vs focal composite). */
+    adapterVersion: string;
   }> = {},
 ): GauntletReadinessReview {
   const spec = {
@@ -227,6 +244,10 @@ function reviewArtifact(
     resourcesDigest: fixture.resourcesDigest,
     variantId: '100-1-2',
     recipesEvidenceDigest: RECIPES_EVIDENCE_DIGEST,
+    // The default runtime's adapter identity: the qualified default-arm
+    // enqueues below admit only against this pin (QUAL-SCR-007); focal-arm
+    // requests pass the fake install's focal composite instead.
+    adapterVersion: fixture.defaultAdapterVersion,
     ...overrides,
   };
   return {
@@ -249,6 +270,7 @@ function reviewArtifact(
       engineJarSha256: spec.engineJarSha,
       launcherSha256: spec.launcherSha,
       resourcesSha256: spec.resourcesDigest,
+      adapterVersion: spec.adapterVersion,
       recipesSha256: spec.recipesSha,
     },
     recipesDigest: spec.recipesEvidenceDigest,
@@ -346,6 +368,27 @@ function seedPreviewFixture(prefix: string): PreviewFixture {
           nameKey: name.toLowerCase(),
           colorIdentityJson: '[]',
           typeLine: n === 1 ? 'Legendary Creature — Golem' : 'Artifact Creature — Golem',
+          oracleText: null,
+          layout: 'normal',
+          facesJson: '[]',
+          commanderLegality: 'legal',
+          scryfallGameChanger: false,
+          scryfallGameChangerCategory: null,
+        })
+        .run();
+    }
+    for (const [pieceOracle, pieceName, pieceType] of [
+      [ORACLE_THASSA, "Thassa's Oracle", 'Creature — Merfolk Wizard'],
+      [ORACLE_CONSULT, 'Demonic Consultation', 'Instant'],
+    ] as const) {
+      handle.db
+        .insert(catalogCards)
+        .values({
+          oracleId: pieceOracle,
+          name: pieceName,
+          nameKey: pieceName.toLowerCase(),
+          colorIdentityJson: '[]',
+          typeLine: pieceType,
           oracleText: null,
           layout: 'normal',
           facesJson: '[]',
@@ -460,8 +503,8 @@ function seedPreviewFixture(prefix: string): PreviewFixture {
       uses: [
         {
           cardId: 1,
-          cardName: 'Synthetic Golem 2',
-          oracleId: golemOracle(2),
+          cardName: "Thassa's Oracle",
+          oracleId: ORACLE_THASSA,
           quantity: 1,
           zoneLocations: ['B'],
           mustBeCommander: false,
@@ -473,8 +516,8 @@ function seedPreviewFixture(prefix: string): PreviewFixture {
         },
         {
           cardId: 2,
-          cardName: 'Synthetic Golem 3',
-          oracleId: golemOracle(3),
+          cardName: 'Demonic Consultation',
+          oracleId: ORACLE_CONSULT,
           quantity: 1,
           zoneLocations: ['B'],
           mustBeCommander: false,
@@ -551,6 +594,8 @@ function seedPreviewFixture(prefix: string): PreviewFixture {
       recipesSha: sha256File(recipesFile),
       engineJarSha,
       resourcesDigest,
+      focalAdapterVersion: focalRuntimeVersion(engineJarSha, launcherSha, resourcesDigest),
+      defaultAdapterVersion: SIMULATION_ADAPTER_VERSION,
       deckId: focalDeck.id,
       revisionId: revision.id,
       functionalHash: hash,
@@ -861,8 +906,53 @@ describe('qualified collection refuses before any work commits (VAL-QUAL-012)', 
     expect(fileSha(fixture.dbPath)).toBe(beforeSha);
   });
 
+  it('refuses a default-runtime qualified enqueue whose review pins the focal composite (QUAL-SCR-007)', async () => {
+    // The exact round-2 blocker: a focal review versus the default runtime
+    // (adapter version '1') used to admit with pending slots. The admission
+    // must bind the adapter the enqueue would actually run before any write.
+    const beforeSha = fileSha(fixture.dbPath);
+    writeReviews(fixture.reviewsDir, [
+      reviewArtifact({ adapterVersion: fixture.focalAdapterVersion }),
+    ]);
+    const result = await run(fixture.dbPath, enqueueArgs('qualified', ['--json']));
+    expect(result.exitCode).toBe(2);
+    expect(result.err).toContain('stale-adapter');
+    expect(result.err).toContain('adapter runtime identity does not match');
+    expect(result.err).toContain('no pack, experiment or slot was written');
+    expect(fileSha(fixture.dbPath)).toBe(beforeSha);
+    expect(archiveCounts()).toEqual({ experiments: 0, slots: 0, packs: 0 });
+  });
+
+  it('refuses a qualified enqueue whose review pins no adapter identity (QUAL-SCR-007)', async () => {
+    // The legacy warning-only exception never applies to qualified
+    // admission: without the adapter pin the qualification dependency set
+    // is incomplete and the request refuses unknown.
+    const legacy = reviewArtifact();
+    delete (legacy.runtime as { adapterVersion?: string }).adapterVersion;
+    writeReviews(fixture.reviewsDir, [legacy]);
+    const beforeSha = fileSha(fixture.dbPath);
+    const result = await run(fixture.dbPath, enqueueArgs('qualified', ['--json']));
+    expect(result.exitCode).toBe(2);
+    expect(result.err).toContain('does not pin the focal adapter runtime identity');
+    expect(fileSha(fixture.dbPath)).toBe(beforeSha);
+    // The legacy review itself stays readable: the read-only readiness
+    // display keeps deriving from it (with the disclosure warning).
+    const preview = await run(fixture.dbPath, previewArgs('exploratory', ['--json']));
+    expect(preview.exitCode).toBe(0);
+    const report = gauntletRunPreviewReportSchema.parse(JSON.parse(preview.out));
+    expect(report.decks[0]?.readiness.warnings.join('\n')).toContain(
+      'does not pin the focal adapter runtime identity',
+    );
+  });
+
   it('refuses a requested recipes file that differs from the reviewed bytes', async () => {
-    writeReviews(fixture.reviewsDir, [reviewArtifact({ recipesSha: 'stale'.padEnd(64, '0') })]);
+    writeReviews(fixture.reviewsDir, [
+      reviewArtifact({
+        recipesSha: 'stale'.padEnd(64, '0'),
+        // The custom arm binds the fake install's focal composite.
+        adapterVersion: fixture.focalAdapterVersion,
+      }),
+    ]);
     // The recipes-bytes gate binds the requested custom recipe file against
     // the review's runtime.recipesSha256; it needs a requested binding.
     const result = await run(
@@ -882,7 +972,7 @@ describe('qualified collection refuses before any work commits (VAL-QUAL-012)', 
   });
 
   it('refuses qualified custom collection when a legacy review pins no recipes bytes (QUAL-SCR-013)', async () => {
-    const legacy = reviewArtifact();
+    const legacy = reviewArtifact({ adapterVersion: fixture.focalAdapterVersion });
     delete (legacy.runtime as { recipesSha256?: string }).recipesSha256;
     writeReviews(fixture.reviewsDir, [legacy]);
     const beforeSha = fileSha(fixture.dbPath);
@@ -917,6 +1007,7 @@ describe('qualified collection refuses before any work commits (VAL-QUAL-012)', 
   it('admits a legacy review whose requested recipes bytes match the reviewed evidence (QUAL-SCR-013)', async () => {
     const legacy = reviewArtifact({
       recipesEvidenceDigest: fixture.recipesSha,
+      adapterVersion: fixture.focalAdapterVersion,
     });
     delete (legacy.runtime as { recipesSha256?: string }).recipesSha256;
     writeReviews(fixture.reviewsDir, [legacy]);
@@ -1205,7 +1296,12 @@ describe('custom recipe bindings are validated before any write (QUAL-SCR-014)',
   it('refuses a focal-unmatched recipe TSV inside the qualified read-only preflight', async () => {
     const unmatched = path.join(fixture.dir, 'unmatched-qualified.tsv');
     fs.writeFileSync(unmatched, 'u-1\tAbsent Producer\tAbsent Untapper\tAbsent Payoff\n');
-    writeReviews(fixture.reviewsDir, [reviewArtifact({ recipesSha: sha256File(unmatched) })]);
+    writeReviews(fixture.reviewsDir, [
+      reviewArtifact({
+        recipesSha: sha256File(unmatched),
+        adapterVersion: fixture.focalAdapterVersion,
+      }),
+    ]);
     const beforeSha = fileSha(fixture.dbPath);
     const result = await run(fixture.dbPath, customArgs(unmatched, 'qualified'));
     expect(result.exitCode).toBe(2);
@@ -1226,7 +1322,9 @@ describe('custom recipe bindings are validated before any write (QUAL-SCR-014)',
   });
 
   it('enqueues a qualified custom collection whose recipes match the review and the deck', async () => {
-    writeReviews(fixture.reviewsDir, [reviewArtifact()]);
+    writeReviews(fixture.reviewsDir, [
+      reviewArtifact({ adapterVersion: fixture.focalAdapterVersion }),
+    ]);
     const result = await run(fixture.dbPath, customArgs(fixture.recipesFile, 'qualified'));
     expect(result.exitCode).toBe(0);
     const summary = JSON.parse(result.out) as { mode: string; enqueued: unknown[] };

@@ -9,7 +9,6 @@ import {
   GAUNTLET_PINNED_ENGINE_BUILD,
   loadGauntletDeck,
   resolveEngineLocation,
-  SIMULATION_ADAPTER_VERSION,
 } from '@moxfield-companion/simulation';
 import { nextSeatCycleCount } from '@moxfield-companion/domain';
 import {
@@ -312,10 +311,12 @@ function buildPreviewPilot(
   const { gauntlet } = request;
   return {
     focalArm: request.focalArm ?? 'default',
-    // The composite focal runtime identity, derived from the same requested
-    // bytes qualified admission fences on (null when unavailable).
-    adapterVersion:
-      request.focalArm === null ? SIMULATION_ADAPTER_VERSION : identities.adapterVersion,
+    // The adapter identity the enqueue binds: the composite focal runtime
+    // derived from the same requested bytes qualified admission fences on
+    // (null when unavailable), or the simulation adapter version for the
+    // default arm — the same identity resolveRequestedRuntimeIdentities
+    // returns, never a second derivation.
+    adapterVersion: identities.adapterVersion,
     pilotProfile:
       request.focalArm === 'stock'
         ? 'focal:stock'

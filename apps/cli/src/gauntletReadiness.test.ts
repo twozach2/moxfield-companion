@@ -675,6 +675,71 @@ describe('gauntlet readiness explicit review and evidence (VAL-QUAL-009/010/011)
     expect(record.reviews[0]?.applied).toBe(true);
   });
 
+  it('refuses a review relabeling an unrelated complete variant into a built-in family (QUAL-SCR-008)', async () => {
+    // The round-2 positive mislabel: a deck whose matched variant is complete
+    // but whose required pieces are not the declared family's pieces must
+    // not qualify through the real CLI surface.
+    const mislabeled = seedReadinessFixture('mfc-readiness-mislabel-', false);
+    vi.stubEnv('GAUNTLET_REVIEWS_DIR', mislabeled.reviewsDir);
+    vi.stubEnv('GAUNTLET_READINESS_EVIDENCE', mislabeled.evidencePath);
+    try {
+      const handle = openDatabase(mislabeled.dbPath);
+      try {
+        const importer = createComboDatasetImporter(handle.db, {
+          source: 'spellbook',
+          version: '7.7.2',
+          datasetTimestamp: '2026-12-20T14:10:51.204144+00:00',
+          digest: DATASET_DIGEST,
+          sourceUrl: 'https://json.commanderspellbook.com/variants.json.gz',
+        });
+        importer.addVariant(
+          comboVariant('900-1', '900', [
+            { name: 'Basalt Monolith', oracleId: ORACLE_BASALT },
+            { name: 'Narset, Partner of Veils', oracleId: ORACLE_NARSET },
+          ]),
+        );
+        importer.finish();
+      } finally {
+        closeDatabase(handle);
+      }
+      writeReviews(mislabeled, [
+        revA1Review({
+          target: {
+            deckId: mislabeled.deckA,
+            revisionId: mislabeled.revA1,
+            functionalHash: mislabeled.hashA1,
+          },
+          candidates: [
+            {
+              variantId: '900-1',
+              role: 'required',
+              classification: {
+                loopFamily: 'L-UNIQUE',
+                payoffFamily: 'P-ORACLE',
+                handlerFamily: 'oracle-consultation',
+                capability: 'terminal',
+              },
+              ambiguous: false,
+              fixtures: [{ family: 'oracle-consultation', names: [ORACLE_FIXTURE] }],
+            },
+          ],
+        }),
+      ]);
+      const result = await run(mislabeled.dbPath, readinessArgs(mislabeled.deckA, ['--json']));
+      expect(result.exitCode).toBe(0);
+      const report = gauntletReadinessReportSchema.parse(JSON.parse(result.out));
+      const record = report.decks[0]!;
+      expect(record.status).not.toBe('qualified');
+      const blocker = record.blockers.find((entry) => entry.code === 'stale-handler');
+      expect(blocker?.detail).toContain('900-1');
+      expect(blocker?.detail).toContain('oracle-consultation');
+      expect(blocker?.detail).toContain("Thassa's Oracle");
+      expect(blocker?.detail).toContain('Demonic Consultation');
+    } finally {
+      fs.rmSync(mislabeled.dir, { recursive: true, force: true });
+    }
+  });
+
   it('rejects an invalid review artifact (empty exclusion reason) without applying it', async () => {
     const invalid = {
       ...revA1Review(),

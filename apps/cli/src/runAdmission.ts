@@ -19,6 +19,7 @@ import {
   readinessEnvironment,
   resolveEngineLocation,
   resourcesTreeDigest,
+  SIMULATION_ADAPTER_VERSION,
   type GauntletDeckInput,
   type LoadedReviewArtifact,
   type PilotRecipes,
@@ -193,8 +194,11 @@ export interface RequestedRuntimeIdentities {
   /** sha256 of the requested recipes file; null when not requested/unreadable. */
   recipesDigest: string | null;
   /**
-   * The requested focal adapter's composite runtime identity; null when no
-   * focal launcher identity is available or no focal arm is requested.
+   * The adapter identity the enqueue binds in the experiment key: the
+   * focal adapter's composite runtime identity for focal arms (null when
+   * no focal launcher identity is available), or the simulation adapter
+   * version for the default arm. Qualified admission fences the reviewed
+   * adapter pin against exactly this identity (QUAL-SCR-007).
    */
   adapterVersion: string | null;
 }
@@ -326,13 +330,16 @@ export function resolveRequestedRuntimeIdentities(input: {
     input.focalArm === 'custom' && input.recipesFile !== null
       ? fileSha256(input.recipesFile)
       : null;
+  // The adapter identity admission binds is the one the enqueue actually
+  // binds in the experiment key: the focal composite for focal arms, the
+  // simulation adapter version for the default arm. A review pinning one
+  // can never silently admit work on the other (QUAL-SCR-007).
   const adapterVersion =
-    input.focalArm === null ||
-    launcherSha256 === null ||
-    engineJarSha256 === null ||
-    resourcesDigest === null
-      ? null
-      : focalRuntimeVersion(engineJarSha256, launcherSha256, resourcesDigest);
+    input.focalArm === null
+      ? SIMULATION_ADAPTER_VERSION
+      : launcherSha256 === null || engineJarSha256 === null || resourcesDigest === null
+        ? null
+        : focalRuntimeVersion(engineJarSha256, launcherSha256, resourcesDigest);
   return {
     engineStamp,
     engineBuildMatchesPin: engineStamp !== null && engineStamp === GAUNTLET_PINNED_ENGINE_BUILD,

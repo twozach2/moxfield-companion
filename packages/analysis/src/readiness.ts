@@ -40,6 +40,36 @@ function blocker(code: GauntletReadinessBlocker['code'], detail: string): Gauntl
   return { code, detail };
 }
 
+/**
+ * The launcher's built-in reviewed plans and the exact mainboard pieces
+ * each executes (mirrors `ComboPilot.reviewedPlans` and each plan's
+ * `ComboPlan` pieces in tools/forge-pilot). A review declaring one of
+ * these handler families must bind a variant whose required pieces include
+ * them: deck membership of the family's pieces is what enables the
+ * reviewed handler (QUAL-SCR-008), so a variant relabeled into a family it
+ * cannot run is a stale handler, never a supported terminal route.
+ * Recipe-row families are deliberately absent: their pieces come from the
+ * requested recipe bytes, which qualified admission fences against the
+ * reviewed evidence separately.
+ */
+const BUILTIN_HANDLER_FAMILY_PIECES: ReadonlyMap<string, readonly string[]> = new Map([
+  ['oracle-consultation', ["Thassa's Oracle", 'Demonic Consultation']],
+  ['painter-grindstone', ["Painter's Servant", 'Grindstone']],
+]);
+
+/**
+ * The declared family's reviewed pieces the variant's required cards do
+ * not include (empty when the family is not a built-in plan or every
+ * piece is required). Name comparison mirrors the launcher's exact
+ * mainboard-name matching, normalized for case and surrounding whitespace.
+ */
+function missingFamilyPieces(handlerFamily: string, candidate: ReadinessCandidateRecord): string[] {
+  const pieces = BUILTIN_HANDLER_FAMILY_PIECES.get(handlerFamily);
+  if (pieces === undefined) return [];
+  const required = new Set(candidate.requiredCards.map((card) => card.name.trim().toLowerCase()));
+  return pieces.filter((piece) => !required.has(piece.trim().toLowerCase()));
+}
+
 function byCodeDetail(a: GauntletReadinessBlocker, b: GauntletReadinessBlocker): number {
   return compareStrings(a.code, b.code) || compareStrings(a.detail, b.detail);
 }
@@ -180,6 +210,16 @@ export function computeDeckReadiness(input: DeckReadinessInput): DeckReadinessRe
     return finish(base, 'unreviewed', blockers, warnings, []);
   }
   const activeReview = active.artifact;
+  // Legacy reviews stay readable: a review authored before the adapter
+  // composite existed is disclosed here instead of assumed, while
+  // qualified admission refuses until the review binds the identity
+  // (QUAL-SCR-007).
+  if (activeReview.runtime.adapterVersion === undefined) {
+    pushWarning(
+      warnings,
+      'review artifact does not pin the focal adapter runtime identity (runtime.adapterVersion); the review stays readable, but qualified admission refuses until the review binds the adapter identity',
+    );
+  }
   for (const [index, entry] of reviews.entries()) {
     if (entry.sourceFile === active.sourceFile && entry.rejected === false) {
       reviews[index] = { ...entry, applied: true, reason: null };
@@ -257,8 +297,10 @@ function decideStatus(
  * One review line is a structurally supported terminal route when it is
  * declared terminal with reviewed handler and payoff families, is not
  * template-ambiguous, and its matched candidate is fully present in the
- * exact revision. Shared by the readiness reducer and the run preflight
- * so admission never derives a second definition of "supported terminal".
+ * exact revision AND requires the declared built-in family's actual
+ * pieces (a relabeled variant is not the reviewed plan). Shared by the
+ * readiness reducer and the run preflight so admission never derives a
+ * second definition of "supported terminal".
  */
 export function isSupportedTerminalLine(
   candidates: readonly ReadinessCandidateRecord[],
@@ -270,7 +312,8 @@ export function isSupportedTerminalLine(
   if (classification.handlerFamily === null || classification.payoffFamily === null) return false;
   if (line.ambiguous) return false;
   const match = candidates.find((candidate) => candidate.variantId === line.variantId);
-  return match !== undefined && match.matchState === 'complete';
+  if (match === undefined || match.matchState !== 'complete') return false;
+  return missingFamilyPieces(classification.handlerFamily, match).length === 0;
 }
 
 function isStructurallyTerminal(
@@ -534,6 +577,20 @@ function evaluateRequiredLine(
         `required candidate ${line.variantId} is not fully present in this revision: missing ${sortedUnique(match.missing.map((piece) => piece.name)).join(', ')}`,
       ),
     );
+  }
+  // A declared built-in handler family binds the family's actual pieces
+  // (QUAL-SCR-008): a variant that does not require them is not the plan
+  // the reviewed handler executes, whatever its own pieces happen to be.
+  if (classification.handlerFamily !== null) {
+    const missingPieces = missingFamilyPieces(classification.handlerFamily, match);
+    if (missingPieces.length > 0) {
+      lineBlockers.push(
+        blocker(
+          'stale-handler',
+          `required candidate ${line.variantId} declares handler family "${classification.handlerFamily}" but its required pieces do not include the family's reviewed piece(s) (${missingPieces.join(', ')}); the reviewed handler only executes when its pieces occur in the deck`,
+        ),
+      );
+    }
   }
 }
 
