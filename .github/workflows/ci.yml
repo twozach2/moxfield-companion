@@ -27,6 +27,15 @@ jobs:
       - name: Format check
         run: pnpm format:check
 
+      - name: Duplication check
+        run: pnpm dup:check
+
+      - name: Complexity debt ratchet
+        run: pnpm complexity:check
+
+      - name: Tech debt markers
+        run: pnpm check:todos
+
       - name: Typecheck and build
         run: pnpm build
 

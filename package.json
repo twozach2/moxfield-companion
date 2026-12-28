@@ -17,6 +17,9 @@
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
+    "dup:check": "jscpd",
+    "complexity:check": "node scripts/complexity-report.mjs",
+    "check:todos": "node scripts/check-todo.mjs",
     "db:migrate": "tsx apps/cli/src/index.ts db migrate",
     "companion": "tsx apps/cli/src/index.ts",
     "prepare": "husky"
@@ -40,6 +43,7 @@
     "@vitest/coverage-v8": "^4.1.12",
     "eslint": "^9.39.0",
     "husky": "^9.1.7",
+    "jscpd": "^5.4.4",
     "lint-staged": "^17.7.1",
     "prettier": "^3.6.0",
     "tsx": "^4.20.0",

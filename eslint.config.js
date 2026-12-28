@@ -89,6 +89,16 @@ export default tseslint.config(
           leadingUnderscore: 'allow',
         },
       ],
+      // Per-function cyclomatic ceiling. Calibrated at the current worst
+      // (audit.ts auditDeck, 108): no function may become more complex than
+      // the worst that exists today. `pnpm complexity:check` adds the CI
+      // debt ratchet (functions over 25 may not grow) and prints the full
+      // histogram every run; tighten both as refactors land.
+      complexity: ['error', 110],
+      // File-size ceiling, measured in code lines (blank lines and comments
+      // excluded). Calibrated at the current worst source file; prevents new
+      // files from growing past the point where they stop being reviewable.
+      'max-lines': ['error', { max: 1500, skipBlankLines: true, skipComments: true }],
     },
   },
   {
@@ -104,6 +114,172 @@ export default tseslint.config(
     // outside every composite project, so lint them without type information.
     files: ['**/*.config.ts'],
     extends: [...tseslint.configs.recommended],
+  },
+  // Layer boundaries (AGENTS.md): dependencies point strictly downward
+  // (cli -> sync/analysis/providers/simulation -> storage/contracts -> domain)
+  // and nothing depends on the CLI transport. These rules enforce the
+  // declared dependency graph of each workspace package; without them the
+  // vitest path alias would silently resolve undeclared cross-imports in
+  // tests, and packages could reach sideways or upward.
+  {
+    files: ['packages/domain/src/**/*.ts'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: [
+                '@moxfield-companion/analysis',
+                '@moxfield-companion/cli',
+                '@moxfield-companion/contracts',
+                '@moxfield-companion/providers',
+                '@moxfield-companion/simulation',
+                '@moxfield-companion/storage',
+                '@moxfield-companion/sync',
+              ],
+              message:
+                'packages/domain is a pure leaf package: it depends on nothing in this workspace (AGENTS.md).',
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
+    files: ['packages/contracts/src/**/*.ts'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: [
+                '@moxfield-companion/analysis',
+                '@moxfield-companion/cli',
+                '@moxfield-companion/providers',
+                '@moxfield-companion/simulation',
+                '@moxfield-companion/storage',
+                '@moxfield-companion/sync',
+              ],
+              message: 'packages/contracts may depend only on domain (AGENTS.md layer rules).',
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
+    files: ['packages/analysis/src/**/*.ts'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: [
+                '@moxfield-companion/cli',
+                '@moxfield-companion/providers',
+                '@moxfield-companion/simulation',
+                '@moxfield-companion/storage',
+                '@moxfield-companion/sync',
+              ],
+              message:
+                'packages/analysis is pure: it may depend only on contracts and domain (AGENTS.md layer rules).',
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
+    files: ['packages/providers/src/**/*.ts'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: [
+                '@moxfield-companion/analysis',
+                '@moxfield-companion/cli',
+                '@moxfield-companion/simulation',
+                '@moxfield-companion/storage',
+                '@moxfield-companion/sync',
+              ],
+              message:
+                'packages/providers may depend only on contracts and domain (AGENTS.md layer rules).',
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
+    files: ['packages/storage/src/**/*.ts'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: [
+                '@moxfield-companion/analysis',
+                '@moxfield-companion/cli',
+                '@moxfield-companion/providers',
+                '@moxfield-companion/simulation',
+                '@moxfield-companion/sync',
+              ],
+              message:
+                'packages/storage may depend only on contracts and domain (AGENTS.md layer rules).',
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
+    files: ['packages/simulation/src/**/*.ts'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: [
+                '@moxfield-companion/analysis',
+                '@moxfield-companion/cli',
+                '@moxfield-companion/providers',
+                '@moxfield-companion/sync',
+              ],
+              message:
+                'packages/simulation may depend only on contracts, domain and storage (AGENTS.md layer rules).',
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
+    files: ['packages/sync/src/**/*.ts'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: [
+                '@moxfield-companion/analysis',
+                '@moxfield-companion/cli',
+                '@moxfield-companion/simulation',
+              ],
+              message:
+                'packages/sync may depend only on contracts, domain, providers and storage (AGENTS.md layer rules).',
+            },
+          ],
+        },
+      ],
+    },
   },
   {
     files: ['*.js', '**/*.js'],
