@@ -95,12 +95,59 @@ describe('readiness evidence loading', () => {
       engineBuild: '2026-12-27 18:13:59',
       engineJarSha256: 'e'.repeat(64),
       launcherSha256: 'l'.repeat(64),
+      resourcesSha256: null,
       fixturesDigest: 'f'.repeat(64),
       recipesDigest: 'r'.repeat(64),
     });
     expect(evidence.fixtures?.get('mana-basalt')).toEqual({
       status: 'passed',
       expected: 'unexpected mana-loop trace:',
+      // No asserted capability recorded: unknown, never a terminal pass.
+      terminal: null,
+    });
+  });
+
+  it('carries recorded resources and asserted terminal capability through to the reducer inputs', () => {
+    const file = path.join(workDir, 'suite-identity.json');
+    writeFileSync(
+      file,
+      JSON.stringify({
+        ...SUITE_EVIDENCE,
+        engine: {
+          ...SUITE_EVIDENCE.engine,
+          resourcesSha256: 'rs'.repeat(32),
+        },
+        results: [
+          {
+            fixture: 'oracle-consultation (focal seat 1)',
+            expected: 'the consultation line wins the table:',
+            status: 'passed',
+            terminal: true,
+            durationMs: 100,
+            reason: null,
+          },
+          {
+            fixture: 'mana-basalt',
+            expected: 'unexpected mana-loop trace:',
+            status: 'passed',
+            terminal: false,
+            durationMs: 30,
+            reason: null,
+          },
+        ],
+      }),
+    );
+    const evidence = loadReadinessEvidence(file);
+    expect(evidence.identity?.resourcesSha256).toBe('rs'.repeat(32));
+    expect(evidence.fixtures?.get('oracle-consultation (focal seat 1)')).toEqual({
+      status: 'passed',
+      expected: 'the consultation line wins the table:',
+      terminal: true,
+    });
+    expect(evidence.fixtures?.get('mana-basalt')).toEqual({
+      status: 'passed',
+      expected: 'unexpected mana-loop trace:',
+      terminal: false,
     });
   });
 

@@ -12,6 +12,7 @@ import {
   type GauntletPackManifest,
 } from '@moxfield-companion/contracts';
 import { stableStringify } from '@moxfield-companion/domain';
+import { resourcesTreeDigest } from '@moxfield-companion/simulation';
 import {
   catalogCards,
   claimNextBatch,
@@ -58,6 +59,10 @@ interface PreviewFixture {
   recipesFile: string;
   launcherSha: string;
   recipesSha: string;
+  /** sha256 of the fake desktop jar bytes the requested install carries. */
+  engineJarSha: string;
+  /** Identity of the fake install's resources tree. */
+  resourcesDigest: string;
   deckId: string;
   revisionId: string;
   functionalHash: string;
@@ -182,14 +187,30 @@ function packManifest(
   };
 }
 
-function reviewArtifact(fixture: {
-  deckId: string;
-  revisionId: string;
-  functionalHash: string;
-  launcherSha: string;
-  recipesSha: string;
-  variantId: string;
-}): GauntletReadinessReview {
+/** A qualified review artifact bound to the seeded fixture's identities. */
+function reviewArtifact(
+  overrides: Partial<{
+    deckId: string;
+    revisionId: string;
+    functionalHash: string;
+    launcherSha: string;
+    recipesSha: string;
+    engineJarSha: string;
+    resourcesDigest: string;
+    variantId: string;
+  }> = {},
+): GauntletReadinessReview {
+  const spec = {
+    deckId: fixture.deckId,
+    revisionId: fixture.revisionId,
+    functionalHash: fixture.functionalHash,
+    launcherSha: fixture.launcherSha,
+    recipesSha: fixture.recipesSha,
+    engineJarSha: fixture.engineJarSha,
+    resourcesDigest: fixture.resourcesDigest,
+    variantId: '100-1-2',
+    ...overrides,
+  };
   return {
     schemaVersion: 1,
     kind: 'gauntlet-readiness-review',
@@ -198,18 +219,19 @@ function reviewArtifact(fixture: {
     reviewer: 'alice',
     strategy: { intent: 'combo', scope: 'oracle consultation terminal plan' },
     target: {
-      deckId: fixture.deckId,
-      revisionId: fixture.revisionId,
-      functionalHash: fixture.functionalHash,
+      deckId: spec.deckId,
+      revisionId: spec.revisionId,
+      functionalHash: spec.functionalHash,
     },
     datasetDigest: DATASET_DIGEST,
     taxonomyVersion: GAUNTLET_PILOT_TAXONOMY_VERSION,
     runtime: {
       engineVersion: ENGINE_VERSION,
       engineBuild: ENGINE_BUILD,
-      engineJarSha256: 'e'.repeat(64),
-      launcherSha256: fixture.launcherSha,
-      recipesSha256: fixture.recipesSha,
+      engineJarSha256: spec.engineJarSha,
+      launcherSha256: spec.launcherSha,
+      resourcesSha256: spec.resourcesDigest,
+      recipesSha256: spec.recipesSha,
     },
     recipesDigest: RECIPES_EVIDENCE_DIGEST,
     fixturesDigest: FIXTURES_DIGEST,
@@ -224,7 +246,7 @@ function reviewArtifact(fixture: {
     ],
     candidates: [
       {
-        variantId: fixture.variantId,
+        variantId: spec.variantId,
         role: 'required',
         classification: {
           loopFamily: 'L-UNIQUE',
@@ -234,6 +256,39 @@ function reviewArtifact(fixture: {
         },
         ambiguous: false,
         fixtures: [{ family: 'oracle-consultation', names: [ORACLE_FIXTURE] }],
+      },
+    ],
+  };
+}
+
+/** The recorded fixture-evidence document the seeded environment binds. */
+function evidenceDocument(
+  overrides: {
+    engineJarSha?: string;
+    launcherSha?: string;
+    resourcesDigest?: string;
+  } = {},
+): Record<string, unknown> {
+  return {
+    schemaVersion: 1,
+    command: 'forge-pilot-fixtures',
+    group: 'all',
+    status: 'passed',
+    engine: {
+      jarSha256: overrides.engineJarSha ?? fixture.engineJarSha,
+      buildStamp: ENGINE_BUILD,
+      resourcesSha256: overrides.resourcesDigest ?? fixture.resourcesDigest,
+    },
+    launcher: { jarSha256: overrides.launcherSha ?? fixture.launcherSha },
+    fixtures: { digest: FIXTURES_DIGEST, recipesDigest: RECIPES_EVIDENCE_DIGEST },
+    results: [
+      {
+        fixture: ORACLE_FIXTURE,
+        expected: 'both casts resolve and the consultation line wins the table:',
+        status: 'passed',
+        terminal: true,
+        durationMs: 100,
+        reason: null,
       },
     ],
   };
@@ -444,34 +499,24 @@ function seedPreviewFixture(prefix: string): PreviewFixture {
     fs.writeFileSync(path.join(packsDir, `${manifest.packId}.json`), JSON.stringify(manifest));
 
     const forgeHome = makeFakeForgeHome(dir);
+    const engineJarPath = path.join(
+      forgeHome,
+      `forge-gui-desktop-${ENGINE_VERSION}-jar-with-dependencies.jar`,
+    );
     const launcherJar = path.join(dir, 'companion-launcher.jar');
     fs.writeFileSync(launcherJar, 'fake launcher bytes');
     const recipesFile = path.join(dir, 'reviewed-recipes.tsv');
     fs.writeFileSync(recipesFile, 'plan\tline\tplay\n1\tmana-loop\tfund\n');
+    const engineJarSha = sha256File(engineJarPath);
+    const launcherSha = sha256File(launcherJar);
+    const resourcesDigest = resourcesTreeDigest(path.join(forgeHome, 'res'));
 
     const reviewsDir = path.join(dir, 'reviews');
     fs.mkdirSync(reviewsDir, { recursive: true });
     const evidencePath = path.join(dir, 'suite.json');
     fs.writeFileSync(
       evidencePath,
-      JSON.stringify({
-        schemaVersion: 1,
-        command: 'forge-pilot-fixtures',
-        group: 'all',
-        status: 'passed',
-        engine: { jarSha256: 'e'.repeat(64), buildStamp: ENGINE_BUILD },
-        launcher: { jarSha256: sha256File(launcherJar) },
-        fixtures: { digest: FIXTURES_DIGEST, recipesDigest: RECIPES_EVIDENCE_DIGEST },
-        results: [
-          {
-            fixture: ORACLE_FIXTURE,
-            expected: 'both casts resolve and the consultation line wins the table:',
-            status: 'passed',
-            durationMs: 100,
-            reason: null,
-          },
-        ],
-      }),
+      JSON.stringify(evidenceDocument({ engineJarSha, launcherSha, resourcesDigest })),
     );
     return {
       dir,
@@ -483,8 +528,10 @@ function seedPreviewFixture(prefix: string): PreviewFixture {
       forgeHome,
       launcherJar,
       recipesFile,
-      launcherSha: sha256File(launcherJar),
+      launcherSha,
       recipesSha: sha256File(recipesFile),
+      engineJarSha,
+      resourcesDigest,
       deckId: focalDeck.id,
       revisionId: revision.id,
       functionalHash: hash,
@@ -601,16 +648,7 @@ function experimentRows(): Array<{ id: string; collectionMode: string | null }> 
 
 describe('gauntlet preview is a read-only inspectable report (VAL-QUAL-012)', () => {
   it('emits a schema-valid qualified preview with pod conditions resolved against the actual pod', async () => {
-    writeReviews(fixture.reviewsDir, [
-      reviewArtifact({
-        deckId: fixture.deckId,
-        revisionId: fixture.revisionId,
-        functionalHash: fixture.functionalHash,
-        launcherSha: fixture.launcherSha,
-        recipesSha: fixture.recipesSha,
-        variantId: '100-1-2',
-      }),
-    ]);
+    writeReviews(fixture.reviewsDir, [reviewArtifact()]);
     const result = await run(fixture.dbPath, previewArgs('qualified', ['--json']));
     expect(result.exitCode).toBe(0);
     const report = gauntletRunPreviewReportSchema.parse(JSON.parse(result.out));
@@ -656,16 +694,7 @@ describe('gauntlet preview is a read-only inspectable report (VAL-QUAL-012)', ()
   });
 
   it('renders human output with identities, plan lines, pod conditions and admission verdict', async () => {
-    writeReviews(fixture.reviewsDir, [
-      reviewArtifact({
-        deckId: fixture.deckId,
-        revisionId: fixture.revisionId,
-        functionalHash: fixture.functionalHash,
-        launcherSha: fixture.launcherSha,
-        recipesSha: fixture.recipesSha,
-        variantId: '100-1-2',
-      }),
-    ]);
+    writeReviews(fixture.reviewsDir, [reviewArtifact()]);
     const result = await run(fixture.dbPath, previewArgs('qualified'));
     expect(result.exitCode).toBe(0);
     expect(result.out).toContain('gauntlet preview — qualified collection (deck scope)');
@@ -716,16 +745,7 @@ describe('gauntlet preview is a read-only inspectable report (VAL-QUAL-012)', ()
       functionalHash: fixture.functionalHash,
     };
     fs.writeFileSync(manifestPath, JSON.stringify(manifest));
-    writeReviews(fixture.reviewsDir, [
-      reviewArtifact({
-        deckId: fixture.deckId,
-        revisionId: fixture.revisionId,
-        functionalHash: fixture.functionalHash,
-        launcherSha: fixture.launcherSha,
-        recipesSha: fixture.recipesSha,
-        variantId: '100-1-2',
-      }),
-    ]);
+    writeReviews(fixture.reviewsDir, [reviewArtifact()]);
     const result = await run(fixture.dbPath, previewArgs('qualified', ['--json']));
     expect(result.exitCode).toBe(0);
     const report = gauntletRunPreviewReportSchema.parse(JSON.parse(result.out));
@@ -768,33 +788,48 @@ describe('qualified collection refuses before any work commits (VAL-QUAL-012)', 
 
   it('refuses a stale launcher binding without enqueued slots', async () => {
     const beforeSha = fileSha(fixture.dbPath);
-    writeReviews(fixture.reviewsDir, [
-      reviewArtifact({
-        deckId: fixture.deckId,
-        revisionId: fixture.revisionId,
-        functionalHash: fixture.functionalHash,
-        launcherSha: 'stale'.padEnd(64, '0'),
-        recipesSha: fixture.recipesSha,
-        variantId: '100-1-2',
-      }),
-    ]);
+    writeReviews(fixture.reviewsDir, [reviewArtifact({ launcherSha: 'stale'.padEnd(64, '0') })]);
     const result = await run(fixture.dbPath, enqueueArgs('qualified', ['--json']));
     expect(result.exitCode).toBe(2);
     expect(result.err).toContain('stale-launcher');
     expect(fileSha(fixture.dbPath)).toBe(beforeSha);
   });
 
+  it('refuses requested engine jar bytes that differ from the reviewed evidence (QUAL-SCR-007)', async () => {
+    const beforeSha = fileSha(fixture.dbPath);
+    writeReviews(fixture.reviewsDir, [reviewArtifact()]);
+    // The recorded evidence names a different engine build's jar bytes: the
+    // requested install matches the pinned build stamp but not the reviewed
+    // engine bytes, so the build-stamp pin alone must not admit it.
+    fs.writeFileSync(
+      fixture.evidencePath,
+      JSON.stringify(evidenceDocument({ engineJarSha: 'changed'.padEnd(64, '0') })),
+    );
+    const result = await run(fixture.dbPath, enqueueArgs('qualified', ['--json']));
+    expect(result.exitCode).toBe(2);
+    expect(result.err).toContain('stale-runtime');
+    expect(result.err).toContain('engine jar bytes do not match');
+    expect(fileSha(fixture.dbPath)).toBe(beforeSha);
+  });
+
+  it('refuses changed engine resources bytes before any work commits (QUAL-SCR-007)', async () => {
+    const beforeSha = fileSha(fixture.dbPath);
+    writeReviews(fixture.reviewsDir, [reviewArtifact()]);
+    // The reviewed resources identity binds the frozen tree; a changed
+    // resource file under the same build stamp must refuse.
+    fs.writeFileSync(
+      path.join(fixture.forgeHome, 'res', 'cardsfolder', 'drift.txt'),
+      'unexpected resources change\n',
+    );
+    const result = await run(fixture.dbPath, enqueueArgs('qualified', ['--json']));
+    expect(result.exitCode).toBe(2);
+    expect(result.err).toContain('stale-resources');
+    expect(result.err).toContain('resources bytes do not match');
+    expect(fileSha(fixture.dbPath)).toBe(beforeSha);
+  });
+
   it('refuses a requested recipes file that differs from the reviewed bytes', async () => {
-    writeReviews(fixture.reviewsDir, [
-      reviewArtifact({
-        deckId: fixture.deckId,
-        revisionId: fixture.revisionId,
-        functionalHash: fixture.functionalHash,
-        launcherSha: fixture.launcherSha,
-        recipesSha: 'stale'.padEnd(64, '0'),
-        variantId: '100-1-2',
-      }),
-    ]);
+    writeReviews(fixture.reviewsDir, [reviewArtifact({ recipesSha: 'stale'.padEnd(64, '0') })]);
     // The recipes-bytes gate binds the requested custom recipe file against
     // the review's runtime.recipesSha256; it needs a requested binding.
     const result = await run(
@@ -814,16 +849,7 @@ describe('qualified collection refuses before any work commits (VAL-QUAL-012)', 
   });
 
   it('refuses when a requested-pod condition fails against the actual pod', async () => {
-    writeReviews(fixture.reviewsDir, [
-      reviewArtifact({
-        deckId: fixture.deckId,
-        revisionId: fixture.revisionId,
-        functionalHash: fixture.functionalHash,
-        launcherSha: fixture.launcherSha,
-        recipesSha: fixture.recipesSha,
-        variantId: '100-1-2',
-      }),
-    ]);
+    writeReviews(fixture.reviewsDir, [reviewArtifact()]);
     // Put the named card into an opponent mainboard.
     const handle = openDatabase(fixture.dbPath);
     try {
@@ -904,16 +930,7 @@ describe('explicit exploratory collection stays visibly preliminary (VAL-QUAL-01
   });
 
   it('keeps an exploratory enqueue from extending a qualified experiment (separate keys)', async () => {
-    writeReviews(fixture.reviewsDir, [
-      reviewArtifact({
-        deckId: fixture.deckId,
-        revisionId: fixture.revisionId,
-        functionalHash: fixture.functionalHash,
-        launcherSha: fixture.launcherSha,
-        recipesSha: fixture.recipesSha,
-        variantId: '100-1-2',
-      }),
-    ]);
+    writeReviews(fixture.reviewsDir, [reviewArtifact()]);
     const qualified = await run(fixture.dbPath, enqueueArgs('qualified', ['--json']));
     expect(qualified.exitCode).toBe(0);
     const qualifiedId = (JSON.parse(qualified.out) as { enqueued: Array<{ experimentId: string }> })
@@ -937,16 +954,7 @@ describe('explicit exploratory collection stays visibly preliminary (VAL-QUAL-01
 
 describe('qualified admission accepts matching reviewed inputs end to end (VAL-QUAL-012)', () => {
   it('enqueues a qualified experiment with mode persisted and slots materialized', async () => {
-    writeReviews(fixture.reviewsDir, [
-      reviewArtifact({
-        deckId: fixture.deckId,
-        revisionId: fixture.revisionId,
-        functionalHash: fixture.functionalHash,
-        launcherSha: fixture.launcherSha,
-        recipesSha: fixture.recipesSha,
-        variantId: '100-1-2',
-      }),
-    ]);
+    writeReviews(fixture.reviewsDir, [reviewArtifact()]);
     const result = await run(fixture.dbPath, enqueueArgs('qualified', ['--json']));
     expect(result.exitCode).toBe(0);
     const summary = JSON.parse(result.out) as { mode: string; enqueued: unknown[] };
@@ -959,16 +967,7 @@ describe('qualified admission accepts matching reviewed inputs end to end (VAL-Q
   });
 
   it('estimates only from measured throughput once slots actually resolved', async () => {
-    writeReviews(fixture.reviewsDir, [
-      reviewArtifact({
-        deckId: fixture.deckId,
-        revisionId: fixture.revisionId,
-        functionalHash: fixture.functionalHash,
-        launcherSha: fixture.launcherSha,
-        recipesSha: fixture.recipesSha,
-        variantId: '100-1-2',
-      }),
-    ]);
+    writeReviews(fixture.reviewsDir, [reviewArtifact()]);
     const enqueued = await run(fixture.dbPath, enqueueArgs('qualified', ['--json']));
     const experimentId = (JSON.parse(enqueued.out) as { enqueued: Array<{ experimentId: string }> })
       .enqueued[0]?.experimentId;
@@ -1045,16 +1044,7 @@ describe('implemented syntax through the real CLI entry (subprocess)', () => {
   }
 
   it('emits schema-valid preview JSON from the source entry', () => {
-    writeReviews(fixture.reviewsDir, [
-      reviewArtifact({
-        deckId: fixture.deckId,
-        revisionId: fixture.revisionId,
-        functionalHash: fixture.functionalHash,
-        launcherSha: fixture.launcherSha,
-        recipesSha: fixture.recipesSha,
-        variantId: '100-1-2',
-      }),
-    ]);
+    writeReviews(fixture.reviewsDir, [reviewArtifact()]);
     const outcome = runSubprocess(previewArgs('qualified', ['--json']));
     expect(outcome.status, `stderr: ${String(outcome.stderr ?? '')}`).toBe(0);
     const report = gauntletRunPreviewReportSchema.parse(JSON.parse(String(outcome.stdout ?? '')));

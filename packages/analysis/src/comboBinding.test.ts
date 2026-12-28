@@ -99,7 +99,10 @@ function deck(cards: DeckCard[], colors: string[] = ['U']): BindingDeckSurfaceIn
 }
 
 function loadedEvidence(): ReadinessEvidenceInput {
-  const fixtures = new Map<string, { status: string; expected: string }>();
+  const fixtures = new Map<
+    string,
+    { status: string; expected: string; terminal: boolean | null }
+  >();
   for (const name of [
     'mana-counter-cast',
     'mana-counter-charge',
@@ -110,7 +113,11 @@ function loadedEvidence(): ReadinessEvidenceInput {
     'mana-counter-forty',
     'mana-counter-full-life-pod',
   ]) {
-    fixtures.set(name, { status: 'passed', expected: 'recorded by the frozen suite' });
+    fixtures.set(name, {
+      status: 'passed',
+      expected: 'recorded by the frozen suite',
+      terminal: false,
+    });
   }
   return {
     state: 'loaded',
@@ -119,6 +126,7 @@ function loadedEvidence(): ReadinessEvidenceInput {
       engineBuild: '2026-12-27 18:13:59',
       engineJarSha256: 'e'.repeat(64),
       launcherSha256: 'l'.repeat(64),
+      resourcesSha256: 'rs'.repeat(32),
       fixturesDigest: 'f'.repeat(64),
       recipesDigest: 'r'.repeat(64),
     },

@@ -67,6 +67,10 @@ export const gauntletReadinessBlockerCodeSchema = z.enum([
   'stale-review',
   /** Engine build/version/jar identity changed (engine/resources). */
   'stale-runtime',
+  /** The pinned Forge resources tree identity changed or is unbound. */
+  'stale-resources',
+  /** The focal adapter's composite runtime identity changed. */
+  'stale-adapter',
   /** Launcher (and with it the compiled adapter/handler bytes) changed. */
   'stale-launcher',
   /** Recipe digest changed (recipe/binding identity). */
@@ -163,6 +167,24 @@ const reviewRuntimeSchema = z.strictObject({
   engineJarSha256: z.string().min(1),
   launcherSha256: z.string().min(1),
   /**
+   * sha256 identity of the pinned Forge resources tree (`res/`) the
+   * qualification covers, in the focal adapter's canonical sorted
+   * relative-path/file-hash format. Optional so reviews authored before
+   * resource binding existed stay readable; a qualified collection whose
+   * review omits it cannot verify the requested install's resources bytes,
+   * so qualified admission refuses instead of assuming a match.
+   */
+  resourcesSha256: z.string().min(1).optional(),
+  /**
+   * The focal adapter's composite runtime identity (`forge-focal-v1:…`,
+   * exactly the adapter version the durable ledger binds in experiment
+   * keys) under which the qualification ran. Optional for legacy reviews;
+   * when present, a qualified focal collection must reproduce it from the
+   * requested engine/launcher/resources bytes, so derivation drift can
+   * never silently rebind a qualification.
+   */
+  adapterVersion: z.string().min(1).optional(),
+  /**
    * sha256 of the exact recipes file bytes the reviewer's plan binds to,
    * when the reviewed plan is a focal custom binding. Optional so reviews
    * authored before collection modes existed stay valid; a qualified
@@ -255,6 +277,14 @@ export const gauntletPilotSuiteEvidenceSchema = z.looseObject({
   engine: z.looseObject({
     jarSha256: z.string().min(1),
     buildStamp: z.string().min(1),
+    /**
+     * sha256 identity of the Forge resources tree the suite ran against,
+     * in the focal adapter's canonical sorted relative-path/file-hash
+     * format. Optional so evidence artifacts recorded before resource
+     * binding existed keep parsing; readiness compares a review's
+     * resources identity against it only when both are recorded.
+     */
+    resourcesSha256: z.string().min(1).optional(),
   }),
   launcher: z.looseObject({
     jarSha256: z.string().min(1),
@@ -268,6 +298,13 @@ export const gauntletPilotSuiteEvidenceSchema = z.looseObject({
       fixture: z.string().min(1),
       status: z.string().min(1),
       expected: z.string(),
+      /**
+       * The runner-recorded asserted terminal capability: true only when
+       * this fixture's assertions credit an actual Forge terminal result.
+       * Optional so artifacts recorded before capability binding existed
+       * keep parsing; an unrecorded capability is unknown, never a pass.
+       */
+      terminal: z.boolean().optional(),
     }),
   ),
 });
@@ -424,8 +461,15 @@ export type GauntletReadinessReport = z.infer<typeof gauntletReadinessReportSche
 /** One recorded fixture result the loaded evidence carries. */
 export interface ReadinessEvidenceFixtureRow {
   status: string;
-  /** The recorded expected observation; the reducer derives terminality. */
+  /** The recorded expected observation; display/provenance data. */
   expected: string;
+  /**
+   * The runner-recorded asserted terminal capability: true only when the
+   * fixture's assertions credit an actual Forge terminal result. Null
+   * when the loaded artifact does not record the capability; an unknown
+   * capability is never treated as a terminal pass.
+   */
+  terminal: boolean | null;
 }
 
 /** Identity block of the loaded fixture-suite evidence. */
@@ -433,6 +477,8 @@ export interface ReadinessEvidenceIdentity {
   engineBuild: string;
   engineJarSha256: string;
   launcherSha256: string;
+  /** Resources-tree identity, or null when the artifact does not record one. */
+  resourcesSha256: string | null;
   fixturesDigest: string;
   recipesDigest: string;
 }

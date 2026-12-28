@@ -38,6 +38,30 @@ export interface RunAdmissionInput {
   /** sha256 of the requested recipes file; null when unavailable (stock arm). */
   requestedRecipesDigest: string | null;
   /**
+   * sha256 of the requested engine desktop jar's bytes; null when the file
+   * is missing or unreadable. The build stamp alone never admits: an
+   * install whose bytes changed under the same stamp is a different
+   * runtime the review never covered.
+   */
+  requestedEngineJarSha256: string | null;
+  /**
+   * sha256 the loaded fixture evidence recorded for the engine jar; null
+   * when the evidence is unavailable (its own readiness blockers already
+   * refuse qualified admission).
+   */
+  reviewedEngineJarSha256: string | null;
+  /**
+   * Identity of the requested install's Forge resources tree; null when
+   * the tree is missing or unreadable.
+   */
+  requestedResourcesDigest: string | null;
+  /**
+   * The requested focal adapter's composite runtime identity; null when
+   * no focal launcher identity is available (the launcher check refuses
+   * that case) or the request carries no focal arm.
+   */
+  requestedAdapterVersion: string | null;
+  /**
    * Whether the requested engine install's build stamp matches the pinned
    * build the reviewed evidence binds. False (or an unreadable install)
    * refuses qualified admission: the collection would run a runtime the
@@ -163,16 +187,8 @@ export function evaluateRunAdmission(input: RunAdmissionInput): RunAdmissionDeci
 
   const blockers: GauntletReadinessBlocker[] = [...remainingBlockers];
 
-  // The requested runtime must be the pinned one the reviewed evidence
-  // binds; a changed install is a stale runtime, never a silent reuse.
-  if (!input.requestedEngineBuildMatchesPin) {
-    blockers.push(
-      blocker(
-        'stale-runtime',
-        'requested engine install does not match the pinned build stamp the readiness environment and reviewed evidence bind',
-      ),
-    );
-  }
+  evaluateRequestedRuntimeIdentities(input, blockers);
+  evaluateFocalBindingIdentities(input, blockers, warnings);
 
   // The actual pod: requested-pod conditions must hold against the pinned
   // opponent revisions a qualified collection would really play.
@@ -195,75 +211,7 @@ export function evaluateRunAdmission(input: RunAdmissionInput): RunAdmissionDeci
     );
   }
 
-  // Custom-binding identity: the requested launcher/recipe bytes must be
-  // the reviewed ones. Unavailable requested identities are refusals, not
-  // wildcard passes.
-  if (input.focalArm !== null && input.activeReview !== null) {
-    const review = input.activeReview;
-    if (input.requestedLauncherSha256 === null) {
-      blockers.push(
-        blocker(
-          'stale-launcher',
-          'requested launcher identity is unavailable (file missing or unreadable); it cannot be verified against the reviewed launcher',
-        ),
-      );
-    } else if (review.runtime.launcherSha256 !== input.requestedLauncherSha256) {
-      blockers.push(
-        blocker(
-          'stale-launcher',
-          'requested launcher bytes do not match the reviewed launcher identity (launcher/adapter bytes changed)',
-        ),
-      );
-    }
-    if (input.focalArm === 'custom') {
-      if (review.runtime.recipesSha256 === undefined) {
-        // Legacy review artifact: the reviewed recipes identity binds only
-        // through the fixture-evidence digest (readiness stale-recipe).
-        // The requested file cannot be byte-verified, so say so instead of
-        // assuming a match.
-        warnings.push(
-          'review artifact does not pin the custom recipes bytes (runtime.recipesSha256); the requested recipe file is checked for validity only, and the reviewed recipes identity binds through the fixture-evidence digest',
-        );
-      } else if (input.requestedRecipesDigest === null) {
-        blockers.push(
-          blocker(
-            'stale-recipe',
-            'requested recipe binding is unavailable (file missing or unreadable); it cannot be verified against the reviewed recipes bytes',
-          ),
-        );
-      } else if (review.runtime.recipesSha256 !== input.requestedRecipesDigest) {
-        blockers.push(
-          blocker(
-            'stale-recipe',
-            'requested recipe file bytes do not match the reviewed recipes binding (recipe/binding identity changed)',
-          ),
-        );
-      }
-    }
-  }
-
-  // The reviewed plan must still structurally provide what this collection
-  // would run. Status alone cannot gate: a partially-resolved pod
-  // condition can hold here while every other blocker is absent, so the
-  // gate reads the pod-resolved effective status instead.
-  if (input.activeReview === null) {
-    blockers.push(
-      blocker(
-        'unknown',
-        'qualified collection has no applicable explicit review artifact; generated classifications and proposals never constitute review',
-      ),
-    );
-  } else {
-    const statuses = requiredStatuses(input.focalArm);
-    if (!statuses.includes(effectiveStatus)) {
-      blockers.push(
-        blocker(
-          'unknown',
-          `qualified collection requires readiness status ${statuses.join(' or ')} for this arm; under the actual pod this revision is ${effectiveStatus}`,
-        ),
-      );
-    }
-  }
+  requireApplicableReview(input, blockers, effectiveStatus);
 
   const deduped: GauntletReadinessBlocker[] = [];
   const seen = new Set<string>();
@@ -281,4 +229,189 @@ export function evaluateRunAdmission(input: RunAdmissionInput): RunAdmissionDeci
     warnings,
     effectiveStatus,
   };
+}
+
+/**
+ * Qualified runtime binding: the requested engine build stamp, engine jar
+ * bytes and Forge resources tree must all be verifiable against the
+ * identities the reviewed evidence records. A changed install is a stale
+ * runtime, never a silent reuse; an unavailable requested identity is a
+ * refusal, not a wildcard pass, and the composite ledger identity this
+ * would create is never a repair.
+ */
+function evaluateRequestedRuntimeIdentities(
+  input: RunAdmissionInput,
+  blockers: GauntletReadinessBlocker[],
+): void {
+  // The requested runtime must be the pinned one the reviewed evidence
+  // binds; a changed install is a stale runtime, never a silent reuse.
+  if (!input.requestedEngineBuildMatchesPin) {
+    blockers.push(
+      blocker(
+        'stale-runtime',
+        'requested engine install does not match the pinned build stamp the readiness environment and reviewed evidence bind',
+      ),
+    );
+  }
+  // The requested engine's actual bytes must be the reviewed evidence's
+  // engine bytes — matching the build stamp alone admits an install whose
+  // jar changed underneath it.
+  if (input.requestedEngineJarSha256 === null) {
+    blockers.push(
+      blocker(
+        'stale-runtime',
+        'requested engine jar identity is unavailable (file missing or unreadable); the requested engine bytes cannot be verified against the reviewed evidence',
+      ),
+    );
+  } else if (
+    input.reviewedEngineJarSha256 !== null &&
+    input.requestedEngineJarSha256 !== input.reviewedEngineJarSha256
+  ) {
+    blockers.push(
+      blocker(
+        'stale-runtime',
+        'requested engine jar bytes do not match the reviewed engine jar identity recorded in the loaded fixture evidence (engine bytes changed)',
+      ),
+    );
+  }
+  // Resources belong to the qualification's dependency set: the requested
+  // install's resources tree must match the identity the active review
+  // binds. A review that does not bind it leaves the requested resources
+  // unverifiable, so qualified admission refuses instead of assuming.
+  if (input.activeReview === null) {
+    return;
+  }
+  const reviewResources = input.activeReview.runtime.resourcesSha256;
+  if (reviewResources === undefined) {
+    blockers.push(
+      blocker(
+        'unknown',
+        'the active review does not bind the Forge resources identity (runtime.resourcesSha256); the qualification dependency set is incomplete, so the requested install cannot be verified against what was reviewed',
+      ),
+    );
+  } else if (input.requestedResourcesDigest === null) {
+    blockers.push(
+      blocker(
+        'stale-resources',
+        'requested Forge resources identity is unavailable (resources tree missing or unreadable); it cannot be verified against the reviewed resources identity',
+      ),
+    );
+  } else if (reviewResources !== input.requestedResourcesDigest) {
+    blockers.push(
+      blocker(
+        'stale-resources',
+        'requested Forge resources bytes do not match the reviewed resources identity (engine resources changed)',
+      ),
+    );
+  }
+}
+
+/**
+ * Custom-binding identity: the requested launcher/recipe bytes and the
+ * focal adapter composite must be the reviewed ones. Unavailable
+ * requested identities are refusals, not wildcard passes; legacy reviews
+ * that omit a binding are disclosed rather than refused when every
+ * component that binding is derived from is individually fenced.
+ */
+function evaluateFocalBindingIdentities(
+  input: RunAdmissionInput,
+  blockers: GauntletReadinessBlocker[],
+  warnings: string[],
+): void {
+  if (input.focalArm === null || input.activeReview === null) {
+    return;
+  }
+  const review = input.activeReview;
+  if (input.requestedLauncherSha256 === null) {
+    blockers.push(
+      blocker(
+        'stale-launcher',
+        'requested launcher identity is unavailable (file missing or unreadable); it cannot be verified against the reviewed launcher',
+      ),
+    );
+  } else if (review.runtime.launcherSha256 !== input.requestedLauncherSha256) {
+    blockers.push(
+      blocker(
+        'stale-launcher',
+        'requested launcher bytes do not match the reviewed launcher identity (launcher/adapter bytes changed)',
+      ),
+    );
+  }
+  // The composite runtime identity the durable ledger binds must
+  // reproduce from the requested bytes when the review pins it. Its
+  // absence is disclosed rather than refused: every component it is
+  // derived from (engine jar, launcher, resources) is individually
+  // fenced above.
+  const reviewAdapter = review.runtime.adapterVersion;
+  if (reviewAdapter === undefined) {
+    warnings.push(
+      'review artifact does not pin the focal adapter runtime identity (runtime.adapterVersion); the requested adapter composite is verified through its fenced engine, launcher and resources components',
+    );
+  } else if (
+    input.requestedAdapterVersion !== null &&
+    reviewAdapter !== input.requestedAdapterVersion
+  ) {
+    blockers.push(
+      blocker(
+        'stale-adapter',
+        'requested focal adapter runtime identity does not match the reviewed adapter identity (engine/launcher/resources composite changed)',
+      ),
+    );
+  }
+  if (input.focalArm !== 'custom') {
+    return;
+  }
+  if (review.runtime.recipesSha256 === undefined) {
+    // Legacy review artifact: the reviewed recipes identity binds only
+    // through the fixture-evidence digest (readiness stale-recipe).
+    // The requested file cannot be byte-verified, so say so instead of
+    // assuming a match.
+    warnings.push(
+      'review artifact does not pin the custom recipes bytes (runtime.recipesSha256); the requested recipe file is checked for validity only, and the reviewed recipes identity binds through the fixture-evidence digest',
+    );
+  } else if (input.requestedRecipesDigest === null) {
+    blockers.push(
+      blocker(
+        'stale-recipe',
+        'requested recipe binding is unavailable (file missing or unreadable); it cannot be verified against the reviewed recipes bytes',
+      ),
+    );
+  } else if (review.runtime.recipesSha256 !== input.requestedRecipesDigest) {
+    blockers.push(
+      blocker(
+        'stale-recipe',
+        'requested recipe file bytes do not match the reviewed recipes binding (recipe/binding identity changed)',
+      ),
+    );
+  }
+}
+
+/** A qualified collection needs an applicable review with the right status. */
+function requireApplicableReview(
+  input: RunAdmissionInput,
+  blockers: GauntletReadinessBlocker[],
+  effectiveStatus: DeckReadinessRecord['status'],
+): void {
+  // The reviewed plan must still structurally provide what this collection
+  // would run. Status alone cannot gate: a partially-resolved pod
+  // condition can hold here while every other blocker is absent, so the
+  // gate reads the pod-resolved effective status instead.
+  if (input.activeReview === null) {
+    blockers.push(
+      blocker(
+        'unknown',
+        'qualified collection has no applicable explicit review artifact; generated classifications and proposals never constitute review',
+      ),
+    );
+    return;
+  }
+  const statuses = requiredStatuses(input.focalArm);
+  if (!statuses.includes(effectiveStatus)) {
+    blockers.push(
+      blocker(
+        'unknown',
+        `qualified collection requires readiness status ${statuses.join(' or ')} for this arm; under the actual pod this revision is ${effectiveStatus}`,
+      ),
+    );
+  }
 }

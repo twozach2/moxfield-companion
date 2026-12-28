@@ -7,6 +7,7 @@ import type {
   GauntletReadinessBlocker,
   GauntletReadinessReview,
   ReadinessCandidateRecord,
+  ReadinessEvidenceFixtureRow,
   ReadinessReviewApplicationInput,
 } from '@moxfield-companion/contracts';
 
@@ -26,19 +27,14 @@ import type {
  */
 
 /**
- * Terminal-expectation classification for one fixture's recorded expected
- * observation. This mirrors the qualification family-matrix derivation
- * exactly (terminal claims are read from the expected observation only,
- * never from the fixture name, and negative controls stay progress-only),
- * so a review's terminal grounding uses the same evidence semantics the
- * qualification gate recorded.
+ * Terminal grounding never derives from an expectation's wording: a
+ * fixture grounds a terminal route only when the loaded evidence artifact
+ * records an asserted terminal capability for it (the runner writes the
+ * flag from the fixture's actual asserted Forge wins). Negative controls
+ * and bounded progress stay nonterminal, and an artifact that does not
+ * record the capability stays unknown — prose that merely mentions a win
+ * is never a pass.
  */
-const TERMINAL_EXPECTATION =
-  /\b(win|wins|finish|finishes|finish all|eliminat|lethal|kills? the table|drains? all|table win|draw)\b/i;
-
-export function isTerminalFixtureExpectation(expected: string): boolean {
-  return TERMINAL_EXPECTATION.test(expected);
-}
 
 function blocker(code: GauntletReadinessBlocker['code'], detail: string): GauntletReadinessBlocker {
   return { code, detail };
@@ -141,8 +137,17 @@ export function computeDeckReadiness(input: DeckReadinessInput): DeckReadinessRe
   }
 
   // Non-applicable review history stays visible with its precise reason.
+  // A valid retained review for another revision is history, not a veto:
+  // it contributes no blocker while a valid applicable review covers this
+  // exact revision (it stays listed under `reviews` either way). A
+  // schema-invalid artifact is a real defect of this deck's review
+  // directory and keeps its review-invalid blocker.
+  const applicable = input.reviewApplications.filter(
+    (a): a is ReadinessReviewApplicationInput & { artifact: GauntletReadinessReview } =>
+      a.state === 'applicable' && a.artifact !== null,
+  );
   for (const application of input.reviewApplications) {
-    if (application.state === 'stale') {
+    if (application.state === 'stale' && applicable.length === 0) {
       blockers.push(
         blocker('stale-review', application.reason ?? 'review covers a different revision'),
       );
@@ -150,11 +155,6 @@ export function computeDeckReadiness(input: DeckReadinessInput): DeckReadinessRe
       blockers.push(blocker('review-invalid', application.reason ?? 'review artifact is invalid'));
     }
   }
-
-  const applicable = input.reviewApplications.filter(
-    (a): a is ReadinessReviewApplicationInput & { artifact: GauntletReadinessReview } =>
-      a.state === 'applicable' && a.artifact !== null,
-  );
   applicable.sort(
     (a, b) =>
       compareStrings(a.artifact.reviewId, b.artifact.reviewId) ||
@@ -360,6 +360,23 @@ function evaluateIdentities(
       ),
     );
   }
+  // Resources belong to the qualification's dependency set: a review that
+  // binds a resources identity must match the recorded evidence's
+  // resources identity when the artifact records one. Older artifacts
+  // record none; the requested install is verified against the review's
+  // binding at qualified admission instead.
+  if (
+    review.runtime.resourcesSha256 !== undefined &&
+    identity.resourcesSha256 != null &&
+    review.runtime.resourcesSha256 !== identity.resourcesSha256
+  ) {
+    blockers.push(
+      blocker(
+        'stale-resources',
+        `reviewed resources identity ${shortDigest(review.runtime.resourcesSha256)} does not match the loaded fixture evidence's resources identity ${shortDigest(identity.resourcesSha256)}`,
+      ),
+    );
+  }
   if (review.recipesDigest !== identity.recipesDigest) {
     blockers.push(
       blocker('stale-recipe', 'reviewed recipes digest does not match the loaded fixture evidence'),
@@ -530,6 +547,17 @@ function evaluateLineEvidence(
     return; // Record-level fixture-pending/unknown blockers already emitted.
   }
   const fixtures = input.evidence.fixtures;
+  checkCitedFixtures(fixtures, line, lineBlockers);
+  checkDeclaredHandlerFamily(line, lineBlockers);
+  checkTerminalGrounding(fixtures, line, lineBlockers);
+}
+
+/** Every cited fixture must exist, be passed, and sit in its declared family. */
+function checkCitedFixtures(
+  fixtures: ReadonlyMap<string, ReadinessEvidenceFixtureRow>,
+  line: GauntletReadinessReview['candidates'][number],
+  lineBlockers: GauntletReadinessBlocker[],
+): void {
   for (const ref of line.fixtures) {
     for (const name of ref.names) {
       const row = fixtures.get(name);
@@ -557,47 +585,89 @@ function evaluateLineEvidence(
       }
     }
   }
+}
+
+/** A declared handler family must be the family of at least one citation. */
+function checkDeclaredHandlerFamily(
+  line: GauntletReadinessReview['candidates'][number],
+  lineBlockers: GauntletReadinessBlocker[],
+): void {
   const handlerFamily = line.classification?.handlerFamily ?? null;
-  if (handlerFamily !== null) {
-    const matching = line.fixtures.filter((ref) => ref.family === handlerFamily);
-    if (matching.length === 0) {
-      lineBlockers.push(
-        blocker(
-          'stale-handler',
-          `declared handler family "${handlerFamily}" is not the family of any cited evidence (cited: ${sortedUnique(line.fixtures.map((ref) => ref.family)).join(', ') || 'none'})`,
-        ),
-      );
-    }
+  if (handlerFamily === null) {
+    return;
   }
+  const matching = line.fixtures.filter((ref) => ref.family === handlerFamily);
+  if (matching.length === 0) {
+    lineBlockers.push(
+      blocker(
+        'stale-handler',
+        `declared handler family "${handlerFamily}" is not the family of any cited evidence (cited: ${sortedUnique(line.fixtures.map((ref) => ref.family)).join(', ') || 'none'})`,
+      ),
+    );
+  }
+}
+
+/**
+ * Terminal grounding for required terminal candidates: reads the recorded
+ * asserted terminal capability, never the expectation's wording. A passed
+ * handler-family fixture grounds only when the artifact records that its
+ * assertions credit an actual Forge terminal result; a passed fixture
+ * without a recorded capability is an unknown, and a passed one recorded
+ * nonterminal demonstrates bounded progress only.
+ */
+function checkTerminalGrounding(
+  fixtures: ReadonlyMap<string, ReadinessEvidenceFixtureRow>,
+  line: GauntletReadinessReview['candidates'][number],
+  lineBlockers: GauntletReadinessBlocker[],
+): void {
   const classification = line.classification;
   if (
-    classification !== null &&
-    line.role === 'required' &&
-    classification.capability === 'terminal' &&
-    classification.handlerFamily !== null &&
-    classification.payoffFamily !== null &&
-    !line.ambiguous
+    classification === null ||
+    line.role !== 'required' ||
+    classification.capability !== 'terminal' ||
+    classification.handlerFamily === null ||
+    classification.payoffFamily === null ||
+    line.ambiguous
   ) {
-    const grounded = line.fixtures.some((ref) =>
-      ref.names.some((name) => {
-        const row = fixtures.get(name);
-        return (
-          row !== undefined &&
-          row.status === 'passed' &&
-          ref.family === classification.handlerFamily &&
-          isTerminalFixtureExpectation(row.expected)
-        );
-      }),
-    );
-    if (!grounded) {
-      lineBlockers.push(
-        blocker(
-          'bounded-not-terminal',
-          `cited evidence for required terminal candidate ${line.variantId} demonstrates bounded progress only; bounded resource/draw/mill/extra-turn fixtures cannot fill a required terminal route`,
-        ),
-      );
+    return;
+  }
+  const handlerFamily = classification.handlerFamily;
+  const handlerCitations: Array<{ name: string; row: ReadinessEvidenceFixtureRow }> = [];
+  let grounded = false;
+  let recordedCapability = false;
+  for (const ref of line.fixtures) {
+    for (const name of ref.names) {
+      const row = fixtures.get(name);
+      if (row === undefined || row.status !== 'passed' || ref.family !== handlerFamily) {
+        continue;
+      }
+      handlerCitations.push({ name, row });
+      if (row.terminal === true) {
+        grounded = true;
+      }
+      if (row.terminal != null) {
+        recordedCapability = true;
+      }
     }
   }
+  if (grounded) {
+    return;
+  }
+  if (handlerCitations.length > 0 && !recordedCapability) {
+    lineBlockers.push(
+      blocker(
+        'unknown',
+        `cited evidence for required terminal candidate ${line.variantId} does not record its asserted terminal capability (${sortedUnique(handlerCitations.map((citation) => citation.name)).join(', ')}); prose expectations never establish a terminal pass`,
+      ),
+    );
+    return;
+  }
+  lineBlockers.push(
+    blocker(
+      'bounded-not-terminal',
+      `cited evidence for required terminal candidate ${line.variantId} demonstrates bounded progress only; bounded resource/draw/mill/extra-turn fixtures cannot fill a required terminal route`,
+    ),
+  );
 }
 
 function finish(

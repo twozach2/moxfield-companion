@@ -1,5 +1,3 @@
-import fs from 'node:fs';
-import { createHash } from 'node:crypto';
 import path from 'node:path';
 import type { Command } from 'commander';
 import { providerBlocked, invalidInput } from '@moxfield-companion/domain';
@@ -22,9 +20,7 @@ import { computeGauntletExperimentKey, nextSeatCycleCount } from '@moxfield-comp
 import {
   ForgeFocalAdapter,
   ForgeSimAdapter,
-  GAUNTLET_PINNED_ENGINE_BUILD,
   loadGauntletDeck,
-  resolveEngineLocation,
   runBenchmark,
   runExperimentWorker,
   SIMULATION_ADAPTER_VERSION,
@@ -63,6 +59,7 @@ import {
   buildPodContext,
   evaluateDeckCollectionAdmission,
   loadAdmissionInputs,
+  resolveRequestedRuntimeIdentities,
 } from '../runAdmission.js';
 import { loadRuleset } from '../rulesets.js';
 import { estimateDeckBracket } from '@moxfield-companion/analysis';
@@ -74,26 +71,6 @@ import { registerGauntletProposals } from './gauntletProposals.js';
 import { registerGauntletReadiness } from './gauntletReadiness.js';
 import { formatCoverageLines, verifiedExperimentPlan } from './gauntletCoverage.js';
 import { resolveDeckRow } from '@moxfield-companion/sync';
-
-/** sha256 of a file's bytes, or null when it cannot be read. */
-function fileSha256(filePath: string): string | null {
-  try {
-    const hash = createHash('sha256');
-    hash.update(fs.readFileSync(filePath));
-    return hash.digest('hex');
-  } catch {
-    return null;
-  }
-}
-
-/** The pinned install's build stamp, or null when unreadable. */
-function readBuildStamp(home: string): string | null {
-  try {
-    return fs.readFileSync(path.join(home, 'build.txt'), 'utf8').trim();
-  } catch {
-    return null;
-  }
-}
 
 function formatGauntletDoctorReport(report: GauntletDoctorReport): string {
   const lines: string[] = [
@@ -835,15 +812,18 @@ function registerGauntletExperimentCommands(program: Command, gauntlet: Command)
         let admissionSummaries: string[] = [];
         try {
           const focalArm = opts.focalArm as 'stock' | 'custom' | undefined;
-          const engine = resolveEngineLocation({
+          // One identity resolution for the whole invocation: the requested
+          // install's actual bytes are bound before any deck is evaluated
+          // and before any write handle is opened, so a refusal commits
+          // nothing and no fresh ledger identity can repair the fence.
+          const requested = resolveRequestedRuntimeIdentities({
             forgeHome: config.gauntlet.forgeHome || undefined,
             forgeJar: config.gauntlet.forgeJar || undefined,
+            focalArm: focalArm ?? null,
+            launcherJar: opts.focalLauncher ?? null,
+            recipesFile: opts.focalRecipes ?? null,
+            bindQualifiedIdentities: true,
           });
-          const engineStamp = readBuildStamp(engine.home);
-          const pinOk = engineStamp === GAUNTLET_PINNED_ENGINE_BUILD;
-          const launcherSha256 =
-            focalArm === undefined ? null : fileSha256(opts.focalLauncher ?? '');
-          const recipesDigest = focalArm === 'custom' ? fileSha256(opts.focalRecipes ?? '') : null;
           const deckNames = new Map(listDecks(readOnly.db).map((deck) => [deck.id, deck.name]));
           const pod = buildPodContext(readOnly, manifestOutcome.manifest, deckNames);
           const inputs = loadAdmissionInputs(
@@ -868,9 +848,12 @@ function registerGauntletExperimentCommands(program: Command, gauntlet: Command)
               allowDraft: false,
               allowBracketMismatch: false,
               focalArm: focalArm ?? null,
-              requestedLauncherSha256: launcherSha256,
-              requestedRecipesDigest: recipesDigest,
-              requestedEngineBuildMatchesPin: pinOk,
+              requestedLauncherSha256: requested.launcherSha256,
+              requestedRecipesDigest: requested.recipesDigest,
+              requestedEngineJarSha256: requested.engineJarSha256,
+              requestedResourcesDigest: requested.resourcesDigest,
+              requestedAdapterVersion: requested.adapterVersion,
+              requestedEngineBuildMatchesPin: requested.engineBuildMatchesPin,
             });
             admissionSummaries = [
               ...admissionSummaries,

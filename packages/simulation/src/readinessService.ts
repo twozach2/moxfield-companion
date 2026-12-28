@@ -92,11 +92,20 @@ export function loadReadinessEvidence(filePath: string): ReadinessEvidenceInput 
       fixtures: null,
     };
   }
-  const fixtures = new Map<string, { status: string; expected: string }>();
+  const fixtures = new Map<
+    string,
+    { status: string; expected: string; terminal: boolean | null }
+  >();
   for (const row of check.data.results) {
     // First occurrence wins; the runner records unique fixture names.
     if (!fixtures.has(row.fixture)) {
-      fixtures.set(row.fixture, { status: row.status, expected: row.expected });
+      fixtures.set(row.fixture, {
+        status: row.status,
+        expected: row.expected,
+        // The asserted terminal capability the runner recorded for this
+        // fixture's actual assertions; unrecorded stays unknown, never a pass.
+        terminal: typeof row.terminal === 'boolean' ? row.terminal : null,
+      });
     }
   }
   return {
@@ -106,6 +115,10 @@ export function loadReadinessEvidence(filePath: string): ReadinessEvidenceInput 
       engineBuild: check.data.engine.buildStamp,
       engineJarSha256: check.data.engine.jarSha256,
       launcherSha256: check.data.launcher.jarSha256,
+      resourcesSha256:
+        typeof check.data.engine.resourcesSha256 === 'string'
+          ? check.data.engine.resourcesSha256
+          : null,
       fixturesDigest: check.data.fixtures.digest,
       recipesDigest: check.data.fixtures.recipesDigest,
     },

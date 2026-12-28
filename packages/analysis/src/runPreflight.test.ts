@@ -22,6 +22,8 @@ const ENGINE_JAR = 'e'.repeat(64);
 const LAUNCHER = 'l'.repeat(64);
 const RECIPES_DIGEST = 'r'.repeat(64);
 const FIXTURES_DIGEST = 'f'.repeat(64);
+const RESOURCES_DIGEST = 'rs'.repeat(32);
+const ADAPTER_VERSION = 'forge-focal-v1:adapter';
 const DATASET = {
   datasetId: 'combos:spellbook:0f99ee730ec09b3f',
   source: 'spellbook',
@@ -89,6 +91,8 @@ function review(overrides: Partial<GauntletReadinessReview> = {}): GauntletReadi
       engineBuild: ENGINE_BUILD,
       engineJarSha256: ENGINE_JAR,
       launcherSha256: LAUNCHER,
+      resourcesSha256: RESOURCES_DIGEST,
+      adapterVersion: ADAPTER_VERSION,
       recipesSha256: RECIPES_DIGEST,
     },
     recipesDigest: RECIPES_DIGEST,
@@ -131,11 +135,15 @@ function readinessInput(overrides: Partial<DeckReadinessInput> = {}): DeckReadin
         engineBuild: ENGINE_BUILD,
         engineJarSha256: ENGINE_JAR,
         launcherSha256: LAUNCHER,
+        resourcesSha256: RESOURCES_DIGEST,
         fixturesDigest: FIXTURES_DIGEST,
         recipesDigest: RECIPES_DIGEST,
       },
       fixtures: new Map([
-        [ORACLE_FIXTURE, { status: 'passed', expected: 'the consultation line wins the table:' }],
+        [
+          ORACLE_FIXTURE,
+          { status: 'passed', expected: 'the consultation line wins the table:', terminal: true },
+        ],
       ]),
     },
     environment: ENVIRONMENT,
@@ -150,6 +158,12 @@ interface AdmissionFixture {
   launcherSha?: string | null;
   recipesSha?: string | null;
   enginePinOk?: boolean;
+  /** Requested engine jar bytes; defaults to matching the reviewed evidence. */
+  engineJarSha?: string | null;
+  /** Requested resources-tree identity; defaults to matching the reviewed binding. */
+  resourcesDigest?: string | null;
+  /** Requested focal adapter composite; defaults to matching the reviewed binding. */
+  adapterVersion?: string | null;
   mirrors?: string[];
   opponentMainboards?: ReadonlyMap<string, readonly string[]>;
 }
@@ -182,6 +196,13 @@ function admissionCase(overrides: AdmissionFixture = {}) {
       requestedLauncherSha256: overrides.launcherSha ?? LAUNCHER,
       requestedRecipesDigest: overrides.recipesSha ?? RECIPES_DIGEST,
       requestedEngineBuildMatchesPin: overrides.enginePinOk ?? true,
+      requestedEngineJarSha256:
+        overrides.engineJarSha !== undefined ? overrides.engineJarSha : ENGINE_JAR,
+      requestedResourcesDigest:
+        overrides.resourcesDigest !== undefined ? overrides.resourcesDigest : RESOURCES_DIGEST,
+      requestedAdapterVersion:
+        overrides.adapterVersion !== undefined ? overrides.adapterVersion : ADAPTER_VERSION,
+      reviewedEngineJarSha256: ENGINE_JAR,
       mirrorScenarios: overrides.mirrors ?? [],
       podOpponentMainboards:
         overrides.opponentMainboards ?? new Map([['opp-1', ['Sol Ring', 'Island']]]),
@@ -262,10 +283,13 @@ describe('qualified admission refusals commit nothing (VAL-QUAL-012 negatives)',
             engineBuild: ENGINE_BUILD,
             engineJarSha256: ENGINE_JAR,
             launcherSha256: LAUNCHER,
+            resourcesSha256: RESOURCES_DIGEST,
             fixturesDigest: FIXTURES_DIGEST,
             recipesDigest: RECIPES_DIGEST,
           },
-          fixtures: new Map([['mana-basalt', { status: 'passed', expected: 'mana loop trace:' }]]),
+          fixtures: new Map([
+            ['mana-basalt', { status: 'passed', expected: 'mana loop trace:', terminal: false }],
+          ]),
         },
       },
     });
@@ -307,10 +331,13 @@ describe('qualified admission refusals commit nothing (VAL-QUAL-012 negatives)',
             engineBuild: ENGINE_BUILD,
             engineJarSha256: ENGINE_JAR,
             launcherSha256: LAUNCHER,
+            resourcesSha256: RESOURCES_DIGEST,
             fixturesDigest: FIXTURES_DIGEST,
             recipesDigest: RECIPES_DIGEST,
           },
-          fixtures: new Map([[ORACLE_FIXTURE, { status: 'passed', expected: 'mana loop trace:' }]]),
+          fixtures: new Map([
+            [ORACLE_FIXTURE, { status: 'passed', expected: 'mana loop trace:', terminal: false }],
+          ]),
         },
       },
     });
@@ -371,6 +398,90 @@ describe('qualified admission refusals commit nothing (VAL-QUAL-012 negatives)',
     expect(codes(decision.blockers)).toContain('stale-runtime');
   });
 
+  it('refuses requested engine jar bytes that differ from the reviewed evidence (QUAL-SCR-007)', () => {
+    const { decision } = admissionCase({ engineJarSha: 'changed'.padEnd(64, '0') });
+    expect(decision.admitted).toBe(false);
+    const blocker = decision.blockers.find((entry) => entry.code === 'stale-runtime');
+    expect(blocker?.detail).toContain('engine jar bytes do not match');
+  });
+
+  it('refuses an unreadable requested engine jar instead of assuming the pinned bytes', () => {
+    const { decision } = admissionCase({ engineJarSha: null });
+    expect(decision.admitted).toBe(false);
+    const blocker = decision.blockers.find((entry) => entry.code === 'stale-runtime');
+    expect(blocker?.detail).toContain('unavailable');
+  });
+
+  it('refuses a review that does not bind the resources identity', () => {
+    const legacyReview = review();
+    delete (legacyReview.runtime as { resourcesSha256?: string }).resourcesSha256;
+    const readiness = computeDeckReadiness(readinessInput());
+    const decision = evaluateRunAdmission({
+      mode: 'qualified',
+      readiness,
+      activeReview: legacyReview,
+      focalArm: 'custom',
+      requestedLauncherSha256: LAUNCHER,
+      requestedRecipesDigest: RECIPES_DIGEST,
+      requestedEngineBuildMatchesPin: true,
+      requestedEngineJarSha256: ENGINE_JAR,
+      requestedResourcesDigest: RESOURCES_DIGEST,
+      requestedAdapterVersion: ADAPTER_VERSION,
+      reviewedEngineJarSha256: ENGINE_JAR,
+      mirrorScenarios: [],
+      podOpponentMainboards: new Map(),
+    });
+    expect(decision.admitted).toBe(false);
+    const blocker = decision.blockers.find((entry) => entry.code === 'unknown');
+    expect(blocker?.detail).toContain('does not bind the Forge resources identity');
+  });
+
+  it('refuses requested resources bytes that differ from the reviewed binding', () => {
+    const { decision } = admissionCase({ resourcesDigest: 'changed'.padEnd(64, '0') });
+    expect(decision.admitted).toBe(false);
+    const blocker = decision.blockers.find((entry) => entry.code === 'stale-resources');
+    expect(blocker?.detail).toContain('resources bytes do not match');
+  });
+
+  it('refuses an unreadable requested resources tree instead of assuming the reviewed bytes', () => {
+    const { decision } = admissionCase({ resourcesDigest: null });
+    expect(decision.admitted).toBe(false);
+    const blocker = decision.blockers.find((entry) => entry.code === 'stale-resources');
+    expect(blocker?.detail).toContain('unavailable');
+  });
+
+  it('refuses a focal adapter composite that differs from the reviewed adapter identity', () => {
+    const { decision } = admissionCase({ adapterVersion: 'forge-focal-v1:drifted' });
+    expect(decision.admitted).toBe(false);
+    const blocker = decision.blockers.find((entry) => entry.code === 'stale-adapter');
+    expect(blocker?.detail).toContain('adapter runtime identity does not match');
+  });
+
+  it('warns instead of refusing when a focal review omits the redundant adapter composite', () => {
+    const legacyReview = review();
+    delete (legacyReview.runtime as { adapterVersion?: string }).adapterVersion;
+    const readiness = computeDeckReadiness(readinessInput());
+    const decision = evaluateRunAdmission({
+      mode: 'qualified',
+      readiness,
+      activeReview: legacyReview,
+      focalArm: 'custom',
+      requestedLauncherSha256: LAUNCHER,
+      requestedRecipesDigest: RECIPES_DIGEST,
+      requestedEngineBuildMatchesPin: true,
+      requestedEngineJarSha256: ENGINE_JAR,
+      requestedResourcesDigest: RESOURCES_DIGEST,
+      requestedAdapterVersion: ADAPTER_VERSION,
+      reviewedEngineJarSha256: ENGINE_JAR,
+      mirrorScenarios: [],
+      podOpponentMainboards: new Map(),
+    });
+    expect(decision.admitted).toBe(true);
+    expect(decision.warnings.join('\n')).toContain(
+      'does not pin the focal adapter runtime identity',
+    );
+  });
+
   it('refuses a requested launcher that differs from the reviewed launcher bytes', () => {
     const { decision } = admissionCase({ launcherSha: 'different'.padEnd(64, '0') });
     expect(decision.admitted).toBe(false);
@@ -395,6 +506,10 @@ describe('qualified admission refusals commit nothing (VAL-QUAL-012 negatives)',
       requestedLauncherSha256: LAUNCHER,
       requestedRecipesDigest: 'anything'.padEnd(64, '0'),
       requestedEngineBuildMatchesPin: true,
+      requestedEngineJarSha256: ENGINE_JAR,
+      requestedResourcesDigest: RESOURCES_DIGEST,
+      requestedAdapterVersion: ADAPTER_VERSION,
+      reviewedEngineJarSha256: ENGINE_JAR,
       mirrorScenarios: [],
       podOpponentMainboards: new Map(),
     });
@@ -414,6 +529,10 @@ describe('exploration stays admitted and visibly preliminary (VAL-QUAL-012)', ()
       requestedLauncherSha256: null,
       requestedRecipesDigest: null,
       requestedEngineBuildMatchesPin: false,
+      requestedEngineJarSha256: null,
+      requestedResourcesDigest: null,
+      requestedAdapterVersion: null,
+      reviewedEngineJarSha256: null,
       mirrorScenarios: ['mirror-pod'],
       podOpponentMainboards: new Map([['opp-1', ['Countryside Crusher']]]),
     });
@@ -464,6 +583,10 @@ describe('exploration stays admitted and visibly preliminary (VAL-QUAL-012)', ()
       requestedLauncherSha256: null,
       requestedRecipesDigest: null,
       requestedEngineBuildMatchesPin: true,
+      requestedEngineJarSha256: null,
+      requestedResourcesDigest: null,
+      requestedAdapterVersion: null,
+      reviewedEngineJarSha256: null,
       mirrorScenarios: [],
       podOpponentMainboards: new Map([['opp-1', ['Countryside Crusher']]]),
     });

@@ -28,6 +28,7 @@ const ENGINE_JAR = 'e'.repeat(64);
 const LAUNCHER = 'l'.repeat(64);
 const FIXTURES_DIGEST = 'f'.repeat(64);
 const RECIPES_DIGEST = 'r'.repeat(64);
+const RESOURCES_DIGEST = 'rs'.repeat(32);
 const DATASET_DIGEST = 'cd16'.padEnd(64, '0');
 
 const ORACLE_THASSA = '11111111-1111-1111-1111-111111111111';
@@ -134,6 +135,7 @@ function reviewArtifact(overrides: Partial<GauntletReadinessReview> = {}): Gaunt
       engineBuild: ENGINE_BUILD,
       engineJarSha256: ENGINE_JAR,
       launcherSha256: LAUNCHER,
+      resourcesSha256: RESOURCES_DIGEST,
     },
     recipesDigest: RECIPES_DIGEST,
     fixturesDigest: FIXTURES_DIGEST,
@@ -172,13 +174,45 @@ function reviewArtifact(overrides: Partial<GauntletReadinessReview> = {}): Gaunt
   };
 }
 
+/** A terminal-plan review bound to deck A's revision under test. */
+function revA1Review(overrides: Partial<GauntletReadinessReview> = {}): GauntletReadinessReview {
+  return reviewArtifact({
+    target: {
+      deckId: fixture.deckA,
+      revisionId: fixture.revA1,
+      functionalHash: fixture.hashA1,
+    },
+    ...overrides,
+  });
+}
+
+/** A review of deck A's earlier revision (retained history, not applicable). */
+function revA0Review(overrides: Partial<GauntletReadinessReview> = {}): GauntletReadinessReview {
+  return reviewArtifact({
+    target: {
+      deckId: fixture.deckA,
+      revisionId: fixture.revA0,
+      functionalHash: fixture.hashA0,
+    },
+    ...overrides,
+  });
+}
+
+function readinessArgs(deckId: string, extra: string[] = []): string[] {
+  return ['gauntlet', 'readiness', '--deck', deckId, ...extra];
+}
+
 function evidenceDocument(): Record<string, unknown> {
   return {
     schemaVersion: 1,
     command: 'forge-pilot-fixtures',
     group: 'all',
     status: 'passed',
-    engine: { jarSha256: ENGINE_JAR, buildStamp: ENGINE_BUILD },
+    engine: {
+      jarSha256: ENGINE_JAR,
+      buildStamp: ENGINE_BUILD,
+      resourcesSha256: RESOURCES_DIGEST,
+    },
     launcher: { jarSha256: LAUNCHER },
     fixtures: { digest: FIXTURES_DIGEST, recipesDigest: RECIPES_DIGEST },
     results: [
@@ -186,6 +220,7 @@ function evidenceDocument(): Record<string, unknown> {
         fixture: ORACLE_FIXTURE,
         expected: 'both casts resolve and the consultation line wins the table:',
         status: 'passed',
+        terminal: true,
         durationMs: 100,
         reason: null,
       },
@@ -193,6 +228,7 @@ function evidenceDocument(): Record<string, unknown> {
         fixture: 'mana-basalt',
         expected: 'unexpected mana-loop trace:',
         status: 'passed',
+        terminal: false,
         durationMs: 30,
         reason: null,
       },
@@ -393,22 +429,8 @@ const run = runCli;
 
 describe('gauntlet readiness selectors and stability (VAL-QUAL-007)', () => {
   it('selects the current revision for --deck and reports its exact hash', async () => {
-    writeReviews(fixture, [
-      reviewArtifact({
-        target: {
-          deckId: fixture.deckA,
-          revisionId: fixture.revA1,
-          functionalHash: fixture.hashA1,
-        },
-      }),
-    ]);
-    const result = await run(fixture.dbPath, [
-      'gauntlet',
-      'readiness',
-      '--deck',
-      fixture.deckA,
-      '--json',
-    ]);
+    writeReviews(fixture, [revA1Review()]);
+    const result = await run(fixture.dbPath, readinessArgs(fixture.deckA, ['--json']));
     expect(result.exitCode).toBe(0);
     const report = gauntletReadinessReportSchema.parse(JSON.parse(result.out));
     expect(report.scope).toBe('deck');
@@ -421,24 +443,11 @@ describe('gauntlet readiness selectors and stability (VAL-QUAL-007)', () => {
   });
 
   it('selects an exact owned historical revision with --revision', async () => {
-    writeReviews(fixture, [
-      reviewArtifact({
-        target: {
-          deckId: fixture.deckA,
-          revisionId: fixture.revA1,
-          functionalHash: fixture.hashA1,
-        },
-      }),
-    ]);
-    const result = await run(fixture.dbPath, [
-      'gauntlet',
-      'readiness',
-      '--deck',
-      fixture.deckA,
-      '--revision',
-      fixture.revA0,
-      '--json',
-    ]);
+    writeReviews(fixture, [revA1Review()]);
+    const result = await run(
+      fixture.dbPath,
+      readinessArgs(fixture.deckA, ['--revision', fixture.revA0, '--json']),
+    );
     expect(result.exitCode).toBe(0);
     const report = gauntletReadinessReportSchema.parse(JSON.parse(result.out));
     expect(report.decks[0]?.revisionId).toBe(fixture.revA0);
@@ -449,37 +458,23 @@ describe('gauntlet readiness selectors and stability (VAL-QUAL-007)', () => {
   });
 
   it('rejects unknown and wrong-owner revisions with precise errors', async () => {
-    const unknown = await run(fixture.dbPath, [
-      'gauntlet',
-      'readiness',
-      '--deck',
-      fixture.deckA,
-      '--revision',
-      'rev-gone',
-    ]);
+    const unknown = await run(
+      fixture.dbPath,
+      readinessArgs(fixture.deckA, ['--revision', 'rev-gone']),
+    );
     expect(unknown.exitCode).toBe(2);
     expect(unknown.err).toContain('revision not found: rev-gone');
 
-    const wrongOwner = await run(fixture.dbPath, [
-      'gauntlet',
-      'readiness',
-      '--deck',
-      fixture.deckB,
-      '--revision',
-      fixture.revA1,
-    ]);
+    const wrongOwner = await run(
+      fixture.dbPath,
+      readinessArgs(fixture.deckB, ['--revision', fixture.revA1]),
+    );
     expect(wrongOwner.exitCode).toBe(2);
     expect(wrongOwner.err).toContain('belongs to another deck');
   });
 
   it('rejects conflicting selectors and empty scopes', async () => {
-    const both = await run(fixture.dbPath, [
-      'gauntlet',
-      'readiness',
-      '--deck',
-      fixture.deckA,
-      '--all',
-    ]);
+    const both = await run(fixture.dbPath, readinessArgs(fixture.deckA, ['--all']));
     expect(both.exitCode).toBe(2);
     expect(both.err).toContain('conflicting selectors');
     const revisionOnly = await run(fixture.dbPath, [
@@ -496,15 +491,7 @@ describe('gauntlet readiness selectors and stability (VAL-QUAL-007)', () => {
   });
 
   it('reports the all-deck inventory deterministically and keeps empty inventory empty', async () => {
-    writeReviews(fixture, [
-      reviewArtifact({
-        target: {
-          deckId: fixture.deckA,
-          revisionId: fixture.revA1,
-          functionalHash: fixture.hashA1,
-        },
-      }),
-    ]);
+    writeReviews(fixture, [revA1Review()]);
     const result = await run(fixture.dbPath, ['gauntlet', 'readiness', '--all', '--json']);
     expect(result.exitCode).toBe(0);
     const report = gauntletReadinessReportSchema.parse(JSON.parse(result.out));
@@ -538,13 +525,7 @@ describe('gauntlet readiness selectors and stability (VAL-QUAL-007)', () => {
   });
 
   it('keeps a revision-less deck explicitly incomplete in the inventory', async () => {
-    const result = await run(fixture.dbPath, [
-      'gauntlet',
-      'readiness',
-      '--deck',
-      fixture.deckC,
-      '--json',
-    ]);
+    const result = await run(fixture.dbPath, readinessArgs(fixture.deckC, ['--json']));
     expect(result.exitCode).toBe(0);
     const report = gauntletReadinessReportSchema.parse(JSON.parse(result.out));
     const gamma = report.decks[0]!;
@@ -569,15 +550,7 @@ describe('gauntlet readiness selectors and stability (VAL-QUAL-007)', () => {
   });
 
   it('never mutates the archive, reviews or evidence while inspecting readiness', async () => {
-    writeReviews(fixture, [
-      reviewArtifact({
-        target: {
-          deckId: fixture.deckA,
-          revisionId: fixture.revA1,
-          functionalHash: fixture.hashA1,
-        },
-      }),
-    ]);
+    writeReviews(fixture, [revA1Review()]);
     const dbBefore = hashFile(fixture.dbPath);
     const evidenceBefore = hashFile(fixture.evidencePath);
     const reviewsBefore = fs
@@ -586,7 +559,7 @@ describe('gauntlet readiness selectors and stability (VAL-QUAL-007)', () => {
       .map((name) => `${name}:${hashFile(path.join(fixture.reviewsDir, name))}`)
       .join('|');
     const runs = [
-      await run(fixture.dbPath, ['gauntlet', 'readiness', '--deck', fixture.deckA, '--json']),
+      await run(fixture.dbPath, readinessArgs(fixture.deckA, ['--json'])),
       await run(fixture.dbPath, ['gauntlet', 'readiness', '--all']),
     ];
     for (const result of runs) {
@@ -611,28 +584,9 @@ describe('gauntlet readiness selectors and stability (VAL-QUAL-007)', () => {
   });
 
   it('renders human output that agrees with the JSON report', async () => {
-    writeReviews(fixture, [
-      reviewArtifact({
-        target: {
-          deckId: fixture.deckA,
-          revisionId: fixture.revA1,
-          functionalHash: fixture.hashA1,
-        },
-      }),
-    ]);
-    const jsonResult = await run(fixture.dbPath, [
-      'gauntlet',
-      'readiness',
-      '--deck',
-      fixture.deckA,
-      '--json',
-    ]);
-    const humanResult = await run(fixture.dbPath, [
-      'gauntlet',
-      'readiness',
-      '--deck',
-      fixture.deckA,
-    ]);
+    writeReviews(fixture, [revA1Review()]);
+    const jsonResult = await run(fixture.dbPath, readinessArgs(fixture.deckA, ['--json']));
+    const humanResult = await run(fixture.dbPath, readinessArgs(fixture.deckA));
     expect(humanResult.exitCode).toBe(0);
     const report = gauntletReadinessReportSchema.parse(JSON.parse(jsonResult.out));
     expect(humanResult.out).toContain('Alpha Deck');
@@ -650,13 +604,7 @@ describe('gauntlet readiness incomplete states (VAL-QUAL-008)', () => {
     vi.stubEnv('GAUNTLET_REVIEWS_DIR', bare.reviewsDir);
     vi.stubEnv('GAUNTLET_READINESS_EVIDENCE', '');
     try {
-      const result = await run(bare.dbPath, [
-        'gauntlet',
-        'readiness',
-        '--deck',
-        bare.deckA,
-        '--json',
-      ]);
+      const result = await run(bare.dbPath, readinessArgs(bare.deckA, ['--json']));
       expect(result.exitCode).toBe(0);
       const report = gauntletReadinessReportSchema.parse(JSON.parse(result.out));
       const record = report.decks[0]!;
@@ -672,13 +620,7 @@ describe('gauntlet readiness incomplete states (VAL-QUAL-008)', () => {
 
   it('keeps zero matches without review unreviewed (no stock competence implied)', async () => {
     writeReviews(fixture, []);
-    const result = await run(fixture.dbPath, [
-      'gauntlet',
-      'readiness',
-      '--deck',
-      fixture.deckB,
-      '--json',
-    ]);
+    const result = await run(fixture.dbPath, readinessArgs(fixture.deckB, ['--json']));
     expect(result.exitCode).toBe(0);
     const report = gauntletReadinessReportSchema.parse(JSON.parse(result.out));
     const record = report.decks[0]!;
@@ -691,13 +633,7 @@ describe('gauntlet readiness incomplete states (VAL-QUAL-008)', () => {
 
   it('keeps a discovered matching recipe without review unreviewed', async () => {
     writeReviews(fixture, []);
-    const result = await run(fixture.dbPath, [
-      'gauntlet',
-      'readiness',
-      '--deck',
-      fixture.deckA,
-      '--json',
-    ]);
+    const result = await run(fixture.dbPath, readinessArgs(fixture.deckA, ['--json']));
     const report = gauntletReadinessReportSchema.parse(JSON.parse(result.out));
     const record = report.decks[0]!;
     expect(record.candidates).toHaveLength(2);
@@ -709,22 +645,8 @@ describe('gauntlet readiness incomplete states (VAL-QUAL-008)', () => {
 
   it('keeps a reviewed match without loaded real evidence incomplete (fixture-pending)', async () => {
     vi.stubEnv('GAUNTLET_READINESS_EVIDENCE', '');
-    writeReviews(fixture, [
-      reviewArtifact({
-        target: {
-          deckId: fixture.deckA,
-          revisionId: fixture.revA1,
-          functionalHash: fixture.hashA1,
-        },
-      }),
-    ]);
-    const result = await run(fixture.dbPath, [
-      'gauntlet',
-      'readiness',
-      '--deck',
-      fixture.deckA,
-      '--json',
-    ]);
+    writeReviews(fixture, [revA1Review()]);
+    const result = await run(fixture.dbPath, readinessArgs(fixture.deckA, ['--json']));
     const report = gauntletReadinessReportSchema.parse(JSON.parse(result.out));
     const record = report.decks[0]!;
     expect(record.status).toBe('partial');
@@ -737,22 +659,8 @@ describe('gauntlet readiness incomplete states (VAL-QUAL-008)', () => {
 
 describe('gauntlet readiness explicit review and evidence (VAL-QUAL-009/010/011)', () => {
   it('qualifies only with explicit review, current identities and real passed evidence', async () => {
-    writeReviews(fixture, [
-      reviewArtifact({
-        target: {
-          deckId: fixture.deckA,
-          revisionId: fixture.revA1,
-          functionalHash: fixture.hashA1,
-        },
-      }),
-    ]);
-    const result = await run(fixture.dbPath, [
-      'gauntlet',
-      'readiness',
-      '--deck',
-      fixture.deckA,
-      '--json',
-    ]);
+    writeReviews(fixture, [revA1Review()]);
+    const result = await run(fixture.dbPath, readinessArgs(fixture.deckA, ['--json']));
     const report = gauntletReadinessReportSchema.parse(JSON.parse(result.out));
     const record = report.decks[0]!;
     expect(record.status).toBe('qualified');
@@ -769,23 +677,11 @@ describe('gauntlet readiness explicit review and evidence (VAL-QUAL-009/010/011)
 
   it('rejects an invalid review artifact (empty exclusion reason) without applying it', async () => {
     const invalid = {
-      ...reviewArtifact({
-        target: {
-          deckId: fixture.deckA,
-          revisionId: fixture.revA1,
-          functionalHash: fixture.hashA1,
-        },
-      }),
+      ...revA1Review(),
       candidates: [{ variantId: '200-3', role: 'excluded' }],
     };
     writeReviews(fixture, [JSON.stringify(invalid)]);
-    const result = await run(fixture.dbPath, [
-      'gauntlet',
-      'readiness',
-      '--deck',
-      fixture.deckA,
-      '--json',
-    ]);
+    const result = await run(fixture.dbPath, readinessArgs(fixture.deckA, ['--json']));
     const report = gauntletReadinessReportSchema.parse(JSON.parse(result.out));
     const record = report.decks[0]!;
     expect(record.reviews[0]?.rejected).toBe(true);
@@ -795,8 +691,7 @@ describe('gauntlet readiness explicit review and evidence (VAL-QUAL-009/010/011)
   });
 
   it('rejects an artifact claiming unsupported required behavior qualified', async () => {
-    const contradictory = reviewArtifact({
-      target: { deckId: fixture.deckA, revisionId: fixture.revA1, functionalHash: fixture.hashA1 },
+    const contradictory = revA1Review({
       candidates: [
         {
           variantId: '200-3',
@@ -813,13 +708,7 @@ describe('gauntlet readiness explicit review and evidence (VAL-QUAL-009/010/011)
       ],
     });
     writeReviews(fixture, [JSON.stringify(contradictory)]);
-    const result = await run(fixture.dbPath, [
-      'gauntlet',
-      'readiness',
-      '--deck',
-      fixture.deckA,
-      '--json',
-    ]);
+    const result = await run(fixture.dbPath, readinessArgs(fixture.deckA, ['--json']));
     const report = gauntletReadinessReportSchema.parse(JSON.parse(result.out));
     const record = report.decks[0]!;
     expect(record.reviews[0]?.rejected).toBe(true);
@@ -838,37 +727,20 @@ describe('gauntlet readiness explicit review and evidence (VAL-QUAL-009/010/011)
       candidates: [],
     });
     writeReviews(fixture, [stock]);
-    const stockResult = await run(fixture.dbPath, [
-      'gauntlet',
-      'readiness',
-      '--deck',
-      fixture.deckB,
-      '--json',
-    ]);
+    const stockResult = await run(fixture.dbPath, readinessArgs(fixture.deckB, ['--json']));
     const stockReport = gauntletReadinessReportSchema.parse(JSON.parse(stockResult.out));
     expect(stockReport.decks[0]?.status).toBe('stock_reviewed');
     expect(stockReport.decks[0]?.blockers).toEqual([]);
 
     writeReviews(fixture, []);
-    const unreviewedResult = await run(fixture.dbPath, [
-      'gauntlet',
-      'readiness',
-      '--deck',
-      fixture.deckB,
-      '--json',
-    ]);
+    const unreviewedResult = await run(fixture.dbPath, readinessArgs(fixture.deckB, ['--json']));
     const unreviewedReport = gauntletReadinessReportSchema.parse(JSON.parse(unreviewedResult.out));
     expect(unreviewedReport.decks[0]?.status).toBe('unreviewed');
   });
 
   it('exposes an unsatisfied Oracle absent-name pod condition from the revision', async () => {
     writeReviews(fixture, [
-      reviewArtifact({
-        target: {
-          deckId: fixture.deckA,
-          revisionId: fixture.revA1,
-          functionalHash: fixture.hashA1,
-        },
+      revA1Review({
         podConditions: [
           {
             id: 'oracle-absent-named-card',
@@ -880,13 +752,7 @@ describe('gauntlet readiness explicit review and evidence (VAL-QUAL-009/010/011)
         ],
       }),
     ]);
-    const result = await run(fixture.dbPath, [
-      'gauntlet',
-      'readiness',
-      '--deck',
-      fixture.deckA,
-      '--json',
-    ]);
+    const result = await run(fixture.dbPath, readinessArgs(fixture.deckA, ['--json']));
     const report = gauntletReadinessReportSchema.parse(JSON.parse(result.out));
     const record = report.decks[0]!;
     expect(record.podConditions[0]?.state).toBe('unsatisfied');
@@ -898,12 +764,7 @@ describe('gauntlet readiness explicit review and evidence (VAL-QUAL-009/010/011)
 
   it('keeps requested-pod conditions pending without assembling a pod', async () => {
     writeReviews(fixture, [
-      reviewArtifact({
-        target: {
-          deckId: fixture.deckA,
-          revisionId: fixture.revA1,
-          functionalHash: fixture.hashA1,
-        },
+      revA1Review({
         podConditions: [
           {
             id: 'pod-absent-stifle',
@@ -915,13 +776,7 @@ describe('gauntlet readiness explicit review and evidence (VAL-QUAL-009/010/011)
         ],
       }),
     ]);
-    const result = await run(fixture.dbPath, [
-      'gauntlet',
-      'readiness',
-      '--deck',
-      fixture.deckA,
-      '--json',
-    ]);
+    const result = await run(fixture.dbPath, readinessArgs(fixture.deckA, ['--json']));
     const report = gauntletReadinessReportSchema.parse(JSON.parse(result.out));
     const record = report.decks[0]!;
     expect(record.podConditions[0]?.state).toBe('pending');
@@ -929,11 +784,6 @@ describe('gauntlet readiness explicit review and evidence (VAL-QUAL-009/010/011)
   });
 
   it('exposes precise stale blockers for changed identities (VAL-QUAL-011)', async () => {
-    const target = {
-      deckId: fixture.deckA,
-      revisionId: fixture.revA1,
-      functionalHash: fixture.hashA1,
-    };
     const cases: Array<[string, Partial<GauntletReadinessReview>, string]> = [
       [
         'changed engine build',
@@ -997,14 +847,8 @@ describe('gauntlet readiness explicit review and evidence (VAL-QUAL-009/010/011)
       ],
     ];
     for (const [name, overrides, expectedCode] of cases) {
-      writeReviews(fixture, [reviewArtifact({ target, ...overrides })]);
-      const result = await run(fixture.dbPath, [
-        'gauntlet',
-        'readiness',
-        '--deck',
-        fixture.deckA,
-        '--json',
-      ]);
+      writeReviews(fixture, [revA1Review(overrides)]);
+      const result = await run(fixture.dbPath, readinessArgs(fixture.deckA, ['--json']));
       const report = gauntletReadinessReportSchema.parse(JSON.parse(result.out));
       const record = report.decks[0]!;
       expect(record.status, name).not.toBe('qualified');
@@ -1031,22 +875,8 @@ describe('gauntlet readiness explicit review and evidence (VAL-QUAL-009/010/011)
         ],
       }),
     );
-    writeReviews(fixture, [
-      reviewArtifact({
-        target: {
-          deckId: fixture.deckA,
-          revisionId: fixture.revA1,
-          functionalHash: fixture.hashA1,
-        },
-      }),
-    ]);
-    const result = await run(fixture.dbPath, [
-      'gauntlet',
-      'readiness',
-      '--deck',
-      fixture.deckA,
-      '--json',
-    ]);
+    writeReviews(fixture, [revA1Review()]);
+    const result = await run(fixture.dbPath, readinessArgs(fixture.deckA, ['--json']));
     const report = gauntletReadinessReportSchema.parse(JSON.parse(result.out));
     const record = report.decks[0]!;
     expect(record.blockers.some((blocker) => blocker.code === 'fixture-pending')).toBe(true);
@@ -1054,6 +884,145 @@ describe('gauntlet readiness explicit review and evidence (VAL-QUAL-009/010/011)
       'recorded as failed',
     );
     expect(record.status).toBe('partial');
+  });
+
+  it('classifies terminal grounding from the asserted capability, not win prose', async () => {
+    writeReviews(fixture, [revA1Review()]);
+    // A nonwinning control whose prose mentions a win stays nonterminal.
+    fs.writeFileSync(
+      fixture.evidencePath,
+      JSON.stringify({
+        ...evidenceDocument(),
+        results: [
+          {
+            fixture: ORACLE_FIXTURE,
+            expected: 'stock control (Oracle win: false) unexpectedly used the hook:',
+            status: 'passed',
+            terminal: false,
+            durationMs: 100,
+            reason: null,
+          },
+        ],
+      }),
+    );
+    const control = await run(fixture.dbPath, readinessArgs(fixture.deckA, ['--json']));
+    const controlReport = gauntletReadinessReportSchema.parse(JSON.parse(control.out));
+    expect(controlReport.decks[0]?.status).toBe('partial');
+    expect(
+      controlReport.decks[0]?.blockers.some((blocker) => blocker.code === 'bounded-not-terminal'),
+    ).toBe(true);
+
+    // An actual asserted win with no win wording in the expectation grounds
+    // the terminal route.
+    fs.writeFileSync(
+      fixture.evidencePath,
+      JSON.stringify({
+        ...evidenceDocument(),
+        results: [
+          {
+            fixture: ORACLE_FIXTURE,
+            expected: 'both casts resolved and the consultation line emptied its exiled cards:',
+            status: 'passed',
+            terminal: true,
+            durationMs: 100,
+            reason: null,
+          },
+        ],
+      }),
+    );
+    const asserted = await run(fixture.dbPath, readinessArgs(fixture.deckA, ['--json']));
+    const assertedReport = gauntletReadinessReportSchema.parse(JSON.parse(asserted.out));
+    expect(assertedReport.decks[0]?.status).toBe('qualified');
+    expect(assertedReport.decks[0]?.blockers).toEqual([]);
+
+    // An artifact that records no asserted capability stays unknown.
+    fs.writeFileSync(
+      fixture.evidencePath,
+      JSON.stringify({
+        ...evidenceDocument(),
+        results: [
+          {
+            fixture: ORACLE_FIXTURE,
+            expected: 'both casts resolve and the consultation line wins the table:',
+            status: 'passed',
+            durationMs: 100,
+            reason: null,
+          },
+        ],
+      }),
+    );
+    const unrecorded = await run(fixture.dbPath, readinessArgs(fixture.deckA, ['--json']));
+    const unrecordedReport = gauntletReadinessReportSchema.parse(JSON.parse(unrecorded.out));
+    expect(unrecordedReport.decks[0]?.status).toBe('partial');
+    expect(unrecordedReport.decks[0]?.blockers.some((blocker) => blocker.code === 'unknown')).toBe(
+      true,
+    );
+    expect(
+      unrecordedReport.decks[0]?.blockers.some(
+        (blocker) => blocker.code === 'bounded-not-terminal',
+      ),
+    ).toBe(false);
+    // Restore the shared evidence file for later scenarios.
+    fs.writeFileSync(fixture.evidencePath, JSON.stringify(evidenceDocument()));
+  });
+
+  it('flags a review whose resources identity disagrees with the recorded evidence', async () => {
+    fs.writeFileSync(
+      fixture.evidencePath,
+      JSON.stringify({
+        ...evidenceDocument(),
+        engine: {
+          jarSha256: ENGINE_JAR,
+          buildStamp: ENGINE_BUILD,
+          resourcesSha256: 'y'.repeat(64),
+        },
+      }),
+    );
+    writeReviews(fixture, [revA1Review()]);
+    const result = await run(fixture.dbPath, readinessArgs(fixture.deckA, ['--json']));
+    const report = gauntletReadinessReportSchema.parse(JSON.parse(result.out));
+    const record = report.decks[0]!;
+    expect(record.status).toBe('partial');
+    expect(record.blockers.some((blocker) => blocker.code === 'stale-resources')).toBe(true);
+    expect(record.blockers.find((blocker) => blocker.code === 'stale-resources')?.detail).toContain(
+      'resources identity',
+    );
+    // Restore the shared evidence file for later scenarios.
+    fs.writeFileSync(fixture.evidencePath, JSON.stringify(evidenceDocument()));
+  });
+});
+
+describe('retained review history stays inspectable without vetoing (QUAL-SCR-006)', () => {
+  it('qualifies the applicable review while retained other-revision reviews stay visible', async () => {
+    // Earlier tests in this file mutate the shared evidence file; restore
+    // the baseline real-shape document for this scenario.
+    fs.writeFileSync(fixture.evidencePath, JSON.stringify(evidenceDocument()));
+    writeReviews(fixture, [revA0Review({ reviewId: 'r0-old' }), revA1Review()]);
+    const result = await run(fixture.dbPath, readinessArgs(fixture.deckA, ['--json']));
+    const report = gauntletReadinessReportSchema.parse(JSON.parse(result.out));
+    const record = report.decks[0]!;
+    // The applicable exact-revision review qualifies; retained history does not veto it.
+    expect(record.status).toBe('qualified');
+    expect(record.blockers).toEqual([]);
+    const stale = record.reviews.find((review) => review.reviewId === 'r0-old');
+    expect(stale?.applied).toBe(false);
+    expect(stale?.rejected).toBe(false);
+    expect(stale?.reason ?? '').toContain('rev-a0');
+    expect(stale?.targetRevisionId).toBe(fixture.revA0);
+
+    // Human output keeps the retained entry inspectable too.
+    const human = await run(fixture.dbPath, readinessArgs(fixture.deckA));
+    expect(human.out).toContain('r0-old');
+    expect(human.out).toContain('not applied');
+  });
+
+  it('keeps stale history as the visible reason when no applicable review exists', async () => {
+    writeReviews(fixture, [revA0Review()]);
+    const result = await run(fixture.dbPath, readinessArgs(fixture.deckA, ['--json']));
+    const report = gauntletReadinessReportSchema.parse(JSON.parse(result.out));
+    const record = report.decks[0]!;
+    expect(record.status).toBe('unreviewed');
+    expect(record.blockers.some((blocker) => blocker.code === 'stale-review')).toBe(true);
   });
 });
 

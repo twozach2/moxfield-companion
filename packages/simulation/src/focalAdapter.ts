@@ -78,17 +78,45 @@ function readRecipes(file: string | undefined, arm: FocalArm): Buffer | undefine
   return fs.readFileSync(file);
 }
 
-function runtimeVersion(jar: string, launcher: string, resources: string): string {
-  const buffer = Buffer.allocUnsafe(1024 * 1024);
+/**
+ * Identity of a Forge install's resources tree (`res/`): sha256 over the
+ * canonical sorted relative-path/file-hash pairs. Shared by the focal
+ * adapter's runtime identity and by qualified admission so both bind the
+ * exact same resources bytes.
+ */
+export function resourcesTreeDigest(resourcesDir: string): string {
+  return treeDigest(resourcesDir, Buffer.allocUnsafe(1024 * 1024));
+}
+
+/**
+ * The focal adapter's composite runtime identity for one verified
+ * component set — exactly the string the durable ledger binds in
+ * experiment keys. Shared so admission and the adapter can never derive
+ * two different meanings of "the same runtime".
+ */
+export function focalRuntimeVersion(
+  engineJarSha256: string,
+  launcherSha256: string,
+  resourcesDigest: string,
+): string {
   return `forge-focal-v1:${sha256Hex(
     stableStringify({
-      engine: fileDigest(jar, buffer),
-      launcher: fileDigest(launcher, buffer),
-      resources: treeDigest(resources, buffer),
+      engine: engineJarSha256,
+      launcher: launcherSha256,
+      resources: resourcesDigest,
       opponentProfile: 'Default',
       opponentMonteCarlo: 'off',
     }),
   )}`;
+}
+
+function runtimeVersion(jar: string, launcher: string, resources: string): string {
+  const buffer = Buffer.allocUnsafe(1024 * 1024);
+  return focalRuntimeVersion(
+    fileDigest(jar, buffer),
+    fileDigest(launcher, buffer),
+    treeDigest(resources, buffer),
+  );
 }
 
 /** Require exactly one terminal marker from the selected arm and seat. */

@@ -9,7 +9,7 @@ import {
   deckReadinessRecordSchema,
   GAUNTLET_PILOT_TAXONOMY_VERSION,
 } from '@moxfield-companion/contracts';
-import { computeDeckReadiness, isTerminalFixtureExpectation } from './readiness.js';
+import { computeDeckReadiness } from './readiness.js';
 
 const DECK_ID = 'deck-a';
 const REVISION_ID = 'rev-a1';
@@ -25,6 +25,8 @@ const ENGINE_JAR = 'e'.repeat(64);
 const LAUNCHER = 'l'.repeat(64);
 const RECIPES_DIGEST = 'r'.repeat(64);
 const FIXTURES_DIGEST = 'f'.repeat(64);
+const RESOURCES_DIGEST = 'rs'.repeat(32);
+const ADAPTER_VERSION = 'forge-focal-v1:adapter';
 const DATASET = {
   datasetId: 'combos:spellbook:0f99ee730ec09b3f',
   source: 'spellbook',
@@ -121,6 +123,8 @@ function review(overrides: Partial<GauntletReadinessReview> = {}): GauntletReadi
       engineBuild: ENGINE_BUILD,
       engineJarSha256: ENGINE_JAR,
       launcherSha256: LAUNCHER,
+      resourcesSha256: RESOURCES_DIGEST,
+      adapterVersion: ADAPTER_VERSION,
     },
     recipesDigest: RECIPES_DIGEST,
     fixturesDigest: FIXTURES_DIGEST,
@@ -151,12 +155,19 @@ function loadedEvidence(overrides: Partial<ReadinessEvidenceInput> = {}): Readin
       engineBuild: ENGINE_BUILD,
       engineJarSha256: ENGINE_JAR,
       launcherSha256: LAUNCHER,
+      resourcesSha256: RESOURCES_DIGEST,
       fixturesDigest: FIXTURES_DIGEST,
       recipesDigest: RECIPES_DIGEST,
     },
     fixtures: new Map([
-      [ORACLE_FIXTURE, { status: 'passed', expected: 'the consultation line wins the table:' }],
-      [MANA_FIXTURE, { status: 'passed', expected: 'unexpected mana-loop trace:' }],
+      [
+        ORACLE_FIXTURE,
+        { status: 'passed', expected: 'the consultation line wins the table:', terminal: true },
+      ],
+      [
+        MANA_FIXTURE,
+        { status: 'passed', expected: 'unexpected mana-loop trace:', terminal: false },
+      ],
     ]),
     ...overrides,
   };
@@ -759,6 +770,7 @@ describe('readiness reducer — one-dimension staleness matrix (VAL-QUAL-011)', 
             engineBuild: '2026-01-01 00:00:00',
             engineJarSha256: ENGINE_JAR,
             launcherSha256: LAUNCHER,
+            resourcesSha256: RESOURCES_DIGEST,
             fixturesDigest: FIXTURES_DIGEST,
             recipesDigest: RECIPES_DIGEST,
           },
@@ -881,8 +893,18 @@ describe('readiness reducer — one-dimension staleness matrix (VAL-QUAL-011)', 
     const failed = baseInput({
       evidence: loadedEvidence({
         fixtures: new Map([
-          [ORACLE_FIXTURE, { status: 'failed', expected: 'the consultation line wins the table:' }],
-          [MANA_FIXTURE, { status: 'passed', expected: 'unexpected mana-loop trace:' }],
+          [
+            ORACLE_FIXTURE,
+            {
+              status: 'failed',
+              expected: 'the consultation line wins the table:',
+              terminal: false,
+            },
+          ],
+          [
+            MANA_FIXTURE,
+            { status: 'passed', expected: 'unexpected mana-loop trace:', terminal: false },
+          ],
         ]),
       }),
     });
@@ -895,19 +917,178 @@ describe('readiness reducer — one-dimension staleness matrix (VAL-QUAL-011)', 
   });
 });
 
-describe('terminal-expectation derivation (mirrors the qualification family matrix)', () => {
-  it('reads terminal claims from the expected observation, never the fixture name', () => {
-    expect(
-      isTerminalFixtureExpectation('sixteen native recasts must fund a Forge-credited pod win:'),
-    ).toBe(true);
-    expect(
-      isTerminalFixtureExpectation('the persist route must finish a full-life pod in one turn:'),
-    ).toBe(true);
-    expect(isTerminalFixtureExpectation('unexpected mana-loop trace:')).toBe(false);
-    expect(isTerminalFixtureExpectation('stop with one card left:')).toBe(false);
-    expect(isTerminalFixtureExpectation('resolve one elimination and stop:')).toBe(false);
-    expect(
-      isTerminalFixtureExpectation('stock control (Oracle win: false) unexpectedly used the hook'),
-    ).toBe(true);
+describe('terminal capability comes from the asserted record, not win/draw prose (QUAL-SCR-001)', () => {
+  it('grounds a terminal route on the recorded terminal capability even when prose lacks win words', () => {
+    const record = computeDeckReadiness(
+      baseInput({
+        evidence: loadedEvidence({
+          fixtures: new Map([
+            [
+              ORACLE_FIXTURE,
+              {
+                status: 'passed',
+                expected: 'both casts resolved and the consultation line emptied its exiled cards:',
+                terminal: true,
+              },
+            ],
+          ]),
+        }),
+      }),
+    );
+    expect(record.status).toBe('qualified');
+    expect(record.blockers).toEqual([]);
+  });
+
+  it('keeps a nonwinning control nonterminal even when its prose mentions a win', () => {
+    const input = baseInput({
+      evidence: loadedEvidence({
+        fixtures: new Map([
+          [
+            ORACLE_FIXTURE,
+            {
+              status: 'passed',
+              expected: 'stock control (Oracle win: false) unexpectedly used the hook:',
+              terminal: false,
+            },
+          ],
+        ]),
+      }),
+    });
+    const record = computeDeckReadiness(input);
+    expect(record.status).toBe('partial');
+    expect(codes(input)).toContain('bounded-not-terminal');
+  });
+
+  it('keeps bounded progress nonterminal for a required terminal route', () => {
+    const input = baseInput({
+      evidence: loadedEvidence({
+        fixtures: new Map([
+          [
+            ORACLE_FIXTURE,
+            { status: 'passed', expected: 'draw two extra cards each turn:', terminal: false },
+          ],
+        ]),
+      }),
+    });
+    expect(computeDeckReadiness(input).status).toBe('partial');
+    expect(codes(input)).toContain('bounded-not-terminal');
+  });
+
+  it('treats evidence without an asserted terminal capability as unknown, never a pass', () => {
+    const input = baseInput({
+      evidence: loadedEvidence({
+        fixtures: new Map([
+          [
+            ORACLE_FIXTURE,
+            { status: 'passed', expected: 'the consultation line wins the table:', terminal: null },
+          ],
+        ]),
+      }),
+    });
+    const record = computeDeckReadiness(input);
+    expect(record.status).toBe('partial');
+    expect(record.blockers.some((blocker) => blocker.code === 'bounded-not-terminal')).toBe(false);
+    const unknown = record.blockers.find((blocker) => blocker.code === 'unknown');
+    expect(unknown?.detail).toContain('does not record its asserted terminal capability');
+    expect(unknown?.detail).toContain(ORACLE_FIXTURE);
+  });
+});
+
+describe('retained review history (QUAL-SCR-006)', () => {
+  it('a valid review for another revision stays inspectable without vetoing the applicable review', () => {
+    const staleReason =
+      'review covers revision rev-a0 (hash a0…), not the requested revision rev-a1';
+    const record = computeDeckReadiness(
+      baseInput({
+        reviewApplications: [
+          {
+            artifact: review({
+              reviewId: 'r0',
+              target: { deckId: DECK_ID, revisionId: 'rev-a0', functionalHash: 'a0'.repeat(32) },
+            }),
+            sourceFile: 'r0.json',
+            state: 'stale',
+            reason: staleReason,
+          },
+          { artifact: review(), sourceFile: 'r1.json', state: 'applicable', reason: null },
+        ],
+      }),
+    );
+    // The applicable exact-revision review qualifies; retained history does not veto it.
+    expect(record.status).toBe('qualified');
+    expect(record.blockers).toEqual([]);
+    // Both applications stay inspectable with their precise states.
+    expect(record.reviews.map((entry) => [entry.reviewId, entry.applied, entry.reason])).toEqual([
+      ['r0', false, staleReason],
+      ['r1', true, null],
+    ]);
+  });
+
+  it('keeps stale history as the visible reason a revision is unreviewed', () => {
+    const record = computeDeckReadiness(
+      baseInput({
+        reviewApplications: [
+          {
+            artifact: review({
+              reviewId: 'r0',
+              target: { deckId: DECK_ID, revisionId: 'rev-a0', functionalHash: 'a0'.repeat(32) },
+            }),
+            sourceFile: 'r0.json',
+            state: 'stale',
+            reason: 'review covers revision rev-a0, not the requested revision rev-a1',
+          },
+        ],
+      }),
+    );
+    expect(record.status).toBe('unreviewed');
+    expect(record.blockers.some((blocker) => blocker.code === 'stale-review')).toBe(true);
+    expect(record.reviews[0]?.reason).toContain('rev-a0');
+  });
+});
+
+describe('qualification dependency binding (QUAL-SCR-007)', () => {
+  it('flags a review whose resources identity disagrees with the loaded evidence', () => {
+    const input = baseInput({
+      reviewApplications: [
+        {
+          artifact: review({
+            runtime: {
+              engineVersion: ENGINE_VERSION,
+              engineBuild: ENGINE_BUILD,
+              engineJarSha256: ENGINE_JAR,
+              launcherSha256: LAUNCHER,
+              resourcesSha256: 'x'.repeat(64),
+              adapterVersion: ADAPTER_VERSION,
+            },
+          }),
+          sourceFile: 'r1.json',
+          state: 'applicable',
+          reason: null,
+        },
+      ],
+    });
+    const record = computeDeckReadiness(input);
+    expect(record.status).toBe('partial');
+    expect(codes(input)).toContain('stale-resources');
+    expect(record.blockers.find((blocker) => blocker.code === 'stale-resources')?.detail).toContain(
+      'resources identity',
+    );
+  });
+
+  it('flags evidence recorded on resources other than the reviewed ones', () => {
+    const input = baseInput();
+    input.evidence = loadedEvidence({
+      identity: {
+        engineBuild: ENGINE_BUILD,
+        engineJarSha256: ENGINE_JAR,
+        launcherSha256: LAUNCHER,
+        resourcesSha256: 'y'.repeat(64),
+        fixturesDigest: FIXTURES_DIGEST,
+        recipesDigest: RECIPES_DIGEST,
+      },
+    });
+    const record = computeDeckReadiness(input);
+    expect(record.status).toBe('partial');
+    expect(codes(input)).toContain('stale-resources');
   });
 });

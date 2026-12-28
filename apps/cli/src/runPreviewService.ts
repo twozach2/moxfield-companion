@@ -1,13 +1,14 @@
-import { createHash } from 'node:crypto';
-import fs from 'node:fs';
 import type {
   GauntletCollectionMode,
   GauntletPackManifest,
   GauntletRunPreviewReport,
   GauntletRunPreviewPlanLine,
 } from '@moxfield-companion/contracts';
-import { GAUNTLET_PINNED_ENGINE_BUILD } from '@moxfield-companion/simulation';
-import { resolveEngineLocation, SIMULATION_ADAPTER_VERSION } from '@moxfield-companion/simulation';
+import {
+  GAUNTLET_PINNED_ENGINE_BUILD,
+  resolveEngineLocation,
+  SIMULATION_ADAPTER_VERSION,
+} from '@moxfield-companion/simulation';
 import { nextSeatCycleCount } from '@moxfield-companion/domain';
 import {
   experimentProgress,
@@ -20,7 +21,9 @@ import {
   buildPodContext,
   evaluateDeckCollectionAdmission,
   loadAdmissionInputs,
+  resolveRequestedRuntimeIdentities,
   type PodContext,
+  type RequestedRuntimeIdentities,
 } from './runAdmission.js';
 import type { LoadedRuleset } from './rulesets.js';
 
@@ -61,32 +64,6 @@ export interface RunPreviewRequest {
   /** Exploration fence overrides, evaluated exactly as enqueue would. */
   allowDraft: boolean;
   allowBracketMismatch: boolean;
-}
-
-function sha256File(filePath: string): string | null {
-  try {
-    const hash = createHash('sha256');
-    const buffer = Buffer.allocUnsafe(1024 * 1024);
-    const fd = fs.openSync(filePath, 'r');
-    try {
-      for (let n = fs.readSync(fd, buffer); n > 0; n = fs.readSync(fd, buffer)) {
-        hash.update(buffer.subarray(0, n));
-      }
-    } finally {
-      fs.closeSync(fd);
-    }
-    return hash.digest('hex');
-  } catch {
-    return null;
-  }
-}
-
-function readEngineBuildStamp(home: string): string | null {
-  try {
-    return fs.readFileSync(`${home}/build.txt`, 'utf8').trim();
-  } catch {
-    return null;
-  }
 }
 
 /**
@@ -158,56 +135,44 @@ function buildPlanLines(
 }
 
 /** Runtime identities the preview can verify read-only, plus their warnings. */
-interface PreviewIdentities {
-  engineStamp: string | null;
-  engineBuildMatchesPin: boolean;
-  launcherSha256: string | null;
-  recipesDigest: string | null;
-}
+type PreviewIdentities = RequestedRuntimeIdentities;
 
 /**
  * Resolves the requested runtime identities the same way enqueue later
- * binds them: engine location + build stamp, requested launcher/recipe
- * file digests. Unavailable identities become disclosed warnings, never
- * silent wildcard matches.
+ * binds them: engine location + build stamp + desktop-jar bytes +
+ * resources-tree identity, requested launcher/recipe file digests and the
+ * composite adapter identity. Unavailable identities become disclosed
+ * warnings, never silent wildcard matches; the expensive resources-tree
+ * digest is bound only when a qualified admission will fence on it.
  */
 function resolvePreviewIdentities(
   request: RunPreviewRequest,
   warnings: string[],
-): PreviewIdentities {
+): RequestedRuntimeIdentities {
   const { gauntlet } = request;
-  // Same engine resolution (and the same refusal) the enqueue path hits
-  // through its adapter construction: no FORGE_HOME, no planned run.
-  const engine = resolveEngineLocation({
+  const identities = resolveRequestedRuntimeIdentities({
     forgeHome: gauntlet.forgeHome || undefined,
     forgeJar: gauntlet.forgeJar || undefined,
+    focalArm: request.focalArm,
+    launcherJar: request.launcherJar,
+    recipesFile: request.recipesFile,
+    bindQualifiedIdentities: request.mode === 'qualified',
   });
-  const engineStamp = readEngineBuildStamp(engine.home);
-  const engineBuildMatchesPin =
-    engineStamp !== null && engineStamp === GAUNTLET_PINNED_ENGINE_BUILD;
-  const launcherSha256 =
-    request.focalArm === null || request.launcherJar === null
-      ? null
-      : sha256File(request.launcherJar);
-  const recipesDigest =
-    request.focalArm === 'custom' && request.recipesFile !== null
-      ? sha256File(request.recipesFile)
-      : null;
-  if (engineStamp === null) {
+  if (identities.engineStamp === null) {
     warnings.push(
-      `engine build stamp unreadable at ${engine.home}/build.txt; the pinned-build identity cannot be confirmed from this install`,
+      `engine build stamp unreadable at ${gauntlet.forgeHome ?? '(unconfigured)'}/build.txt; the pinned-build identity cannot be confirmed from this install`,
     );
-  } else if (!engineBuildMatchesPin) {
+  } else if (!identities.engineBuildMatchesPin) {
     warnings.push(
-      `engine build stamp "${engineStamp}" is not the pinned "${GAUNTLET_PINNED_ENGINE_BUILD}"; qualified admission refuses and the focal launcher rejects this install`,
+      `engine build stamp "${identities.engineStamp}" is not the pinned "${GAUNTLET_PINNED_ENGINE_BUILD}"; qualified admission refuses and the focal launcher rejects this install`,
     );
   }
-  if (request.focalArm !== null && launcherSha256 === null) {
+  if (request.focalArm !== null && identities.launcherSha256 === null) {
     warnings.push(
       `requested focal launcher cannot be read: ${request.launcherJar ?? '(none)'}; the launcher identity is unavailable`,
     );
   }
-  return { engineStamp, engineBuildMatchesPin, launcherSha256, recipesDigest };
+  return identities;
 }
 
 /** One deck's preview section: admission under the actual pod plus its estimate. */
@@ -230,6 +195,9 @@ function buildPreviewDeckSection(
     focalArm: request.focalArm,
     requestedLauncherSha256: identities.launcherSha256,
     requestedRecipesDigest: identities.recipesDigest,
+    requestedEngineJarSha256: identities.engineJarSha256,
+    requestedResourcesDigest: identities.resourcesDigest,
+    requestedAdapterVersion: identities.adapterVersion,
     requestedEngineBuildMatchesPin: identities.engineBuildMatchesPin,
   });
   const throughput = measuredThroughput(handle, deckRow.id, request.manifest.packId);
@@ -268,10 +236,10 @@ function buildPreviewPilot(
   const { gauntlet } = request;
   return {
     focalArm: request.focalArm ?? 'default',
-    // The full focal runtime digest (engine + launcher + resource tree) is
-    // bound when the collection enqueues; preview carries the cheap file
-    // identities it can verify read-only instead of hashing the tree.
-    adapterVersion: request.focalArm === null ? SIMULATION_ADAPTER_VERSION : null,
+    // The composite focal runtime identity, derived from the same requested
+    // bytes qualified admission fences on (null when unavailable).
+    adapterVersion:
+      request.focalArm === null ? SIMULATION_ADAPTER_VERSION : identities.adapterVersion,
     pilotProfile:
       request.focalArm === 'stock'
         ? 'focal:stock'

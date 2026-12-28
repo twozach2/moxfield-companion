@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
 import type {
   DeckReadinessRecord,
   GauntletCollectionMode,
@@ -7,9 +9,13 @@ import type {
 } from '@moxfield-companion/contracts';
 import { evaluateRunAdmission, type RunAdmissionDecision } from '@moxfield-companion/analysis';
 import {
+  focalRuntimeVersion,
+  GAUNTLET_PINNED_ENGINE_BUILD,
   loadReadinessEvidence,
   loadReadinessReviewArtifacts,
   readinessEnvironment,
+  resolveEngineLocation,
+  resourcesTreeDigest,
   type LoadedReviewArtifact,
 } from '@moxfield-companion/simulation';
 import {
@@ -133,6 +139,12 @@ export interface CollectionAdmissionOptions {
   focalArm: 'stock' | 'custom' | null;
   requestedLauncherSha256: string | null;
   requestedRecipesDigest: string | null;
+  /** sha256 of the requested engine jar's bytes; null when unavailable. */
+  requestedEngineJarSha256: string | null;
+  /** Identity of the requested install's resources tree; null when unavailable. */
+  requestedResourcesDigest: string | null;
+  /** Requested focal adapter composite; null when unavailable/not focal. */
+  requestedAdapterVersion: string | null;
   /** Whether the requested engine's build stamp matches the pinned build. */
   requestedEngineBuildMatchesPin: boolean;
 }
@@ -158,6 +170,106 @@ export function loadAdmissionInputs(reviewsDir: string, evidencePath: string): A
   return {
     reviewArtifacts: loadReadinessReviewArtifacts(reviewsDir).artifacts,
     evidence: loadReadinessEvidence(evidencePath),
+  };
+}
+
+/** The requested install's runtime identities, resolved once per invocation. */
+export interface RequestedRuntimeIdentities {
+  /** Engine build stamp, or null when unreadable. */
+  engineStamp: string | null;
+  /** Whether the requested engine's build stamp matches the pinned build. */
+  engineBuildMatchesPin: boolean;
+  /** sha256 of the requested engine desktop jar's bytes; null when unreadable. */
+  engineJarSha256: string | null;
+  /** Identity of the requested install's resources tree; null when unreadable. */
+  resourcesDigest: string | null;
+  /** sha256 of the requested focal launcher jar; null when not requested/unreadable. */
+  launcherSha256: string | null;
+  /** sha256 of the requested recipes file; null when not requested/unreadable. */
+  recipesDigest: string | null;
+  /**
+   * The requested focal adapter's composite runtime identity; null when no
+   * focal launcher identity is available or no focal arm is requested.
+   */
+  adapterVersion: string | null;
+}
+
+/** sha256 of a file's bytes, or null when it cannot be read. */
+function fileSha256(filePath: string): string | null {
+  try {
+    const hash = createHash('sha256');
+    hash.update(fs.readFileSync(filePath));
+    return hash.digest('hex');
+  } catch {
+    return null;
+  }
+}
+
+/** The pinned install's build stamp, or null when unreadable. */
+function readBuildStamp(home: string): string | null {
+  try {
+    return fs.readFileSync(`${home}/build.txt`, 'utf8').trim();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Resolves the requested runtime identities exactly as the focal adapter
+ * and the durable ledger later bind them: engine location, build stamp,
+ * desktop-jar bytes, resources-tree identity and (for focal arms) the
+ * launcher/recipe bytes and the composite adapter identity. Unavailable
+ * identities stay null so qualified admission refuses precisely instead
+ * of assuming a match. The resources-tree digest is the expensive one
+ * (every resource file is hashed), so it is bound only when a qualified
+ * admission will actually fence on it.
+ */
+export function resolveRequestedRuntimeIdentities(input: {
+  forgeHome?: string;
+  forgeJar?: string;
+  focalArm: 'stock' | 'custom' | null;
+  launcherJar: string | null;
+  recipesFile: string | null;
+  /** Whether a qualified admission will fence on the requested bytes. */
+  bindQualifiedIdentities: boolean;
+}): RequestedRuntimeIdentities {
+  // Same engine resolution (and the same refusal) the write path hits
+  // through its adapter construction: no FORGE_HOME, no planned run.
+  const engine = resolveEngineLocation({
+    forgeHome: input.forgeHome,
+    forgeJar: input.forgeJar,
+  });
+  const engineStamp = readBuildStamp(engine.home);
+  const engineJarSha256 = input.bindQualifiedIdentities ? fileSha256(engine.jar) : null;
+  let resourcesDigest: string | null = null;
+  if (input.bindQualifiedIdentities) {
+    try {
+      resourcesDigest = resourcesTreeDigest(`${engine.home}/res`);
+    } catch {
+      resourcesDigest = null;
+    }
+  }
+  const launcherSha256 =
+    input.focalArm === null || input.launcherJar === null ? null : fileSha256(input.launcherJar);
+  const recipesDigest =
+    input.focalArm === 'custom' && input.recipesFile !== null
+      ? fileSha256(input.recipesFile)
+      : null;
+  const adapterVersion =
+    input.focalArm === null ||
+    launcherSha256 === null ||
+    engineJarSha256 === null ||
+    resourcesDigest === null
+      ? null
+      : focalRuntimeVersion(engineJarSha256, launcherSha256, resourcesDigest);
+  return {
+    engineStamp,
+    engineBuildMatchesPin: engineStamp !== null && engineStamp === GAUNTLET_PINNED_ENGINE_BUILD,
+    engineJarSha256,
+    resourcesDigest,
+    launcherSha256,
+    recipesDigest,
+    adapterVersion,
   };
 }
 
@@ -193,6 +305,10 @@ export function evaluateDeckCollectionAdmission(
     focalArm: options.focalArm,
     requestedLauncherSha256: options.requestedLauncherSha256,
     requestedRecipesDigest: options.requestedRecipesDigest,
+    requestedEngineJarSha256: options.requestedEngineJarSha256,
+    requestedResourcesDigest: options.requestedResourcesDigest,
+    requestedAdapterVersion: options.requestedAdapterVersion,
+    reviewedEngineJarSha256: inputs.evidence.identity?.engineJarSha256 ?? null,
     requestedEngineBuildMatchesPin: options.requestedEngineBuildMatchesPin,
     mirrorScenarios: pod.mirrorScenarios.get(deckRow.id) ?? [],
     podOpponentMainboards: pod.opponentMainboards,
