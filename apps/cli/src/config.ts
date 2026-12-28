@@ -11,7 +11,6 @@ import {
 export interface CompanionConfig {
   databasePath: string;
   exportDir: string;
-  logLevel: string;
   rulesetId: string;
   rulesetsDir: string;
   gauntlet: GauntletConfig;
@@ -246,13 +245,11 @@ export function loadConfig(dbPathOverride?: string): CompanionConfig {
   const databasePath =
     dbPathOverride?.trim() || (process.env.DATABASE_PATH ?? '').trim() || 'data/companion.sqlite';
   const exportDir = (process.env.EXPORT_DIR ?? '').trim() || 'exports';
-  const logLevel = (process.env.LOG_LEVEL ?? '').trim() || 'info';
   const rulesetId = (process.env.RULESET_ID ?? '').trim() || 'commander-2026-12-14';
   const rulesetsDir = (process.env.RULESETS_DIR ?? '').trim() || 'rulesets';
   return {
     databasePath,
     exportDir,
-    logLevel,
     rulesetId,
     rulesetsDir,
     gauntlet: resolveGauntletConfig(),

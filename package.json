@@ -20,6 +20,7 @@
     "dup:check": "jscpd",
     "complexity:check": "node scripts/complexity-report.mjs",
     "check:todos": "node scripts/check-todo.mjs",
+    "check:flags": "node scripts/check-feature-flags.mjs",
     "knip": "knip",
     "pkgs:check": "manypkg check",
     "docs:generate": "tsx scripts/generate-cli-docs.mjs",

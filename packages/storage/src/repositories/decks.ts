@@ -116,3 +116,12 @@ export function upsertDeckMetadata(
 export function getDeckMetadata(db: DbExecutor, deckId: string): DeckMetadataRow | undefined {
   return db.select().from(deckMetadata).where(eq(deckMetadata.deckId, deckId)).get();
 }
+
+/**
+ * All local metadata rows in one statement (the table is keyed by deck id and
+ * only holds rows for decks that declared metadata); enables set-based
+ * library summaries instead of a `getDeckMetadata` call per deck.
+ */
+export function listDeckMetadata(db: DbExecutor): DeckMetadataRow[] {
+  return db.select().from(deckMetadata).all();
+}
