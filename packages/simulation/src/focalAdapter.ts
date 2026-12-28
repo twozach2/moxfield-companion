@@ -32,6 +32,15 @@ const MAX_OUTPUT_BYTES = 2 * 1024 * 1024;
 const MAX_RECIPES_BYTES = 16 * 1024;
 const ENTRY = 'companion.forgepilot.PilotMatch';
 
+/**
+ * The pinned candidate engine the focal launcher requires (mission-approved
+ * Forge 2.0.17-SNAPSHOT-12.27; the 12.17 pin this replaces survives only as
+ * history in ADR-0008 and phase-0 findings). Readiness binds reviews and
+ * evidence against these constants; the adapter refuses any other build.
+ */
+export const GAUNTLET_PINNED_ENGINE_VERSION = '2.0.17-SNAPSHOT';
+export const GAUNTLET_PINNED_ENGINE_BUILD = '2026-12-27 18:13:59';
+
 function fileDigest(file: string, buffer: Buffer): string {
   const hash = createHash('sha256');
   const fd = fs.openSync(file, 'r');
@@ -171,8 +180,9 @@ export class ForgeFocalAdapter implements SimulationEngineAdapter {
     const resources = path.join(home, 'res');
     try {
       if (
-        jarVersion !== '2.0.17-SNAPSHOT' ||
-        fs.readFileSync(path.join(home, 'build.txt'), 'utf8').trim() !== '2026-12-27 18:13:59'
+        jarVersion !== GAUNTLET_PINNED_ENGINE_VERSION ||
+        fs.readFileSync(path.join(home, 'build.txt'), 'utf8').trim() !==
+          GAUNTLET_PINNED_ENGINE_BUILD
       ) {
         throw invalidInput(
           'the focal launcher requires the pinned Forge 2.0.17-SNAPSHOT-12.27 build',

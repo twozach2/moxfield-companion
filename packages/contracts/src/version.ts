@@ -32,6 +32,16 @@ export const GAUNTLET_STATUS_REPORT_VERSION = 2;
  * at 1.
  */
 export const GAUNTLET_STANDINGS_REPORT_VERSION = 2;
+/**
+ * Version of the `gauntlet readiness` report's observable wire format.
+ * New report; strict consumers parse it from version 1.
+ */
+export const GAUNTLET_READINESS_REPORT_VERSION = 1;
+/**
+ * Version of the local readiness review-artifact contract (the artifact's
+ * own `schemaVersion` field, independent of the report wire format).
+ */
+export const GAUNTLET_READINESS_REVIEW_SCHEMA_VERSION = 1;
 export const LIBRARY_EXPORT_KIND = 'moxfield-companion/library';
 /** Version of the audit engine's observable behavior (PLAN.md §10.2). */
 export const AUDIT_ENGINE_VERSION = '1';

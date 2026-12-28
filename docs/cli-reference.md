@@ -210,6 +210,19 @@ Options:
 
 - `--json` — machine-readable report on stdout
 
+### `companion gauntlet readiness`
+
+Read-only readiness for an exact deck revision or every deck: rich local candidates,
+explicit strategy/candidate review, real fixture evidence, identity staleness and pod
+conditions. Never starts the engine, contacts providers, enqueues, or reviews anything
+
+Options:
+
+- `--deck <id>` — deck id (or external id) to inspect; selects its current revision
+- `--revision <id>` — exact revision id to inspect (requires --deck; must own it)
+- `--all` — inspect every deck at its current revision (deterministic order)
+- `--json` — machine-readable report on stdout
+
 ### `companion gauntlet compare`
 
 Compare focal results from two experiments over the same planned allocation

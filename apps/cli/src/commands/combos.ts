@@ -19,7 +19,6 @@ import {
   matchComboRecipes,
   notFound,
   providerBlocked,
-  type ComboDeckSnapshot,
   type ComboMatch,
 } from '@moxfield-companion/domain';
 import {
@@ -33,6 +32,7 @@ import {
 } from '@moxfield-companion/providers';
 import {
   candidateComboVariantIds,
+  buildDeckSurface,
   catalogStatus,
   closeDatabase,
   comboDatasetStatus,
@@ -234,72 +234,12 @@ function registerCombosStatus(program: Command, combos: Command): void {
     );
 }
 
-interface DeckSurface {
-  commanderOracleIds: string[];
-  mainboardCount: number;
-  commanderCount: number;
-  unresolvedSlotCount: number;
-  unresolvedCommanderCount: number;
-  unresolvedNames: string[];
-  snapshot: ComboDeckSnapshot;
-}
-
 /**
- * Deck surface via the same query-time catalog resolution audits use
- * (deck_cards.oracle_id is stored null by the sync ingest path by design —
- * c5667d2 — so resolution must happen here, not from the column).
+ * Deck surface via the shared storage projection (query-time catalog
+ * resolution; deck_cards.oracle_id is stored null by the sync ingest path
+ * by design — c5667d2 — so resolution must happen here, not from the
+ * column).
  */
-function buildDeckSurface(rows: DeckCardRow[], resolved: ResolvedCatalogCard[]): DeckSurface {
-  const commanderOracleIds: string[] = [];
-  const unresolvedNames: string[] = [];
-  let unresolvedSlotCount = 0;
-  let unresolvedCommanderCount = 0;
-  let mainboardCount = 0;
-  const cardQuantities = new Map<string, number>();
-  for (let index = 0; index < rows.length; index += 1) {
-    const card = rows[index];
-    const catalog = resolved[index];
-    if (
-      card === undefined ||
-      catalog === undefined ||
-      catalog.status !== 'resolved' ||
-      catalog.oracleId === null
-    ) {
-      unresolvedSlotCount += 1;
-      unresolvedNames.push(card?.canonicalName ?? card?.rawName ?? '(unknown)');
-      if (card?.board === 'commanders') {
-        unresolvedCommanderCount += 1;
-      }
-      continue;
-    }
-    if (card.board === 'commanders') {
-      commanderOracleIds.push(catalog.oracleId);
-    } else if (card.board === 'mainboard') {
-      mainboardCount += 1;
-    } else {
-      continue;
-    }
-    cardQuantities.set(
-      catalog.oracleId,
-      (cardQuantities.get(catalog.oracleId) ?? 0) + card.quantity,
-    );
-  }
-  return {
-    commanderOracleIds,
-    mainboardCount,
-    commanderCount: commanderOracleIds.length,
-    unresolvedSlotCount,
-    unresolvedCommanderCount,
-    unresolvedNames,
-    snapshot: {
-      commanders: commanderOracleIds,
-      cards: cardQuantities,
-      unresolvedSlotCount,
-      unresolvedNames,
-    },
-  };
-}
-
 function matchToContract(
   match: ComboMatch,
   variantCount: number,

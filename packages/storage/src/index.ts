@@ -14,3 +14,5 @@ export * from './catalog/import.js';
 export * from './catalog/resolve.js';
 export * from './combos/import.js';
 export * from './combos/query.js';
+export * from './combos/candidates.js';
+export * from './combos/surface.js';

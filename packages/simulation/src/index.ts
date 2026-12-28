@@ -8,3 +8,4 @@ export * from './benchmark.js';
 export * from './experimentWorker.js';
 
 export * from './deckSource.js';
+export * from './readinessService.js';
