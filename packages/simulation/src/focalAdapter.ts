@@ -18,6 +18,7 @@ import {
   type RunBatchRequest,
   type SimulationEngineAdapter,
 } from './adapter.js';
+import { linkDirectory } from './dirLink.js';
 import type { EngineLocation } from './engineLocator.js';
 
 export type FocalArm = 'stock' | 'custom';
@@ -279,7 +280,8 @@ export class ForgeFocalAdapter implements SimulationEngineAdapter {
     try {
       const home = path.join(scratch, 'home');
       fs.mkdirSync(home);
-      fs.symlinkSync(path.join(runtime, 'res'), path.join(scratch, 'res'), 'dir');
+      // Directory symlinks need privileges on Windows; junctions do not.
+      linkDirectory(path.join(runtime, 'res'), path.join(scratch, 'res'));
       const args = [
         '-Djava.awt.headless=true',
         `-Duser.home=${home}`,

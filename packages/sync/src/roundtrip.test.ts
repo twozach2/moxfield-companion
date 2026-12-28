@@ -3,23 +3,37 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { DatabaseHandle } from '@moxfield-companion/storage';
-import { getDeckMetadata, getRevisionCards, openDatabase } from '@moxfield-companion/storage';
+import {
+  closeDatabase,
+  getDeckMetadata,
+  getRevisionCards,
+  openDatabase,
+} from '@moxfield-companion/storage';
 import { buildLibraryExport } from './exportService.js';
 import { runExportImport, runManifestImport } from './importRunner.js';
 
 const FIXTURE_DIR = path.resolve(import.meta.dirname, '../../../fixtures/synthetic');
 
 const tempDirs: string[] = [];
+// SQLite keeps the database file locked on Windows until every handle is
+// closed, so cleanup must close handles before deleting scratch files.
+const openHandles: DatabaseHandle[] = [];
 
 function makeDb(): DatabaseHandle {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mfc-roundtrip-'));
   tempDirs.push(dir);
-  return openDatabase(path.join(dir, 'test.sqlite'));
+  const handle = openDatabase(path.join(dir, 'test.sqlite'));
+  openHandles.push(handle);
+  return handle;
 }
 
 afterEach(() => {
+  for (const handle of openHandles.splice(0)) {
+    closeDatabase(handle);
+  }
   for (const dir of tempDirs.splice(0)) {
     fs.rmSync(dir, { recursive: true, force: true });
+    expect(fs.existsSync(dir)).toBe(false);
   }
 });
 

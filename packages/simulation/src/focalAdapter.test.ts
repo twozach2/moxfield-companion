@@ -491,6 +491,11 @@ describe('Forge focal launcher', () => {
         expect(args.filter((arg) => arg === '-c' || arg === '-S')).toEqual([]);
         expect(args.slice(-7, -4)).toEqual(['custom', '3', path.join(root, 'a.dck')]);
         expect(fs.readFileSync(args.at(-1)!, 'utf8')).toBe('original recipes');
+        // The scratch res link resolves to the frozen runtime resources.
+        expect(
+          fs.readFileSync(path.join(options.cwd, 'res', 'cardsfolder', 'sample'), 'utf8'),
+        ).toBe('engine resource');
+        expect(fs.lstatSync(path.join(options.cwd, 'res')).isSymbolicLink()).toBe(true);
         return Object.assign(child, {
           kill: vi.fn(() => {
             child.emit('close', null);
@@ -532,7 +537,11 @@ describe('Forge focal launcher', () => {
       for (const exit of ['success', 'failure', 'watchdog'] as const) {
         const result = adapter.runBatch(request);
         const call = spawnFn.mock.results.at(-1);
-        if (call?.type !== 'return') throw new Error('focal child was not started');
+        if (call?.type !== 'return') {
+          // Surface the batch failure here instead of as an unhandled rejection.
+          await result.catch(() => undefined);
+          throw new Error('focal child was not started');
+        }
         const child = call.value;
         child.stdout.write(`${terminal()}\n`);
         if (exit === 'watchdog') await vi.advanceTimersByTimeAsync(300);
@@ -542,6 +551,14 @@ describe('Forge focal launcher', () => {
         expect(batch.slotWatchdogExpired).toBe(exit === 'watchdog');
       }
       expect(new Set(spawned.map(({ cwd }) => cwd)).size).toBe(3);
+      // Scratch cleanup removed the per-game res links, not the frozen
+      // runtime resources they pointed at.
+      const firstArgs = spawned[0]?.args;
+      if (!firstArgs) throw new Error('focal child was not started');
+      const runtimeDir = path.dirname(
+        firstArgs[firstArgs.indexOf('-cp') + 1]!.split(path.delimiter)[0]!,
+      );
+      expect(fs.existsSync(path.join(runtimeDir, 'res', 'cardsfolder', 'sample'))).toBe(true);
       for (const { cwd, env } of spawned) {
         expect(env.HOME).toBe(path.join(cwd, 'home'));
         expect(Object.keys(env).sort()).toEqual([
