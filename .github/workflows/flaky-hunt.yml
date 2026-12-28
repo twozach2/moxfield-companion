@@ -1,0 +1,31 @@
+name: Flaky hunt
+
+# The suite is deterministic by policy (AGENTS.md: no sleeps, no ordering
+# assumptions). This job runs it repeatedly on a schedule; any divergence
+# between runs means a test is unstable and must be fixed, not retried.
+on:
+  schedule:
+    - cron: '0 4 * * 1'
+  workflow_dispatch:
+
+jobs:
+  repeat:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+
+      - name: Run the suite three times
+        run: |
+          pnpm test
+          pnpm test
+          pnpm test

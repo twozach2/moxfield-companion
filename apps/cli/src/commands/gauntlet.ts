@@ -105,7 +105,7 @@ function listPackManifests(
   return results;
 }
 
-export function formatGauntletDoctorReport(report: GauntletDoctorReport): string {
+function formatGauntletDoctorReport(report: GauntletDoctorReport): string {
   const lines: string[] = [
     `Gauntlet doctor — engine ${report.engine.probe}${report.engine.build ? ` (${report.engine.build})` : ''}`,
   ];
