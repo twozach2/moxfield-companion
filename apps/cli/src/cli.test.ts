@@ -22,8 +22,10 @@ import {
   claimNextBatch,
   closeDatabase,
   completeBatch,
+  deckRevisions,
   ensureExperimentSlots,
   findOrCreateExperiment,
+  gauntletExperiments,
   insertGauntletRun,
   insertGauntletTrial,
   listBenchmarkScenarios,
@@ -984,6 +986,11 @@ describe('companion CLI (end-to-end, in-process)', () => {
       expect(json.exitCode).toBe(0);
       expect(json.err).toBe('');
       const report = gauntletEvidenceReportSchema.parse(JSON.parse(json.out));
+      // The coverage/provenance extension is a deliberate report-specific
+      // wire change: the evidence report is version 2 while other reports
+      // stay at the shared version 1.
+      expect(report.schemaVersion).toBe(2);
+      expect(typeof report.currentRevisionId).toBe('string');
       expect(report.tallies).toHaveLength(2);
       const certified = report.tallies.find((tally) => tally.evidenceClass === 'certified');
       expect(certified).toMatchObject({
@@ -993,6 +1000,34 @@ describe('companion CLI (end-to-end, in-process)', () => {
         draws: 1,
         timeouts: 1,
         errors: 3,
+        // Natural denominator and rate: K = 4, W/K = 0.25. Bounds stay
+        // explicitly unavailable on pooled tallies.
+        naturalCompletions: 4,
+        observedWinRate: 0.25,
+        plannedAllocation: null,
+        missingOutcomeBounds: null,
+        unit: 'focal-trials',
+        // Tested provenance rides on the partition; durable slots carry
+        // the experiment's pilot era, legacy runs predate pilot columns.
+        packId: 'pack-accounting',
+        focalRevisionId: report.currentRevisionId,
+        focalFunctionalHash: 'b'.repeat(64),
+        engineBuild: 'test-engine',
+        adapterVersion: '1',
+        pilotProfile: 'default',
+        pilotMc: 'off',
+      });
+      const historical = report.tallies.find((tally) => tally.evidenceClass === 'historical_pilot');
+      expect(historical).toMatchObject({
+        games: 4,
+        wins: 0,
+        losses: 1,
+        draws: 0,
+        timeouts: 1,
+        errors: 2,
+        naturalCompletions: 1,
+        observedWinRate: 0,
+        scheduleVersion: null,
       });
       const emberCertified = report.matchups.find(
         (matchup) =>
@@ -1026,9 +1061,308 @@ describe('companion CLI (end-to-end, in-process)', () => {
         errors: 3,
         unit: 'opponent-seat-exposures',
       });
+      // The experiment's planned-versus-natural coverage: 10 planned
+      // slots, 4 natural (0.25 observed), censoring/errors/pending kept
+      // out of the denominator, bounds 0.1–0.7 as sensitivity bounds.
+      expect(report.experiments).toHaveLength(1);
+      const coverage = report.experiments[0]?.coverage;
+      expect(coverage?.totals).toMatchObject({
+        planned: 10,
+        wins: 1,
+        losses: 2,
+        draws: 1,
+        timeouts: 1,
+        errors: 3,
+        failed: 0,
+        pending: 2,
+        leased: 0,
+        absentRows: 0,
+        missingOutcomes: 6,
+        naturalCompletions: 4,
+        observedWinRate: 0.25,
+        missingOutcomeBounds: { lower: 0.1, upper: 0.7 },
+        unit: 'planned-slots',
+      });
+      expect(coverage?.scenarios).toHaveLength(1);
+      // Scenario and seat coverages sum to the totals.
+      const scenario = coverage?.scenarios[0];
+      expect(scenario?.coverage.planned).toBe(10);
+      expect(scenario?.seats.reduce((sum, seat) => sum + seat.coverage.planned, 0)).toBe(10);
+      expect(scenario?.seats.reduce((sum, seat) => sum + seat.coverage.naturalCompletions, 0)).toBe(
+        4,
+      );
       const human = await run(dbPath, ['gauntlet', 'evidence', focalId]);
       expect(human.out).toContain('opponent-seat exposures');
       expect(human.out).toContain('16 exposures');
+      expect(human.out).toContain('of 4 natural of 10 planned');
+      expect(human.out).toContain('bounds 10.0%–70.0% (sensitivity, not confidence)');
+      expect(human.out).toContain('absent rows 0 · missing natural outcomes 6');
+      expect(human.out).toContain('NOTE: timeouts combine adapter-watchdog and engine-clock');
+    });
+
+    it('finds target experiments hidden behind 51 unrelated higher-priority experiments', async () => {
+      // VAL-ACC-008: deck scoping happens before the global pagination
+      // limit, paused/canceled work stays visible, and ordering is
+      // deterministic under tied priorities and reversed insertion.
+      const { dbPath, opponentIds } = await seedAccountingFixture('mfc-cli-scoped-');
+      const targetDeckId = opponentIds[1];
+      if (targetDeckId === undefined) throw new Error('fixture decks missing');
+      const handle = openDatabase(dbPath);
+      try {
+        const insertExperiment = (id: string, status: string): void => {
+          handle.db
+            .insert(gauntletExperiments)
+            .values({
+              id,
+              packId: 'pack-accounting',
+              packDigest: 'a'.repeat(64),
+              focalDeckId: targetDeckId,
+              focalRevisionId: null,
+              focalFunctionalHash: 'd'.repeat(64),
+              engineBuild: 'test-engine',
+              engineHome: '/fake',
+              seatPolicy: SEAT_POLICY,
+              timeLimitPerGameMs: 120_000,
+              rulesProfileJson: '{}',
+              adapterVersion: '1',
+              pilotProfile: 'default',
+              pilotMc: 'off',
+              experimentKey: `key-${id}`,
+              targetGamesPerArchetype: 10,
+              priority: 0,
+              status,
+              // Tied priority and timestamp: only a deterministic id
+              // tiebreak gives a stable order regardless of insertion.
+              createdAt: NOW,
+              updatedAt: NOW,
+            })
+            .run();
+        };
+        // Larger id first: reversed insertion must not change the order.
+        insertExperiment('cli-target-b', 'canceled');
+        insertExperiment('cli-target-a', 'paused');
+        for (let index = 0; index < 51; index++) {
+          handle.db
+            .insert(gauntletExperiments)
+            .values({
+              id: `cli-unrelated-${String(index).padStart(2, '0')}`,
+              packId: 'pack-accounting',
+              packDigest: 'a'.repeat(64),
+              focalDeckId: null,
+              focalRevisionId: null,
+              focalFunctionalHash: 'd'.repeat(64),
+              engineBuild: 'test-engine',
+              engineHome: '/fake',
+              seatPolicy: SEAT_POLICY,
+              timeLimitPerGameMs: 120_000,
+              rulesProfileJson: '{}',
+              adapterVersion: '1',
+              pilotProfile: 'default',
+              pilotMc: 'off',
+              experimentKey: `key-unrelated-${String(index).padStart(2, '0')}`,
+              targetGamesPerArchetype: 10,
+              priority: 500 + index,
+              status: 'active',
+              createdAt: NOW,
+              updatedAt: NOW,
+            })
+            .run();
+        }
+        // Materialize the canceled experiment's planned work: all ten
+        // slots are pending rows. The paused experiment gets no rows at
+        // all: its planned slots stay absent rows.
+        const targets = handle.db.select().from(gauntletExperiments).all();
+        const paused = targets.find((row) => row.id === 'cli-target-a');
+        const canceled = targets.find((row) => row.id === 'cli-target-b');
+        if (paused === undefined || canceled === undefined) throw new Error('targets missing');
+        ensureExperimentSlots(
+          handle.db,
+          canceled,
+          listBenchmarkScenarios(handle.db, 'pack-accounting'),
+          NOW,
+        );
+      } finally {
+        closeDatabase(handle);
+      }
+      const json = await run(dbPath, ['gauntlet', 'evidence', targetDeckId, '--json']);
+      expect(json.exitCode).toBe(0);
+      expect(json.err).toBe('');
+      const report = gauntletEvidenceReportSchema.parse(JSON.parse(json.out));
+      // Both target experiments are present, deterministically ordered,
+      // with their own correct work; unrelated experiments are excluded.
+      expect(report.experiments.map((experiment) => experiment.experimentId)).toEqual([
+        'cli-target-a',
+        'cli-target-b',
+      ]);
+      expect(report.experiments.map((experiment) => experiment.status)).toEqual([
+        'paused',
+        'canceled',
+      ]);
+      const pausedCoverage = report.experiments[0]?.coverage?.totals;
+      // Zero materialized rows: everything is absent rows, not zeros of a
+      // manufactured denominator; the bounds still span the allocation.
+      expect(pausedCoverage).toMatchObject({
+        planned: 10,
+        absentRows: 10,
+        missingOutcomes: 10,
+        pending: 0,
+        naturalCompletions: 0,
+        observedWinRate: null,
+        missingOutcomeBounds: { lower: 0, upper: 1 },
+      });
+      const canceledCoverage = report.experiments[1]?.coverage?.totals;
+      // Pending-only work: null observed rate, full sensitivity bounds.
+      expect(canceledCoverage).toMatchObject({
+        planned: 10,
+        pending: 10,
+        absentRows: 0,
+        naturalCompletions: 0,
+        observedWinRate: null,
+        missingOutcomeBounds: { lower: 0, upper: 1 },
+      });
+      // Direct status resolves either target id without any list.
+      for (const targetId of ['cli-target-a', 'cli-target-b']) {
+        const statusJson = await run(dbPath, ['gauntlet', 'status', targetId, '--json']);
+        expect(statusJson.exitCode).toBe(0);
+        const statusReport = gauntletStatusDetailReportSchema.parse(JSON.parse(statusJson.out));
+        expect(statusReport.experimentId).toBe(targetId);
+      }
+    });
+
+    it('read reports leave every source row byte-identical', async () => {
+      // VAL-ACC-007: reports never rewrite source outcomes, snapshots or
+      // keys. The legacy classification backfill is pre-materialized here
+      // so the strictest possible before/after comparison is all-zeros.
+      const { dbPath, focalId, experimentId } = await seedAccountingFixture('mfc-cli-readonly-');
+      const handle = openDatabase(dbPath);
+      const snapshot = (): string => {
+        const tables = [
+          'gauntlet_trials',
+          'gauntlet_runs',
+          'gauntlet_experiment_slots',
+          'gauntlet_experiments',
+          'gauntlet_batch_leases',
+        ];
+        return JSON.stringify(
+          tables.map((table) => ({
+            table,
+            rows: handle.sqlite.prepare(`SELECT * FROM ${table} ORDER BY id`).all(),
+          })),
+        );
+      };
+      try {
+        // Pre-apply the documented legacy classification (idempotent
+        // flagging) so the read path has nothing left to write.
+        handle.sqlite
+          .prepare(
+            "UPDATE gauntlet_trials SET quality_flags = 'legacy_pilot' WHERE quality_flags IS NULL AND schedule_version IS NULL",
+          )
+          .run();
+        handle.sqlite
+          .prepare(
+            "UPDATE gauntlet_runs SET evidence_class = 'historical_pilot' WHERE evidence_class IS NULL AND experiment_key IS NULL",
+          )
+          .run();
+        const before = snapshot();
+        expect(before).toContain('historical_pilot');
+        const evidence = await run(dbPath, ['gauntlet', 'evidence', focalId]);
+        expect(evidence.exitCode).toBe(0);
+        const status = await run(dbPath, ['gauntlet', 'status', experimentId]);
+        expect(status.exitCode).toBe(0);
+        const standings = await run(dbPath, ['gauntlet', 'standings']);
+        expect(standings.exitCode).toBe(0);
+        expect(snapshot()).toBe(before);
+      } finally {
+        closeDatabase(handle);
+      }
+    });
+
+    it('surfaces tested-versus-current revisions and cosmetic fencing', async () => {
+      const { dbPath, focalId } = await seedAccountingFixture('mfc-cli-revisions-');
+      const handle = openDatabase(dbPath);
+      try {
+        const focal = listDecks(handle.db).find((deck) => deck.id === focalId);
+        if (focal?.currentRevisionId === undefined || focal.currentRevisionId === null) {
+          throw new Error('fixture deck missing its current revision');
+        }
+        // An older exact revision with the SAME functional hash: a
+        // cosmetic revision change. Its evidence must stay its own tested
+        // partition, labeled by the tested revision, never current cards.
+        handle.db
+          .insert(deckRevisions)
+          .values({
+            id: 'rev-older',
+            deckId: focalId,
+            contentHash: 'content-older',
+            functionalHash: 'b'.repeat(64),
+            printingHash: 'printing-older',
+            sourceUpdatedAt: null,
+            observedAt: NOW,
+            normalizationVersion: 'test-v1',
+            rawRef: null,
+            completeness: 'complete',
+          })
+          .run();
+        const legacyRun = insertGauntletRun(handle.db, {
+          packId: 'pack-accounting',
+          focalDeckId: focalId,
+          focalRevisionId: 'rev-older',
+          focalFunctionalHash: 'b'.repeat(64),
+          requestedGamesPerArchetype: 4,
+          configDigest: 'older-digest',
+          engineBuild: 'test-engine',
+          engineHome: '/fake',
+          rulesProfile: {},
+          seatPolicy: 'balanced-24-v1',
+          timeLimitPerGameMs: 120_000,
+          startedAt: NOW,
+        });
+        insertGauntletTrial(handle.db, {
+          runId: legacyRun.id,
+          scenarioId: 'pack-accounting:mixed',
+          trialIndex: 0,
+          seats: [
+            { seat: 1, deckId: focalId, revisionId: 'rev-older', functionalHash: 'b'.repeat(64) },
+            { seat: 2, deckId: 'opp-x', revisionId: 'rev-opp-x', functionalHash: 'c'.repeat(64) },
+            { seat: 3, deckId: 'opp-y', revisionId: 'rev-opp-y', functionalHash: 'c'.repeat(64) },
+            { seat: 4, deckId: 'opp-z', revisionId: 'rev-opp-z', functionalHash: 'c'.repeat(64) },
+          ],
+          outcome: 'win',
+          focalOutcome: null,
+          winnerSeat: 1,
+          turns: 12,
+          durationMs: 30_000,
+          qualityFlags: 'legacy_pilot',
+          startedAt: NOW,
+          finishedAt: NOW,
+          message: null,
+        });
+      } finally {
+        closeDatabase(handle);
+      }
+      const json = await run(dbPath, ['gauntlet', 'evidence', focalId, '--json']);
+      expect(json.exitCode).toBe(0);
+      const report = gauntletEvidenceReportSchema.parse(JSON.parse(json.out));
+      // Three tested partitions: certified slots, the fixture's legacy
+      // trials, and the older cosmetic revision's trial.
+      expect(report.tallies).toHaveLength(3);
+      const older = report.tallies.find((tally) => tally.focalRevisionId === 'rev-older');
+      expect(older).toMatchObject({
+        games: 1,
+        wins: 1,
+        focalFunctionalHash: 'b'.repeat(64),
+      });
+      expect(report.warnings.some((warning) => warning.includes('rev-old'))).toBe(true);
+      expect(
+        report.warnings.some((warning) =>
+          warning.includes('differ by exact revision (cosmetic revision change)'),
+        ),
+      ).toBe(true);
+      expect(
+        report.warnings.some((warning) =>
+          warning.includes('labeled by the revision that was actually tested'),
+        ),
+      ).toBe(true);
     });
 
     it('reports focal-perspective progress and rejects unknown selectors', async () => {
@@ -1171,10 +1505,15 @@ describe('companion CLI (end-to-end, in-process)', () => {
       });
       const evidenceHuman = await run(dbPath, ['gauntlet', 'evidence', 'sunfall-vanguard']);
       expect(evidenceHuman.exitCode).toBe(0);
-      // No played games yet: no tally line appears and the experiment's
-      // remaining work is exposed honestly.
-      expect(evidenceHuman.out).not.toContain('W/');
+      // No played games yet: no tally line appears, and the pending-only
+      // coverage shows zero natural completions with a null observed rate
+      // and full bounds — never an invented win or loss.
+      expect(evidenceHuman.out).not.toContain('of natural —');
       expect(evidenceHuman.out).toContain('0 resolved, 4 pending');
+      expect(evidenceHuman.out).toContain(
+        'coverage: 0W/0L/0D of 0 natural of 4 planned — n/a observed',
+      );
+      expect(evidenceHuman.out).toContain('absent rows 0 · missing natural outcomes 4');
     });
   });
 });

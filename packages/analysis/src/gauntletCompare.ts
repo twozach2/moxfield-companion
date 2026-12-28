@@ -10,6 +10,7 @@ import {
   TRIAL_BALANCED_24_SEAT_POLICY,
   trialBalanced24SeatOrder,
 } from '@moxfield-companion/domain';
+import { classifySlotRecord } from './experimentCoverage.js';
 
 interface ComparisonExperiment {
   id: string;
@@ -76,25 +77,6 @@ function emptyCounts(planned: number) {
 }
 
 type Counts = ReturnType<typeof emptyCounts>;
-type SlotClass = Exclude<keyof Counts, 'planned' | 'missing'>;
-
-function slotClass(slot: ComparisonSlot): SlotClass {
-  switch (slot.state) {
-    case 'pending':
-    case 'leased':
-    case 'failed':
-      return slot.state;
-    case 'resolved':
-      if (slot.endReason === 'engine_clock' || slot.focalOutcome === 'timeout') return 'timeouts';
-      if (slot.endReason !== 'natural') return 'errors';
-      if (slot.focalOutcome === 'win') return 'wins';
-      if (slot.focalOutcome === 'loss') return 'losses';
-      if (slot.focalOutcome === 'draw') return 'draws';
-      return 'errors';
-    default:
-      throw incompleteData('unrecognized experiment slot state');
-  }
-}
 
 function coverage(counts: Counts): GauntletComparisonCoverage {
   const naturalCompletions = counts.wins + counts.losses + counts.draws;
@@ -147,7 +129,7 @@ function summarizeArm(
     ) {
       throw incompleteData('recorded seat order does not match the planned schedule');
     }
-    const result = slotClass(slot);
+    const result = classifySlotRecord(slot);
     for (const counts of [total, scenario.counts, seat]) {
       counts[result] += 1;
       counts.missing -= 1;

@@ -167,7 +167,32 @@ export function listExperiments(db: DbExecutor, limit = 50): GauntletExperimentR
   return db
     .select()
     .from(gauntletExperiments)
-    .orderBy(sql`${gauntletExperiments.priority} DESC, ${gauntletExperiments.createdAt} ASC`)
+    .orderBy(
+      sql`${gauntletExperiments.priority} DESC, ${gauntletExperiments.createdAt} ASC, ${gauntletExperiments.id} ASC`,
+    )
+    .limit(limit)
+    .all();
+}
+
+/**
+ * One deck's experiments, scoped in SQL BEFORE the limit so a deck's work
+ * is never lost behind the global experiment pagination (assertion
+ * VAL-ACC-008). Every status is included: paused/canceled experiments are
+ * recorded work and provenance, not invisible. Ordering is deterministic
+ * even for tied priorities and identical timestamps (id tiebreak).
+ */
+export function listExperimentsForDeck(
+  db: DbExecutor,
+  focalDeckId: string,
+  limit = 50,
+): GauntletExperimentRow[] {
+  return db
+    .select()
+    .from(gauntletExperiments)
+    .where(eq(gauntletExperiments.focalDeckId, focalDeckId))
+    .orderBy(
+      sql`${gauntletExperiments.priority} DESC, ${gauntletExperiments.createdAt} ASC, ${gauntletExperiments.id} ASC`,
+    )
     .limit(limit)
     .all();
 }
@@ -724,19 +749,37 @@ export function listExperimentComparisonSlots(
  * scenario definition (role 0 = focal, role r = scenario opponent r-1)
  * and the slot's recorded seat order; provenance columns mirror the
  * gauntlet_trials shape so the reporting layer can union both streams
- * without ever merging incompatible evidence. */
+ * without ever merging incompatible evidence. Tested revision/hash,
+ * pack/runtime/pilot identity and the recorded end reason travel with
+ * each row so watchdog-versus-engine-clock censoring stays inspectable
+ * outside storage. */
 export interface GauntletSlotJoin {
   slotId: string;
+  scenarioId: string;
   packId: string;
+  packDigest: string;
   focalDeckId: string | null;
+  /** Exact tested focal revision of the owning experiment. */
+  focalRevisionId: string | null;
+  focalFunctionalHash: string;
   seatsJson: string;
   outcome: string;
   focalOutcome: string | null;
   focalSeat: number | null;
   scheduleVersion: string | null;
+  /**
+   * End-reason provenance from the slot row (natural | engine_clock |
+   * adapter_watchdog | engine_crash | unknown); slots carry no quality
+   * flags column, so that side of the trial provenance stays null here.
+   */
+  endReason: string | null;
   qualityFlags: string | null;
   evidenceClass: string;
   experimentKey: string;
+  engineBuild: string;
+  adapterVersion: string;
+  pilotProfile: string;
+  pilotMc: string;
   winnerSeat: number | null;
   resolvedAt: string | null;
 }
@@ -746,15 +789,22 @@ export function listGauntletSlotJoins(db: DbExecutor): GauntletSlotJoin[] {
     .select({
       slotId: gauntletExperimentSlots.id,
       packId: gauntletExperiments.packId,
+      packDigest: gauntletExperiments.packDigest,
       focalDeckId: gauntletExperiments.focalDeckId,
+      focalRevisionId: gauntletExperiments.focalRevisionId,
+      focalFunctionalHash: gauntletExperiments.focalFunctionalHash,
       scenarioId: gauntletExperimentSlots.scenarioId,
       seatOrderJson: gauntletExperimentSlots.seatOrderJson,
       outcome: gauntletExperimentSlots.outcome,
       focalOutcome: gauntletExperimentSlots.focalOutcome,
       focalSeat: gauntletExperimentSlots.focalSeat,
       scheduleVersion: gauntletExperiments.seatPolicy,
-      qualityFlags: sql<string | null>`NULL`,
+      endReason: gauntletExperimentSlots.endReason,
       experimentKey: gauntletExperiments.experimentKey,
+      engineBuild: gauntletExperiments.engineBuild,
+      adapterVersion: gauntletExperiments.adapterVersion,
+      pilotProfile: gauntletExperiments.pilotProfile,
+      pilotMc: gauntletExperiments.pilotMc,
       winnerSeat: gauntletExperimentSlots.winnerSeat,
       resolvedAt: gauntletExperimentSlots.resolvedAt,
     })
@@ -788,16 +838,25 @@ export function listGauntletSlotJoins(db: DbExecutor): GauntletSlotJoin[] {
     }));
     joins.push({
       slotId: row.slotId,
+      scenarioId: row.scenarioId,
       packId: row.packId,
+      packDigest: row.packDigest,
       focalDeckId: row.focalDeckId,
+      focalRevisionId: row.focalRevisionId,
+      focalFunctionalHash: row.focalFunctionalHash,
       seatsJson: JSON.stringify(seats),
       outcome: row.outcome ?? '',
       focalOutcome: row.focalOutcome,
       focalSeat: row.focalSeat,
       scheduleVersion: row.scheduleVersion,
-      qualityFlags: row.qualityFlags,
+      endReason: row.endReason,
+      qualityFlags: null,
       evidenceClass: 'certified',
       experimentKey: row.experimentKey,
+      engineBuild: row.engineBuild,
+      adapterVersion: row.adapterVersion,
+      pilotProfile: row.pilotProfile,
+      pilotMc: row.pilotMc,
       winnerSeat: row.winnerSeat,
       resolvedAt: row.resolvedAt,
     });

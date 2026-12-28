@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { REPORT_SCHEMA_VERSION } from './version.js';
+import { GAUNTLET_EVIDENCE_REPORT_VERSION, REPORT_SCHEMA_VERSION } from './version.js';
 
 /**
  * Gauntlet report contracts.
@@ -18,6 +18,14 @@ import { REPORT_SCHEMA_VERSION } from './version.js';
  * gauntlet reports already carry. Any future wire change that a working
  * strict consumer could observe (field removal, renaming, or a value-
  * semantics change) must bump the report version deliberately.
+ *
+ * The coverage/provenance extension of `gauntlet evidence` is such a
+ * deliberate change: tallies and matchups carry their full provenance
+ * partition, experiments carry planned-versus-natural coverage with
+ * explicit null unknowns, and the report declares its own
+ * `GAUNTLET_EVIDENCE_REPORT_VERSION = 2` so unrelated reports keep the
+ * shared version 1. Null in these fields means unknown/unavailable —
+ * never zero and never a wildcard that pools differing provenance.
  */
 
 const forgeFocalDecisionSchema = z.strictObject({
@@ -410,6 +418,25 @@ export const gauntletStandingsReportSchema = z.strictObject({
   suspectTrials: z.number().int().nonnegative(),
 });
 
+/** Provenance identity of one tally/matchup partition: rows never pool
+ * across a difference in any field, and null never pools with a value. */
+const evidenceProvenanceSchema = {
+  /** certified | historical_pilot; null when the run predates the column. */
+  evidenceClass: z.string().nullable(),
+  /** Compatibility identity; null for legacy trials. */
+  compatibilityKey: z.string().nullable(),
+  packId: z.string().nullable(),
+  /** Exact tested focal revision; null when the row predates recording. */
+  focalRevisionId: z.string().nullable(),
+  focalFunctionalHash: z.string().nullable(),
+  engineBuild: z.string().nullable(),
+  adapterVersion: z.string().nullable(),
+  /** Seat-schedule era of the producing run; null for legacy rows. */
+  scheduleVersion: z.string().nullable(),
+  pilotProfile: z.string().nullable(),
+  pilotMc: z.string().nullable(),
+};
+
 export const deckMatchupSchema = z.strictObject({
   /** Deck id occupying another seat in the focal deck's pods. */
   opponentDeckId: z.string().min(1),
@@ -427,13 +454,59 @@ export const deckMatchupSchema = z.strictObject({
   /** Recorded errors (including defensive raw global losses) as error
    * exposures; never merged into natural losses. */
   errors: z.number().int().nonnegative(),
-  /** Evidence-class partition of these games; rows never merge across. */
-  evidenceClass: z.string().nullable(),
-  compatibilityKey: z.string().nullable(),
+  ...evidenceProvenanceSchema,
   /** Display name resolved by the CLI. */
   opponentDeckName: z.string().min(1),
   /** Stable unit label: every counted row is an opponent-seat exposure. */
   unit: z.literal('opponent-seat-exposures'),
+});
+
+const coverageCount = z.number().int().nonnegative();
+const coverageRate = z.number().min(0).max(1).nullable();
+/** One planned cohort's lifecycle/outcome counts (overall/scenario/seat). */
+const gauntletSlotCoverageSchema = z.strictObject({
+  planned: coverageCount,
+  wins: coverageCount,
+  losses: coverageCount,
+  draws: coverageCount,
+  timeouts: coverageCount,
+  errors: coverageCount,
+  failed: coverageCount,
+  pending: coverageCount,
+  leased: coverageCount,
+  /** Planned slots with no recorded row: never silently dropped. */
+  absentRows: coverageCount,
+  /** Planned slots without a natural outcome (bound numerator). */
+  missingOutcomes: coverageCount,
+  /** K = wins + losses + draws. */
+  naturalCompletions: coverageCount,
+  /** Observed wins / naturalCompletions; null when K = 0. */
+  observedWinRate: coverageRate,
+  /**
+   * Sensitivity bounds W/N .. (W+N-K)/N over the planned allocation;
+   * null when N = 0. Not a confidence interval.
+   */
+  missingOutcomeBounds: z
+    .strictObject({ lower: z.number().min(0).max(1), upper: z.number().min(0).max(1) })
+    .nullable(),
+  unit: z.literal('planned-slots'),
+});
+
+/** Per-experiment coverage: totals always equal the scenario/seat sums. */
+const gauntletSlotCoverageBlockSchema = z.strictObject({
+  totals: gauntletSlotCoverageSchema,
+  scenarios: z.array(
+    z.strictObject({
+      scenarioId: z.string().min(1),
+      coverage: gauntletSlotCoverageSchema,
+      seats: z.array(
+        z.strictObject({
+          focalSeat: z.number().int().min(1).max(4),
+          coverage: gauntletSlotCoverageSchema,
+        }),
+      ),
+    }),
+  ),
 });
 
 export const deckEvidenceExperimentSchema = z.strictObject({
@@ -443,35 +516,67 @@ export const deckEvidenceExperimentSchema = z.strictObject({
   priority: z.number().int(),
   targetGamesPerArchetype: z.number().int().positive(),
   packId: z.string().min(1),
+  /** Digest the experiment's recorded slots were played against. */
+  packDigest: z.string().min(1),
+  /** Exact tested focal revision: old evidence stays labeled by what was tested. */
+  focalRevisionId: z.string().nullable(),
+  focalFunctionalHash: z.string().min(1),
   engineBuild: z.string().min(1),
   seatPolicy: z.string().min(1),
   timeLimitPerGameMs: z.number().int().positive().nullable(),
   adapterVersion: z.string().min(1),
+  pilotProfile: z.string().min(1),
+  pilotMc: z.string().min(1),
   rulesetId: z.string().min(1),
   rulesetStatus: z.string().min(1),
   slotsPending: z.number().int().nonnegative(),
   slotsLeased: z.number().int().nonnegative(),
   slotsResolved: z.number().int().nonnegative(),
   slotsFailed: z.number().int().nonnegative(),
+  /**
+   * Planned-versus-natural coverage over the experiment's registered
+   * pack scenarios; null when the registered pack no longer matches the
+   * experiment's recorded digest/scenarios (unknown, not zero).
+   */
+  coverage: gauntletSlotCoverageBlockSchema.nullable(),
 });
 
 export const gauntletEvidenceReportSchema = z.strictObject({
-  schemaVersion: z.literal(REPORT_SCHEMA_VERSION),
+  schemaVersion: z.literal(GAUNTLET_EVIDENCE_REPORT_VERSION),
   command: z.literal('gauntlet-evidence'),
   ok: z.boolean(),
   deckId: z.string().min(1),
   deckName: z.string().min(1),
-  /** Focal tallies partitioned by evidence class and compatibility key. */
+  /** The deck's current revision; tallies stay labeled by their tested revision. */
+  currentRevisionId: z.string().nullable(),
+  /**
+   * Focal tallies partitioned by evidence class, compatibility key and
+   * the rest of their available provenance. Rows never merge across
+   * provenance, and legacy null-key rows with different known
+   * provenance stay separate instead of pooling.
+   */
   tallies: z.array(
     z.strictObject({
-      evidenceClass: z.string().nullable(),
-      compatibilityKey: z.string().nullable(),
+      ...evidenceProvenanceSchema,
       games: z.number().int().nonnegative(),
       wins: z.number().int().nonnegative(),
       losses: z.number().int().nonnegative(),
       draws: z.number().int().nonnegative(),
       timeouts: z.number().int().nonnegative(),
       errors: z.number().int().nonnegative(),
+      /** K = wins + losses + draws: the natural denominator. */
+      naturalCompletions: z.number().int().nonnegative(),
+      /** Observed wins / naturalCompletions; null when K = 0. */
+      observedWinRate: z.number().min(0).max(1).nullable(),
+      /**
+       * Pooled trial tallies have no single planned allocation, so this
+       * stays null and bounds stay unavailable rather than manufacturing
+       * an N; planned bounds live per experiment coverage.
+       */
+      plannedAllocation: z.null(),
+      missingOutcomeBounds: z.null(),
+      /** Every counted row is one focal game/trial. */
+      unit: z.literal('focal-trials'),
     }),
   ),
   /** Focal-perspective matchup outcomes per opponent deck. */
@@ -627,3 +732,8 @@ export const gauntletCompareReportSchema = z.strictObject({
   observedWinRateDelta: z.number().min(-1).max(1).nullable(),
   conditionalOnCompletion: z.boolean(),
 });
+
+export type GauntletSlotCoverage = z.infer<typeof gauntletSlotCoverageSchema>;
+export type GauntletSlotCoverageBlock = z.infer<typeof gauntletSlotCoverageBlockSchema>;
+export type EvidenceProvenance = z.infer<typeof evidenceProvenanceSchema>;
+export type EvidenceTallyRow = z.infer<typeof gauntletEvidenceReportSchema>['tallies'][number];

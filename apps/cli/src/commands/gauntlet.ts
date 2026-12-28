@@ -6,7 +6,6 @@ import type {
   GauntletBenchmarkReport,
   GauntletStatusDetailReport,
   GauntletStatusListReport,
-  GauntletEvidenceReport,
   GauntletOutcome,
   GauntletPackManifest,
   GauntletPacksListReport,
@@ -48,13 +47,14 @@ import {
   setExperimentTarget,
 } from '@moxfield-companion/storage';
 import type { DatabaseHandle, DeckRow } from '@moxfield-companion/storage';
-import { computeDeckEvidence, computeStandings } from '@moxfield-companion/analysis';
+import { computeStandings } from '@moxfield-companion/analysis';
 import { loadConfig } from '../config.js';
 import { diagnostic, print, printJson, runCommand } from '../io.js';
 import { loadRuleset } from '../rulesets.js';
 import { estimateDeckBracket } from '@moxfield-companion/analysis';
 import { auditDeckRow, type DeckAuditOutcome } from './audit.js';
 import { registerGauntletCompare } from './gauntletCompare.js';
+import { registerGauntletEvidence } from './gauntletEvidence.js';
 import { resolveDeckRow } from '@moxfield-companion/sync';
 
 /** Read and validate one pack manifest file; returns parse errors as text. */
@@ -630,158 +630,6 @@ function registerGauntletStandings(program: Command, gauntlet: Command): void {
             }
             print(lines.join('\n'));
           }
-          return 0;
-        } finally {
-          closeDatabase(handle);
-        }
-      }),
-    );
-}
-
-function registerGauntletEvidence(program: Command, gauntlet: Command): void {
-  gauntlet
-    .command('evidence')
-    .description(
-      "One deck's evidence: focal tallies by evidence class and compatibility key, per-opponent seat exposures, remaining work",
-    )
-    .argument('<deck-id>', 'deck id, "import:<localKey>", or local key')
-    .option('--json', 'machine-readable report on stdout', false)
-    .action((deckIdArg, options) =>
-      runCommand(() => {
-        const opts = options as { json: boolean };
-        const deckIdArgTyped = (deckIdArg ?? '') as string;
-        const config = loadConfig(program.opts<{ db?: string }>().db);
-        const handle = openDatabase(config.databasePath);
-        try {
-          const deck = resolveDeckRow(handle, deckIdArgTyped);
-          if (deck == null) {
-            throw invalidInput(`deck not found: ${deckIdArgTyped}`);
-          }
-          const names = new Map(listDecks(handle.db).map((row) => [row.id, row.name]));
-          const trials = [
-            ...listGauntletTrialJoins(handle.db),
-            ...listGauntletSlotJoins(handle.db).map((slot) => ({
-              packId: slot.packId,
-              focalDeckId: slot.focalDeckId,
-              seatsJson: slot.seatsJson,
-              outcome: slot.outcome,
-              focalOutcome: slot.focalOutcome,
-              focalSeat: slot.focalSeat,
-              scheduleVersion: slot.scheduleVersion,
-              qualityFlags: slot.qualityFlags,
-              evidenceClass: slot.evidenceClass,
-              experimentKey: slot.experimentKey,
-              winnerSeat: slot.winnerSeat,
-            })),
-          ].filter((row) => row.focalDeckId === deck.id);
-          const evidence = computeDeckEvidence(
-            deck.id,
-            trials.map((row) => {
-              const seats = JSON.parse(row.seatsJson) as Array<{ deckId: string }>;
-              return {
-                outcome: row.outcome as GauntletOutcome,
-                opponentDeckIds: seats
-                  .filter((seat) => seat.deckId !== deck.id)
-                  .map((seat) => seat.deckId),
-                focalOutcome: (row.focalOutcome ?? null) as GauntletOutcome | null,
-                // The recorded seat only; computeDeckEvidence resolves the
-                // legacy fallback itself and never guesses mirror seats.
-                focalSeat: row.focalSeat,
-                winnerSeat: row.winnerSeat,
-                seats,
-                compatibilityKey: row.experimentKey,
-                evidenceClass: row.evidenceClass,
-              };
-            }),
-            listExperiments(handle.db)
-              .filter((experiment) => experiment.focalDeckId === deck.id)
-              .map((experiment) => {
-                const progress = experimentProgress(handle.db, experiment.id);
-                return {
-                  experimentId: experiment.id,
-                  experimentKey: experiment.experimentKey,
-                  status: experiment.status,
-                  priority: experiment.priority,
-                  targetGamesPerArchetype: experiment.targetGamesPerArchetype,
-                  packId: experiment.packId,
-                  engineBuild: experiment.engineBuild,
-                  seatPolicy: experiment.seatPolicy,
-                  timeLimitPerGameMs: experiment.timeLimitPerGameMs,
-                  adapterVersion: experiment.adapterVersion,
-                  rulesProfile: JSON.parse(experiment.rulesProfileJson) as Record<string, unknown>,
-                  slotsPending: progress?.slots.pending ?? 0,
-                  slotsLeased: progress?.slots.leased ?? 0,
-                  slotsResolved: progress?.slots.resolved ?? 0,
-                  slotsFailed: progress?.slots.failed ?? 0,
-                };
-              }),
-          );
-          const warnings: string[] = [];
-          if (evidence.tallies.some((tally) => tally.evidenceClass === 'historical_pilot')) {
-            warnings.push(
-              'includes legacy-pilot evidence (seat-unbalanced rotation, pre-classification clock handling); certified and legacy tallies are reported separately and must not be summed',
-            );
-          }
-          const report: GauntletEvidenceReport = {
-            schemaVersion: 1,
-            command: 'gauntlet-evidence',
-            ok: true,
-            deckId: deck.id,
-            deckName: deck.name,
-            tallies: evidence.tallies,
-            matchups: evidence.matchups.map((matchup) => ({
-              ...matchup,
-              opponentDeckName: names.get(matchup.opponentDeckId) ?? matchup.opponentDeckId,
-              unit: 'opponent-seat-exposures',
-            })),
-            experiments: evidence.experiments,
-            warnings,
-          };
-          if (opts.json) {
-            printJson(report);
-            return 0;
-          }
-          const lines: string[] = [`Evidence for ${deck.name} (${deck.id.slice(0, 8)})`];
-          for (const tally of evidence.tallies) {
-            const resolved = tally.wins + tally.losses + tally.draws;
-            const rate = resolved === 0 ? '—' : `${((tally.wins / resolved) * 100).toFixed(0)}%`;
-            lines.push(
-              `  [${tally.evidenceClass ?? 'legacy'}${
-                tally.compatibilityKey === null ? '' : ` · key …${tally.compatibilityKey.slice(-6)}`
-              }] ${tally.wins}W/${tally.losses}L/${tally.draws}D (${rate} of ${String(resolved)})` +
-                ` · ${String(tally.timeouts)} timeouts · ${String(tally.errors)} errors`,
-            );
-          }
-          if (evidence.matchups.length > 0) {
-            lines.push(
-              '  matchups (focal perspective; opponent-seat exposures, per class partition):',
-            );
-            for (const matchup of evidence.matchups) {
-              lines.push(
-                `    vs ${names.get(matchup.opponentDeckId) ?? matchup.opponentDeckId}` +
-                  ` [${matchup.evidenceClass ?? 'legacy'}]: ` +
-                  `${String(matchup.games)} exposures — ` +
-                  `${String(matchup.wins)}W/${String(matchup.losses)}L/${String(matchup.draws)}D` +
-                  ` · ${String(matchup.timeouts)} timeouts · ${String(matchup.errors)} errors`,
-              );
-            }
-          }
-          if (evidence.experiments.length > 0) {
-            lines.push('  durable experiments:');
-            for (const experiment of evidence.experiments) {
-              lines.push(
-                `    ${experiment.experimentId.slice(0, 8)} [${experiment.status}] p${String(experiment.priority)}` +
-                  ` pack ${experiment.packId} target ${String(experiment.targetGamesPerArchetype)}/arch — ` +
-                  `${String(experiment.slotsResolved)} resolved, ${String(experiment.slotsPending)} pending, ` +
-                  `${String(experiment.slotsLeased)} leased, ${String(experiment.slotsFailed)} failed\n` +
-                  `      engine ${experiment.engineBuild} · seats ${experiment.seatPolicy}` +
-                  ` · rules ${experiment.rulesetId} (${experiment.rulesetStatus})` +
-                  ` · adapter ${experiment.adapterVersion} · time limit ${String(experiment.timeLimitPerGameMs ?? 0)}ms`,
-              );
-            }
-          }
-          for (const warning of warnings) lines.push(`  NOTE: ${warning}`);
-          print(lines.join('\n'));
           return 0;
         } finally {
           closeDatabase(handle);

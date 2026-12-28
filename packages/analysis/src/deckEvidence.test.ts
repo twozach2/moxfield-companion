@@ -214,15 +214,21 @@ describe('computeDeckEvidence', () => {
           priority: 2,
           targetGamesPerArchetype: 100,
           packId: 'pack-core',
+          packDigest: 'd'.repeat(64),
+          focalRevisionId: 'rev-tested',
+          focalFunctionalHash: 'e'.repeat(64),
           engineBuild: '2.0.17-SNAPSHOT-12.17',
           seatPolicy: 'trial-balanced-24-v2',
           timeLimitPerGameMs: 120000,
           adapterVersion: '1',
+          pilotProfile: 'default',
+          pilotMc: 'off',
           rulesProfile: { rulesetId: 'commander-2026-12-14', rulesetStatus: 'draft' },
           slotsPending: 103,
           slotsLeased: 0,
           slotsResolved: 497,
           slotsFailed: 0,
+          coverage: null,
         },
       ],
     );
@@ -233,6 +239,198 @@ describe('computeDeckEvidence', () => {
       slotsResolved: 497,
       rulesetId: 'commander-2026-12-14',
       rulesetStatus: 'draft',
+      focalRevisionId: 'rev-tested',
+      coverage: null,
     });
+  });
+
+  it('separates legacy null-key rows by their known provenance', () => {
+    // VAL-ACC-007: rows recorded before compatibility keys existed carry
+    // their tested pack/revision/runtime identity; differing provenance
+    // never silently pools into one legacy bucket.
+    const legacyA = {
+      seats: FOUR_SEATS,
+      compatibilityKey: null,
+      evidenceClass: null,
+      packId: 'pack-one',
+      focalRevisionId: 'rev-1',
+      focalFunctionalHash: 'h1',
+      engineBuild: 'engine-1',
+    };
+    const legacyB = {
+      ...legacyA,
+      packId: 'pack-two',
+      focalRevisionId: 'rev-2',
+      focalFunctionalHash: 'h2',
+      engineBuild: 'engine-2',
+    };
+    const evidence = computeDeckEvidence(
+      'focal',
+      [
+        trial({ ...legacyA, winnerSeat: 1 }),
+        trial({ ...legacyA, winnerSeat: 1 }),
+        trial({ ...legacyB, winnerSeat: 2 }),
+      ],
+      [],
+    );
+    expect(evidence.tallies).toHaveLength(2);
+    const partitionA = evidence.tallies.find((t) => t.packId === 'pack-one');
+    const partitionB = evidence.tallies.find((t) => t.packId === 'pack-two');
+    expect(partitionA).toMatchObject({ games: 2, wins: 2, focalRevisionId: 'rev-1' });
+    expect(partitionB).toMatchObject({ games: 1, losses: 1, focalRevisionId: 'rev-2' });
+  });
+
+  it('never pools unknown provenance with known provenance', () => {
+    // Unknown identity is not a wildcard: a legacy row with an unrecorded
+    // revision stays its own partition even beside a row that shares every
+    // other provenance field.
+    const known = {
+      seats: FOUR_SEATS,
+      compatibilityKey: null,
+      evidenceClass: null,
+      packId: 'pack-one',
+      focalRevisionId: 'rev-1',
+      focalFunctionalHash: 'h1',
+      engineBuild: 'engine-1',
+    };
+    const evidence = computeDeckEvidence(
+      'focal',
+      [
+        trial({ ...known, winnerSeat: 1 }),
+        trial({ ...known, focalRevisionId: null, winnerSeat: 2 }),
+      ],
+      [],
+    );
+    expect(evidence.tallies).toHaveLength(2);
+    expect(evidence.tallies.find((t) => t.focalRevisionId === 'rev-1')).toMatchObject({ wins: 1 });
+    expect(evidence.tallies.find((t) => t.focalRevisionId === null)).toMatchObject({ losses: 1 });
+  });
+
+  it('keeps the exact-revision fence: same hash, cosmetic revision, different key', () => {
+    // The focal-v3 key binds the exact revision, so a cosmetic revision
+    // (identical functional hash) lands in its own partition.
+    const base = {
+      seats: FOUR_SEATS,
+      evidenceClass: 'certified',
+      packId: 'pack-one',
+      focalFunctionalHash: 'same-hash',
+      engineBuild: 'engine-1',
+    };
+    const evidence = computeDeckEvidence(
+      'focal',
+      [
+        trial({
+          ...base,
+          compatibilityKey: 'v3-key-rev-1',
+          focalRevisionId: 'rev-1',
+          winnerSeat: 1,
+        }),
+        trial({
+          ...base,
+          compatibilityKey: 'v3-key-rev-2',
+          focalRevisionId: 'rev-2',
+          winnerSeat: 2,
+        }),
+      ],
+      [],
+    );
+    expect(evidence.tallies).toHaveLength(2);
+    expect(evidence.tallies.map((t) => t.focalRevisionId).sort()).toEqual(['rev-1', 'rev-2']);
+  });
+
+  it('reports natural denominators and leaves allocation bounds explicitly unavailable', () => {
+    const evidence = computeDeckEvidence(
+      'focal',
+      [
+        trial({
+          seats: FOUR_SEATS,
+          winnerSeat: 1,
+          compatibilityKey: 'k',
+          evidenceClass: 'certified',
+        }),
+        trial({
+          seats: FOUR_SEATS,
+          winnerSeat: 2,
+          compatibilityKey: 'k',
+          evidenceClass: 'certified',
+        }),
+        trial({
+          seats: FOUR_SEATS,
+          outcome: 'draw',
+          winnerSeat: null,
+          compatibilityKey: 'k',
+          evidenceClass: 'certified',
+        }),
+        trial({
+          seats: FOUR_SEATS,
+          outcome: 'error',
+          winnerSeat: null,
+          compatibilityKey: 'k',
+          evidenceClass: 'certified',
+        }),
+      ],
+      [],
+    );
+    expect(evidence.tallies[0]).toMatchObject({
+      games: 4,
+      wins: 1,
+      losses: 1,
+      draws: 1,
+      naturalCompletions: 3,
+      observedWinRate: 1 / 3,
+      // Pooled trial tallies never manufacture a planned N: bounds stay
+      // unavailable and live per durable experiment instead.
+      plannedAllocation: null,
+      missingOutcomeBounds: null,
+      unit: 'focal-trials',
+    });
+    const empty = computeDeckEvidence(
+      'focal',
+      [
+        trial({
+          seats: FOUR_SEATS,
+          outcome: 'timeout',
+          winnerSeat: null,
+          compatibilityKey: 'k',
+          evidenceClass: 'certified',
+        }),
+      ],
+      [],
+    );
+    expect(empty.tallies[0]).toMatchObject({
+      naturalCompletions: 0,
+      observedWinRate: null,
+    });
+  });
+
+  it('partitions matchups by provenance alongside tallies', () => {
+    const legacy = {
+      seats: FOUR_SEATS,
+      compatibilityKey: null,
+      evidenceClass: null,
+      packId: 'pack-one',
+      focalRevisionId: 'rev-1',
+      focalFunctionalHash: 'h1',
+      engineBuild: 'engine-1',
+    };
+    const evidence = computeDeckEvidence(
+      'focal',
+      [
+        trial({ ...legacy, winnerSeat: 1 }),
+        trial({
+          ...legacy,
+          packId: 'pack-two',
+          focalRevisionId: 'rev-2',
+          focalFunctionalHash: 'h2',
+          engineBuild: 'engine-2',
+          winnerSeat: 2,
+        }),
+      ],
+      [],
+    );
+    const vsAggro = evidence.matchups.filter((m) => m.opponentDeckId === 'aggro');
+    expect(vsAggro).toHaveLength(2);
+    expect(vsAggro.find((m) => m.packId === 'pack-one')).toMatchObject({ games: 1, wins: 1 });
+    expect(vsAggro.find((m) => m.packId === 'pack-two')).toMatchObject({ games: 1, losses: 1 });
   });
 });

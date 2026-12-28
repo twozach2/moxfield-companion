@@ -94,19 +94,28 @@ export function getGauntletRun(db: DbExecutor, runId: string): GauntletRunRow | 
  * aggregation (the seats JSON already records every deck in the game).
  * focalDeckId is null only for placeholder runs with no focal deck.
  * Provenance columns (focal seat/schedule/evidence class) let callers
- * segregate legacy pilot data from certified runs. */
+ * segregate legacy pilot data from certified runs; the tested focal
+ * revision/hash, runtime build and recorded end reason travel with each
+ * row so censoring provenance stays inspectable outside storage. */
 export interface GauntletTrialJoin {
   packId: string;
   focalDeckId: string | null;
+  /** Exact tested focal revision of the owning run; null for legacy rows. */
+  focalRevisionId: string | null;
+  focalFunctionalHash: string | null;
   seatsJson: string;
   outcome: string;
   focalOutcome: string | null;
   focalSeat: number | null;
   scheduleVersion: string | null;
+  /** natural | engine_clock | adapter_watchdog | engine_crash | unknown. */
+  endReason: string | null;
   qualityFlags: string | null;
   evidenceClass: string | null;
   /** Allocation-independent compatibility identity; null for legacy runs. */
   experimentKey: string | null;
+  engineBuild: string | null;
+  seatPolicy: string | null;
   winnerSeat: number | null;
 }
 
@@ -115,14 +124,19 @@ export function listGauntletTrialJoins(db: DbExecutor): GauntletTrialJoin[] {
     .select({
       packId: gauntletRuns.packId,
       focalDeckId: gauntletRuns.focalDeckId,
+      focalRevisionId: gauntletRuns.focalRevisionId,
+      focalFunctionalHash: gauntletRuns.focalFunctionalHash,
       seatsJson: gauntletTrials.seatsJson,
       outcome: gauntletTrials.outcome,
       focalOutcome: gauntletTrials.focalOutcome,
       focalSeat: gauntletTrials.focalSeat,
       scheduleVersion: gauntletTrials.scheduleVersion,
+      endReason: gauntletTrials.endReason,
       qualityFlags: gauntletTrials.qualityFlags,
       evidenceClass: gauntletRuns.evidenceClass,
       experimentKey: gauntletRuns.experimentKey,
+      engineBuild: gauntletRuns.engineBuild,
+      seatPolicy: gauntletRuns.seatPolicy,
       winnerSeat: gauntletTrials.winnerSeat,
     })
     .from(gauntletTrials)

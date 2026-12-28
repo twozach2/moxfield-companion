@@ -204,7 +204,7 @@ Options:
 
 ### `companion gauntlet evidence`
 
-One deck's evidence: focal tallies by evidence class and compatibility key, per-opponent seat exposures, remaining work
+One deck's evidence: provenance-partitioned focal tallies with natural rates, per-opponent seat exposures, and planned-versus-natural coverage of every durable experiment
 
 Options:
 
