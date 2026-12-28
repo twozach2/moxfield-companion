@@ -21,15 +21,17 @@ export default defineConfig({
       provider: 'v8',
       include: ['packages/*/src/**/*.ts', 'apps/*/src/**/*.ts'],
       exclude: ['**/*.test.ts', '**/dist/**', '**/*.config.ts', '**/*.d.ts'],
-      // Thresholds are enforced in CI via `pnpm test:coverage`; they are set
-      // with headroom below the measured baseline so agent-authored changes
-      // must maintain, not just preserve, coverage. Raise them as coverage
-      // grows; never lower them to land a change.
+      // Global thresholds enforced in CI via `pnpm test:coverage`. Calibrated
+      // ~5 points below the measured baseline on the full Linux suite
+      // (71.2 lines / 72.4 functions / 57.5 branches / 71.0 statements) so
+      // moderate reworks do not fail spuriously while real coverage
+      // regressions do. Raise them as coverage grows; never lower them to
+      // land a change.
       thresholds: {
-        lines: 60,
-        functions: 60,
-        branches: 50,
-        statements: 60,
+        lines: 67,
+        functions: 68,
+        branches: 53,
+        statements: 66,
       },
     },
   },
