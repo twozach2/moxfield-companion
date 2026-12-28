@@ -1,0 +1,15 @@
+{
+  "$schema": "./node_modules/knip/schema.json",
+  "ignore": [".husky/pre-commit"],
+  "workspaces": {
+    ".": {
+      "entry": ["scripts/*.mjs"]
+    },
+    "packages/*": {
+      "project": ["src/**/*.ts"]
+    },
+    "apps/*": {
+      "project": ["src/**/*.ts"]
+    }
+  }
+}

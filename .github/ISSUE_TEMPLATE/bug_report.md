@@ -2,7 +2,7 @@
 name: Bug report
 about: Something in the companion behaves incorrectly or crashes
 labels:
-  - bug
+  - type:bug
 title: ''
 ---
 

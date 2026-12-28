@@ -283,7 +283,6 @@ MCP_PUBLIC_URL=
 MCP_AUTH_ISSUER=
 MCP_AUTH_AUDIENCE=
 RULESET_ID=commander-2026-12-14
-LOG_LEVEL=info
 ```
 
 All quota numbers are conservative proposed defaults, not provider-authorized limits; apply the stricter of configuration and provider policy. Require a real contact for external requests. Require explicit approval metadata and a configured approved User-Agent before enabling Moxfield. An environment variable containing an approved User-Agent is not a substitute for any required authentication. Store any provider-issued credentials in a secret manager or OS keychain; never log them. Run config validation at startup and fail closed on incomplete remote auth settings.
