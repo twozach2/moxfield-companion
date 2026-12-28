@@ -1,5 +1,6 @@
 package companion.forgepilot;
 
+import forge.ai.ComputerUtilCombat;
 import forge.game.ability.ApiType;
 import forge.game.card.Card;
 import forge.game.cost.Cost;
@@ -10,13 +11,14 @@ import forge.game.mana.ManaCostBeingPaid;
 import forge.game.player.Player;
 import forge.game.replacement.ReplacementType;
 import forge.game.spellability.SpellAbility;
+import forge.game.staticability.StaticAbilityCantBeCast;
 import forge.game.staticability.StaticAbilityMode;
 import forge.game.trigger.TriggerType;
 import forge.game.zone.ZoneType;
 
 import java.util.List;
 
-/** Exact one-life top cast and a spell-count life trigger that funds a native damage activation. */
+/** Project and pay for a native damage activation funded by a spell-count life trigger. */
 final class LifeRecastPayoff {
     static final int CAST_LIFE = 1;
     static final int SHOT_LIFE = 50;
@@ -35,20 +37,27 @@ final class LifeRecastPayoff {
                 && !sa.usesTargeting() && sa.getSubAbility() == null;
     }
 
-    static int projectedShots(Card battery, Card source, Player player, int drawsLeft) {
-        if (player.getLife() < LIFE_RESERVE + CAST_LIFE || !player.canGainLife()
+    static boolean hasLifeToStart(Player player, int additionalLife) {
+        return player.getLife() >= LIFE_RESERVE + CAST_LIFE + additionalLife;
+    }
+
+    static int projectedShots(Card battery, Player player, int possibleDraws, int castLife) {
+        return projectedShots(battery, player, possibleDraws, castLife, castCount(player));
+    }
+
+    static int projectedShots(Card battery, Player player, int possibleDraws, int castLife, int castsSoFar) {
+        if (possibleDraws <= 0 || !supports(battery) || !player.canGainLife()
+                || (castLife != 0 && !hasLifeToStart(player, 0))
                 || player.getGame().getCardsIn(List.of(ZoneType.Battlefield, ZoneType.Command)).stream()
                 .filter(c -> !c.isPhasedOut()).anyMatch(c -> c.getStaticAbilities().stream()
                         .anyMatch(sa -> sa.checkConditions(StaticAbilityMode.DisableTriggers))
                         || c.getReplacementEffects().stream().anyMatch(r -> !r.isSuppressed()
-                                && (r.getMode() == ReplacementType.GainLife || r.getMode() == ReplacementType.PayLife)))) return 0;
-        if (!source.getManaCost().isPureGeneric() || source.getManaCost().getGenericCost() != CAST_LIFE) return 0;
-        int possibleDraws = Math.min(drawsLeft, player.getCardsIn(ZoneType.Library).size() - 1);
-        if (possibleDraws <= 0) return 0;
-        int cast = castCount(player);
+                                && (r.getMode() == ReplacementType.GainLife
+                                    || (castLife != 0 && r.getMode() == ReplacementType.PayLife))))) return 0;
+        int netFirstGain = castsSoFar + 1 - castLife;
         // A forecast is only a guard against spending without a reachable payoff.
         // Every cast and life change is checked again in the live game.
-        long projected = player.getLife() + (long) possibleDraws * cast
+        long projected = player.getLife() + (long) possibleDraws * netFirstGain
                 + (long) possibleDraws * (possibleDraws - 1) / 2;
         return (int) Math.min(shotTargets(battery, player).size(), (projected - LIFE_RESERVE) / SHOT_LIFE);
     }
@@ -95,6 +104,17 @@ final class LifeRecastPayoff {
                 .filter(p -> !p.hasLost() && p.getLife() > 0 && p.getLife() <= SHOT_LIFE && p.canLoseLife()
                         && !p.cantLose() && !p.cantLoseForZeroOrLessLife() && shot.canTarget(p))
                 .sorted(java.util.Comparator.comparingInt(Player::getId)).toList();
+    }
+
+    /** Zero means at least one surviving opponent cannot be finished with a single legal Reservoir shot. */
+    static int tableShots(Card battery, Player player) {
+        var original = shotShape(battery);
+        if (original == null || StaticAbilityCantBeCast.cantBeActivatedAbility(original.copy(player), battery, player)) return 0;
+        var targets = shotTargets(battery, player);
+        int survivors = 0;
+        for (var opponent : player.getOpponents()) if (!opponent.hasLost()) survivors++;
+        return targets.size() == survivors && targets.stream().allMatch(target ->
+                ComputerUtilCombat.predictDamageTo(target, SHOT_LIFE, battery, false) >= target.getLife()) ? survivors : 0;
     }
 
     record Shot(SpellAbility ability, Player target) {}

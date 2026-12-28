@@ -109,6 +109,59 @@ from the submitted lists. It does not look at hidden card identities.
 Use that plan only with pods that cannot introduce the named card into
 the library during play.
 
+Add an `@strategy` TSV row with `stock-first` in the second column to
+let stock Forge choose combat and develop the board first. The pilot looks
+for a projected table win:
+
+- **Persist damage** (`stock-first-persist-native-v53`): execute the loop,
+  make one payable deployment, or re-cast the support commander with the
+  persist creature already in play and a damage outlet in hand. The two casts
+  must share a payable budget, including commander tax, and the pilot rechecks
+  the finish after the first cast. Guide an exact pre-draw tutor only when
+  both other pieces are in play, both payments fit, and no competing stock
+  action would be displaced. If stock already paid for an Inventors' Fair
+  search, prefer the damage outlet when the persist creature is in play and
+  the support is in play or affordable from the command zone. The outlet can
+  wait in hand; ordinary casts and combat stay with stock until the finish
+  is payable and legal. Delayed mill is left to stock.
+- **Top recast** (`stock-first-recast-development-v58`): when the only matching
+  plans are free recast with a damage finish, stock-first is the default even
+  without an `@strategy` row. A reviewed tutor stock already paid for can
+  find the library permission first, then the engine supports, then the
+  damage outlet once both supports are available. The pilot can install or
+  recover the next piece in the second main phase when stock passes. Ordinary
+  casts, combat, and draw decisions stay with stock. The pilot starts the
+  loop only for a payable table finish and rechecks it after each action.
+  Guided Whir of Invention payments leave Top untapped.
+- **Mana and Oracle** (`stock-first-mana-tutor-v49`): execute a funded
+  table win, or steer one exact tutor when all other pieces are ready and
+  the quote covers both search and finish. Use hand tutors in a main phase
+  and top-deck tutors only before the normal draw. Recheck the target at
+  resolution and deploy a tutored engine piece only while it still closes
+  the line. Stock handles other plays, partial engines, and native recovery.
+
+Each guided action still uses Forge's cost and legality checks. Takeover is
+rechecked after resolution; interaction can still stop the combo.
+Run these fixed positions with `scripts/test-forge-pilot.sh --fixtures stock-first`.
+
+For seeded comparisons, opt into `stock-first-persist-return-swing-v55`
+with `JAVA_TOOL_OPTIONS=-Dcompanion.forgepilot.returnSwing=true`. The combo
+policy is unchanged. The pilot starts with Forge's attack declaration and may
+hold back one or two creatures when the public board projects lethal damage
+before the next untap. It preserves projected eliminations and Forge's attack
+requirements. The forecast considers blockers and simple mana attack taxes;
+it does not predict spells in hand or future board changes. The default
+remains v53.
+
+An independent option, `stock-first-persist-blocker-first-v56`
+(`JAVA_TOOL_OPTIONS=-Dcompanion.forgepilot.blockerBeforeRemoval=true`),
+checks the pilot's first spell under a one-spell-per-turn restriction. On
+its own main phase with no ready blockers, it can cast a payable blocker
+instead of instant removal when removing the target still leaves lethal
+visible combat damage before untap and the blocker covers it. This keeps
+combo finishes first and does not forecast spells, abilities, or future
+board changes. v56 does not enable v55's attack changes.
+
 Use `sh scripts/test-forge-pilot.sh --check-decks /absolute/deck.dck …`
 with the same `FORGE_HOME` to batch-check submitted deck files with
 Forge's real loader, without starting games. This captures printings
@@ -117,8 +170,9 @@ recognized by the engine through alternate names as well as script names.
 Use an external process timeout for unattended play. A completed game
 emits one `PILOT_RESULT` line with the policy version, active plan IDs,
 focal outcome, actual winning seat (0 for a draw), and a decision trace
-tagged by plan. `PILOT_TURN` lines
-show progress but never count as a result. Keep
+tagged by plan. `PILOT_PROGRESS` snapshots report the last turn, phase,
+priority, public stack activity, and any custom pilot decision in both
+natural and interrupted games. They never count as a result. Keep
 `reviewed-combo-plans-v3` separate from `oracle-consultation-v2` and the
 earlier execution-only results.
 The script compiles its sources on each invocation: freeze a source copy
@@ -128,10 +182,82 @@ Gauntlet ledger.
 
 ## Supply pilot recipes
 
-For the experimental `mana-loop-reducers-v8` policy, append the absolute
-path of a recipe TSV to the `--game custom` command. Without it, `custom`
-still runs `reviewed-combo-plans-v3`. The reviewed executors take priority,
-followed by mana-loop execution, deployment, and tutoring.
+Append the absolute path of a recipe TSV to the `--game custom` command.
+Mana-loop, library-recast, and persist recipes use `shared-observed-recast-v41`.
+Without a TSV, `custom` still runs `reviewed-combo-plans-v3`. Reviewed executors
+and mana-loop execution take priority over setup.
+
+The three families share one active objective. At priority, competing plans
+are ranked by what the pilot can do now: execute a line, recover its payoff
+with the engine already in play, advance setup, or start with a seed tutor.
+Recovery uses native targeting, zone permissions, and payment. Distinct
+legal recovery steps can run in the same turn. Counter payoffs use a funded
+lethal X from hand or graveyard; a known one-card mill on each untap limits
+how many opponents can be targeted without emptying the library.
+Forge checks legality before an action qualifies. A search target is still
+unconfirmed until resolution. The pilot also selects combo targets from
+native single-card searches that Forge's stock AI started, including
+Urza's Saga's third chapter. It chooses only from Forge's legal choices
+and does not steer a battlefield search toward an Aura or an X-cost card.
+Instant-speed searches can run at the end of the turn before the focal
+player untaps, or in its upkeep after other actions resolve. A guided
+search to the top ends guided tutoring that turn and protects the selected
+card across the turn boundary until it leaves the library or the library
+is shuffled again.
+For a line with a visible piece or available commander, a restricted tutor
+can find The One Ring ahead of a partial search if the currently payable
+tutors cannot reach every missing library piece. A search for the last
+piece still takes priority. When a line is missing pieces, the pilot can
+cast a payable draw engine already in hand, including the Ring and
+permanents such as Esper Sentinel that draw off opponents' spells. During
+native rearrange and scry effects it moves a revealed missing piece ahead
+of ordinary cards, and declines an optional shuffle when it has a hit.
+It neither reads unrevealed cards nor treats setup as a combo outcome.
+`PLAN_DRAW_FOUND` confirms a missing piece entered hand through the Ring.
+If neither plan can act, the pilot keeps its current viable objective.
+It does not switch while an action is resolving. Other registered recipe
+families retain their existing policy.
+
+`PLAN_RETAIN_*` records when a stock action would spend a resource reserved
+by the active plan. The pilot can decline a losing block if the resulting
+blocks are legal and the player would still survive combat. A reserved
+Walking Ballista waits for a funded cast rather than entering as a stock
+creature, and the pilot avoids spending a counter that would kill it for
+incidental damage. Mandatory choices still apply.
+
+`PILOT_RESULT` and watchdog progress include the latest `setup` check per
+plan and stage (`PLAN`, `DEPLOY`, `TUTOR`, `FUND`, or `EXECUTE`). `PLAN_READY`
+means the pieces are available, not that Forge verified a legal payoff.
+A missing piece, a blocked or unpayable move, and a selected target are
+distinct. `TARGET_UNAVAILABLE` means the offered target could no longer
+be selected at resolution; `*_TARGET_SELECTED` and `TARGET_SELECTED`
+record the search choice, not its destination or a win. `SEED_*` marks a search for a first piece;
+`PARTIAL_*` marks a search or cast while other pieces are still missing.
+Mana recipes use the corresponding `ENGINE_*` markers. `NO_LEGAL_ACTION`
+means the pilot couldn't legally offer the search or candidate cast.
+
+`FUND` records why an assembled mana line declined a payoff or stopped
+executing it. It names the blocking permanent for an unsupported cost
+modifier and distinguishes a tapped producer, unpayable setup untap,
+unavailable payoff or target, and insufficient projected mana. A
+funding rejection is not a game outcome. Modifiers that cannot affect
+the planned actions do not veto a line; potentially applicable,
+unsupported modifiers still do.
+
+`engineExits` records up to 16 distinct recent battlefield exits of
+registered combo pieces, including deliberate moves. It records the
+resolving spell or ability when known; that is context, not necessarily
+the cause of a state-based move.
+Watchdog progress also retains up to 24 distinct recently verified
+milestones. They are evidence that an action resolved, not that the pilot
+won or that the trace is complete.
+
+`recastRejections` records up to 24 recent distinct plan/reason/card
+combinations in completed games and watchdog progress. Entries explain
+why a recast or setup route was declined or couldn't be quoted, such as a
+missing piece, a cast restriction, unpayable access, or too little life
+to finish the table. They aren't decisions or outcomes; another route
+may still be available at the same position.
 
 Each row has four tab-separated fields: **recipe ID**, **mana producer**,
 **untapper**, and **payoff**. An optional fifth field lists up to four
@@ -148,6 +274,7 @@ example:basalt	Basalt Monolith	Basalt Monolith	Staff of Domination	Kinnan, Bonde
 example:aura	Bloom Tender	Freed from the Real	Flamekin Spitfire
 example:ballista	Basalt Monolith	Basalt Monolith	Walking Ballista	Kinnan, Bonder Prodigy
 @recast	example:top	Sensei's Divining Top	Mystic Forge	Foundry Inspector
+@recast-damage	example:top-win	Sensei's Divining Top	Mystic Forge	Foundry Inspector	Aetherflux Reservoir
 @persist-mill	example:unicorn	Lesser Masticore	Good-Fortune Unicorn	Altar of Dementia
 @persist-mill	example:giada	Twilight Shepherd	Giada, Font of Hope	Altar of Dementia
 ```
@@ -160,17 +287,31 @@ the planner does not execute Spellbook prose or assume a deck match is a
 legal line. A new combination of supported actions needs only a row,
 not a Java executor.
 
-**Supported assembly.** In the focal player's main phase on an empty
-stack, the pilot tries normal permanent spells when all recipe pieces
-are either in hand or on the battlefield. It checks timing, static
-restrictions, and payment, and offers each piece at most once per turn.
-An untap Aura must legally target its recipe's producer. Lands are left
-to stock play. If exactly one piece is missing, the shared Demonic Tutor
-hook can fetch it from Forge's actual search choices, with reviewed lines
-getting first claim on the tutor. When two or more pieces are missing,
-the pilot leaves assembly to ordinary play; it does not steer mulligans,
-other tutors, or the commander zone. Deck membership is not proof that
-an absent card is still in the library or searchable.
+**Supported assembly.** On an empty stack in the focal player's main
+phase, the pilot prioritizes casting pieces of a complete recipe. It can
+also tutor for one of several missing pieces or deploy a useful piece
+before the whole line is available. A search to finish a line takes
+priority over finding a partner, then finding a first piece. The pilot
+filters candidates by public card types and selects only a still-useful
+piece from Forge's actual search choices. Deck membership is not proof
+that a piece is searchable.
+
+For mana recipes, Demonic Tutor finds any card, Fabricate puts an artifact
+into hand, and Worldly Tutor puts a creature on top. With no visible engine
+piece, search starts with the producer or a support, not the payoff or an
+untap Aura. The producer and supports can also be cast early, including a
+legal support commander at its normal cost plus tax. The untap Aura waits
+for the full recipe and must target its producer. Walking Ballista waits
+for the funded execution path. Lands and mulligans stay stock.
+
+For an engine piece in the focal graveyard, the pilot can use Eternal
+Witness to return it to hand, Academy Ruins to put an artifact on top, or
+Emry's permission to cast an artifact at its normal cost. Academy Ruins
+can act during the focal upkeep so the next draw can pick up the piece;
+`LOOP_RECOVERY_UPKEEP_RESOLVED` confirms the move to the library, not the draw.
+The pilot can also use Silas Renn's natural combat-damage trigger; it does
+not steer attacks to trigger it. These choices do not bypass targeting,
+timing or payment. A known graveyard piece is skipped as a library tutor target.
 
 **Supported mana execution.** The mana engine must be on the focal
 player's battlefield. In their main phase on an empty stack, the planner recognizes
@@ -190,29 +331,60 @@ the untap.
 mana ability that adds a +1/+1 counter to its source and an ability
 that spends one of those counters to deal one damage. It can also cast
 an `X X` permanent from hand when its printed entry effect gives it
-`X` of those counters, as with Walking Ballista. The pilot plans only
-enough mana to defeat one legal opponent, up to 48 counters and 192
-cycles. It checks the actual counters and life total between shots.
-An opponent can respond, and eliminating one opponent is not a pod win.
+`X` of those counters, as with Walking Ballista. It plans to defeat as
+many legal targets as it can fund, up to 48 life per opponent. The total
+funding cost bounds the mana cycles, so a one-mana net gain per cycle can
+still fund all legal opponents. It spends already-funded counters rather
+than forcing a loop, and checks counters, opponent life and elimination as
+it goes. An opponent can respond, and eliminating one opponent is not a pod win.
 
 **Library recast.** An `@recast` row takes an ID, a tap-to-draw artifact
 that returns to the top, a top-casting permission, and a discount.
-The launcher reports `library-recast-v7` for recast recipes alone, or
-`mana-and-recast-v8` when both mechanics are enabled. The
-line draws up to three cards per turn by legally recasting the same
-artifact for zero mana. It rechecks permission and cost each time, and
-never reads the top card's identity without visibility granted by
-Forge. It can reconfigure a permission source such as The Reality Chip
+The line recasts the same artifact for zero mana up to three times per turn.
+It rechecks native resolution, permission, and cost each cycle. Additional
+triggered draws do not stop a successful recast, but the next cycle requires
+more library cards than the largest observed cycle consumed. The pilot never
+reads the top card's identity without visibility granted by Forge.
+It can reconfigure a permission source such as The Reality Chip
 onto a legal creature. The free recast line declines taxes, cast
-restrictions, and life-paid alternatives. Drawing cards this way is a
-resource payoff, not a win.
+restrictions, and life-paid alternatives. Demonic Tutor, Fabricate, and
+Enlightened Tutor can start or advance this line, preferring the draw
+artifact then the casting permission. Each piece can be cast before the
+others are available. When the artifact reveals cards to rearrange, the
+pilot puts a revealed missing partner next to draw. Drawing cards this way
+is a resource payoff, not a win.
+
+**Free recast with a damage finish.** An `@recast-damage` row adds a
+fourth card, the native spell-count life gain and 50-damage payoff
+(Aetherflux Reservoir). Once the engine is installed, a tutor payable
+alongside the payoff takes priority over blind draws. The bounded draw line
+can turn into a same-turn finish if a verified cycle exposes the payoff or
+an affordable tutor. Scout draws count toward the 16-recast payoff limit.
+The pilot can cast a rules-visible card from the top, recover a piece through
+Emry or Sevinne's Reclamation, or search with Whir of Invention. Guided Whir
+never taps an installed Top and rechecks the legal search choices after
+responses. Stock-first requires a funded table finish and does not scout
+with the draw-only line.
+`RECAST_RECOVERY` is an offer, not confirmation of a return.
 
 **Life-paid library recast.** An `@life-recast` row takes an ID, the
 one-mana artifact that returns itself to the top, a top-casting permission
 that charges its mana value in life, and a permanent that gains life on
 spell casts and spends 50 life to deal 50 damage. This supports Sensei's
 Divining Top, Bolas's Citadel, and Aetherflux Reservoir using native Forge
-costs and triggers. The launcher reports `life-recast-payoff-v11`.
+costs and triggers.
+While pursuing this line, the pilot skips stock's optional tap-to-draw
+that would put Top back in its library. It can still use that ability
+for the checked recast or to save Top from targeted removal. If Top's look
+shows a missing combo piece, the pilot puts it first for the next draw and
+reports any reorder as `RECAST_TOP_ORDER`.
+With a piece already in hand or on the battlefield, the pilot can steer
+Demonic Tutor or Grim Tutor toward the line. It finds the last missing
+piece when two are available. With only one, it finds Top to help dig for
+the third piece, or Citadel if Top is already available. It leaves tutors
+to Forge when no piece is visible or the line is blocked. Grim Tutor also
+requires enough life for its loss and possible life payment for both
+black mana symbols.
 The pilot budgets up to 16 recasts per turn, keeps at least five life,
 and funds only shots at legal opponents with at most 50 life. It checks
 the actual life gain and the same card's return after each cast. It
@@ -224,36 +396,46 @@ only Forge's game outcome establishes a pod win.
 
 **Persist and sacrifice.** An `@persist-mill` row takes an ID, a
 persist creature, a +1/+1 counter source, and a free mill-by-power
-sacrifice outlet. The launcher reports `persist-mill-v9` when a matching
-row is enabled. The counter source may be a commander; the pilot leaves
-command-zone casting to stock Forge. The pilot selects the exact legal
-creature for its offered activation and lets Forge pay the cost and
-resolve persist and counter placement. It repeats only after the same
-creature returns without a -1/-1 counter and the intended opponent
-actually milled. It stops on disruption or after 48 attempts per turn,
-skipping opponents who cannot be targeted or whose libraries are empty.
+sacrifice outlet. The pilot can cast the counter source and outlet before
+finding the persist creature, including a commander at its normal cost
+plus tax. A piece can also be cast from the graveyard for its normal cost
+when Forge grants permission (for example, Serra Paragon can replay a
+Blasting Station). `GRAVEYARD_CAST_OFFERED` records the offer, not resolution.
+The creature waits until both partners are on the battlefield.
+The pilot selects the exact legal creature for its activation and lets
+Forge pay the cost and resolve persist and counter placement. It repeats
+only after the stack clears, the same creature returns without a -1/-1
+counter, and the intended opponent actually milled. An unrelated trigger
+alone does not stop repetition. The mill line checks the next activation on
+the updated board and stops after 48 attempts per turn, skipping opponents
+who cannot be targeted or whose libraries are empty. The damage line has
+48 attempts per original opponent and can finish a full 40-life pod in one
+turn.
 `PERSIST_SACRIFICE` is an offer; `PERSIST_CYCLE_RESOLVED` confirms mill
-and return. Milling a library is not a player elimination or a pod win.
+and return. `PERSIST_*_UNCONFIRMED`, `PERSIST_NOT_REPEATABLE`, and
+`PERSIST_PAYOFF_CHANGED` distinguish missing evidence from a changed board
+or payoff. Milling a library is not a player elimination or a pod win.
 At an empty-stack main-phase check, `PERSIST_ALL_AVAILABLE` means the
-pieces were in hand, on the battlefield, or (for commander support) in
-the command zone. `PERSIST_ASSEMBLED` means all three were on the focal
-battlefield. Neither marker promises a legal activation. A
-`PERSIST_LIBRARY_EMPTIED` marker names an opponent whose library the
-offered activation emptied. `PERSIST_FAILED_DRAW_AFTER_MILL` means Forge
-later recorded a failed-draw loss for that opponent. This is temporal
+pieces were in hand, on the battlefield, in the command zone (for
+commander support), or in the graveyard with permission to cast.
+`PERSIST_ASSEMBLED` means all three were on the focal battlefield.
+Neither marker promises a legal activation. The `EXECUTE`
+check records the first offer or the blocker (for example,
+`PERSIST_COUNTER_PRESENT` when the creature already has a -1/-1 counter).
+A graveyard replacement that cannot affect the sacrificed creature does
+not by itself block the line. A `PERSIST_LIBRARY_EMPTIED` marker names an
+opponent whose library the offered activation emptied.
+`PERSIST_FAILED_DRAW_AFTER_MILL` means Forge later recorded a failed-draw
+loss for that opponent. This is temporal
 evidence only; the library could have been refilled in the meantime.
-Graveyard casting, undying, other outlet payoffs, and general recursion
-are not supported by this recipe type.
+Undying, other outlet payoffs, and reanimation are not supported by this
+recipe type.
 
-Use `@persist-mill-tutors` in place of `@persist-mill` to opt into
-`persist-assembly-v10`. It adds Enlightened Tutor, Worldly Tutor, and
-Vampiric Tutor for exactly one missing piece, using the declared card
-name and public card types to check eligibility. A commander already in
-the command zone counts as available for this decision. The pilot picks
-only from Forge's legal search choices and leaves the card on top for a
-normal draw. It does not guide a search for a known graveyard or face-up
-exile card. The original row and the new row can be compared using the
-same launcher jar and different recipe files.
+`@persist-mill` guides Demonic Tutor. `@persist-mill-tutors` and
+`@persist-damage` also guide Enlightened Tutor, Worldly Tutor, and Vampiric
+Tutor. Searches prefer the outlet when several pieces are missing. A
+support commander already in the command zone counts as available, not as
+a search target. A card found by a top-deck tutor stays on top for a normal draw.
 
 **Counter, sacrifice, and drain.** An `@sac-drain` row takes an ID, a
 one-life sacrifice outlet that puts a -1/-1 counter and draws, a

@@ -6,8 +6,10 @@ import forge.game.card.Card;
 import forge.game.event.GameEventCardChangeZone;
 import forge.game.event.GameEventPlayerDamaged;
 import forge.game.event.GameEventSpellResolved;
+import forge.game.phase.PhaseType;
 import forge.game.player.Player;
 import forge.game.spellability.SpellAbility;
+import forge.game.trigger.WrappedAbility;
 import forge.game.zone.ZoneType;
 
 import java.util.function.Consumer;
@@ -16,11 +18,13 @@ import java.util.function.Consumer;
 final class ManaLoopEvidence {
     private record Pending(int id, String recipeId, ComboPilot.Kind kind, String card,
                            Card attachTo, Player target) {}
+    private record Recovery(int abilityId, String recipeId, int cardId, ZoneType destination) {}
 
     private final Player player;
     private final Game game;
     private final Consumer<ComboPilot.Decision> trace;
     private Pending pending;
+    private Recovery recovery;
     private boolean sawPayoffEffect;
 
     ManaLoopEvidence(Player player, Game game, Consumer<ComboPilot.Decision> trace) {
@@ -30,9 +34,18 @@ final class ManaLoopEvidence {
         game.subscribeToEvents(this);
     }
 
+    void watchRecovery(ManaLoopRecipe recipe, SpellAbility ability, Card target, ZoneType destination) {
+        recovery = new Recovery(ability.getId(), recipe.id(), target.getId(), destination);
+    }
+
     void watchDeployment(ManaLoopRecipe recipe, SpellAbility spell, Card attachTo) {
         pending = new Pending(spell.getId(), recipe.id(), ComboPilot.Kind.LOOP_DEPLOY_RESOLVED,
                 spell.getHostCard().getName(), attachTo, null);
+    }
+
+    void watchRecoveryCast(ManaLoopRecipe recipe, SpellAbility spell) {
+        pending = new Pending(spell.getId(), recipe.id(), ComboPilot.Kind.LOOP_RECOVERY_RESOLVED,
+                spell.getHostCard().getName(), null, null);
     }
 
     void watchPayoff(ManaLoopRecipe recipe, SpellAbility ability, Player target) {
@@ -43,6 +56,16 @@ final class ManaLoopEvidence {
 
     @Subscribe
     public void onCardChangeZone(GameEventCardChangeZone event) {
+        var from = event.from();
+        if (recovery != null && from != null && from.zoneType() == ZoneType.Graveyard
+                && event.to() != null && event.to().zoneType() == recovery.destination()
+                && event.to().player() != null && event.to().player().getId() == player.getId()
+                && event.card().getId() == recovery.cardId() && isResolvingRecovery()) {
+            var kind = recovery.destination() == ZoneType.Library && game.getPhaseHandler().is(PhaseType.UPKEEP, player)
+                    ? ComboPilot.Kind.LOOP_RECOVERY_UPKEEP_RESOLVED : ComboPilot.Kind.LOOP_RECOVERY_RESOLVED;
+            trace.accept(new ComboPilot.Decision(recovery.recipeId(), kind, event.card().getName()));
+            recovery = null;
+        }
         if (pending == null || pending.kind != ComboPilot.Kind.LOOP_PAYOFF_RESOLVED || pending.target != null
                 || event.from() == null || event.to() == null || event.to().player() == null
                 || event.from().zoneType() != ZoneType.Library || event.to().zoneType() != ZoneType.Hand
@@ -60,13 +83,14 @@ final class ManaLoopEvidence {
 
     @Subscribe
     public void onSpellResolved(GameEventSpellResolved event) {
+        if (recovery != null && isResolvingRecovery()) recovery = null;
         SpellAbility resolving = resolvingPending();
         if (resolving == null || resolving.getId() != event.spell().getId()) return;
         Pending observed = pending;
         pending = null;
         if (event.hasFizzled()) return;
         boolean effect = switch (observed.kind) {
-            case LOOP_DEPLOY_RESOLVED -> {
+            case LOOP_DEPLOY_RESOLVED, LOOP_RECOVERY_RESOLVED -> {
                 var card = ManaLoopPilot.battlefield(player).get(observed.card);
                 yield card != null && card.getId() == resolving.getHostCard().getId()
                         && (observed.attachTo == null || card.getEnchantingCard() == observed.attachTo);
@@ -76,7 +100,16 @@ final class ManaLoopEvidence {
         };
         if (effect) {
             trace.accept(new ComboPilot.Decision(observed.recipeId, observed.kind, observed.card));
+            if (observed.kind == ComboPilot.Kind.LOOP_RECOVERY_RESOLVED) {
+                trace.accept(new ComboPilot.Decision(observed.recipeId, ComboPilot.Kind.LOOP_DEPLOY_RESOLVED, observed.card));
+            }
         }
+    }
+
+    private boolean isResolvingRecovery() {
+        var ability = game.getStack().getResolvingAbility();
+        return ability != null && ability.getActivatingPlayer() == player && (matches(ability, recovery.abilityId())
+                || (ability instanceof WrappedAbility wrapped && matches(wrapped.getWrappedAbility(), recovery.abilityId())));
     }
 
     private SpellAbility resolvingPending() {

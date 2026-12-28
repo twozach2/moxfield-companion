@@ -1,6 +1,7 @@
 package companion.forgepilot;
 
 import com.google.common.eventbus.Subscribe;
+import forge.ai.ComputerUtilCombat;
 import forge.game.ability.AbilityKey;
 import forge.game.ability.ApiType;
 import forge.game.card.Card;
@@ -20,6 +21,7 @@ import forge.game.player.GameLossReason;
 import forge.game.player.Player;
 import forge.game.replacement.ReplacementType;
 import forge.game.spellability.SpellAbility;
+import forge.game.staticability.StaticAbilityCantBeCast;
 import forge.game.staticability.StaticAbilityMode;
 import forge.game.trigger.TriggerType;
 import forge.game.trigger.WrappedAbility;
@@ -30,8 +32,9 @@ import java.util.Map;
 import java.util.Set;
 
 /** Repeat a real, free sacrifice and persist return only while it is making measurable progress. */
-final class PersistMillLine implements ComboLine, ScopedSacrifice {
-    private static final int MAX_CYCLES = 48;
+final class PersistMillLine implements ComboLine, ComboSetup.Coordinated, ScopedSacrifice {
+    private static final int MAX_MILL_CYCLES = 48;
+    private static final int MAX_DAMAGE_PER_OPPONENT = 48;
     private static final Set<String> MILL_PARAMS = Set.of("AB", "Cost", "NumCards", "ValidTgts", "SpellDescription");
 
     record Recipe(ComboPlan plan, boolean extendedTutors, boolean damage) {
@@ -41,7 +44,8 @@ final class PersistMillLine implements ComboLine, ScopedSacrifice {
     }
 
     private final Recipe recipe;
-    private final Set<String> deployments = new java.util.HashSet<>();
+    private final List<String> deploymentOrder;
+    private final List<String> tutorOrder;
     private int turn = -1;
     private int cycles;
     private boolean stopped;
@@ -63,7 +67,6 @@ final class PersistMillLine implements ComboLine, ScopedSacrifice {
         boolean payoff;
         boolean damageDealt;
         boolean returnedByPersist;
-        boolean interrupted;
 
         Cycle(SpellAbility ability, Card creature, Player target, boolean damage) {
             this.id = ability.getId();
@@ -76,47 +79,185 @@ final class PersistMillLine implements ComboLine, ScopedSacrifice {
 
     PersistMillLine(Recipe recipe) {
         this.recipe = recipe;
+        deploymentOrder = List.of(recipe.support(), recipe.outlet(), recipe.creature());
+        tutorOrder = List.of(recipe.outlet(), recipe.support(), recipe.creature());
     }
+
+    @Override public List<String> deploymentOrder() { return deploymentOrder; }
+    @Override public List<String> tutorOrder() { return tutorOrder; }
+    @Override public boolean deployBeforeComplete(String name) { return !recipe.creature().equals(name); }
 
     @Override public ComboPlan plan() { return recipe.plan(); }
 
-    boolean extendedTutors() { return recipe.extendedTutors(); }
-
-    String tutorMissing(ComboPilot pilot) {
-        if (!mayAssemble(pilot, true)) return null;
-        var battlefield = pilot.namesIn(ZoneType.Battlefield);
-        if (pilot.namesIn(ZoneType.Command).contains(recipe.support())) battlefield.add(recipe.support());
-        var missing = plan().missingPiece(pilot.namesIn(ZoneType.Hand), battlefield);
-        // A dead or exiled piece is not a valid library target; leave recursion to stock.
-        return missing == null || pilot.namesIn(ZoneType.Graveyard).contains(missing)
-                || pilot.getPlayer().getCardsIn(ZoneType.Exile).stream()
-                .anyMatch(card -> !card.isFaceDown() && card.getName().equals(missing)) ? null : missing;
+    @Override public ComboSetup.TutorProfile tutorProfile() {
+        return recipe.extendedTutors() || recipe.damage() ? ComboSetup.TutorProfile.PERSIST : ComboSetup.TutorProfile.STANDARD;
     }
 
     @Override public ComboPilot.Kind actionKind(SpellAbility ability) {
         return ability.isSpell() ? ComboPilot.Kind.PERSIST_DEPLOY : ComboPilot.Kind.PERSIST_SACRIFICE;
     }
 
-    @Override public boolean mayAssemble(ComboPilot pilot) {
-        return mayAssemble(pilot, false);
-    }
+    @Override public boolean commandSupport(String name) { return recipe.support().equals(name); }
 
-    private boolean mayAssemble(ComboPilot pilot, boolean allowCommandSupport) {
-        Player player = pilot.getPlayer();
-        if (hasInterference(player)) return false;
-        var board = ManaLoopPilot.battlefield(player);
-        var hand = ManaLoopAssembly.hand(player);
-        var creature = board.getOrDefault(recipe.creature(), hand.get(recipe.creature()));
-        var support = board.getOrDefault(recipe.support(), hand.get(recipe.support()));
-        var outlet = board.getOrDefault(recipe.outlet(), hand.get(recipe.outlet()));
-        // A commander already accessible in the command zone is not a missing tutor target.
-        if (support == null && !allowCommandSupport && pilot.namesIn(ZoneType.Command).contains(recipe.support())) return false;
+    @Override public boolean supportsNativeGraveyardDeployment() { return true; }
+
+    @Override public boolean continuing() { return pending != null; }
+
+    @Override public boolean canPursue(ComboPilot pilot, ComboSetup.Position position) {
+        var creature = position.visible(recipe.creature());
+        if (interferingPermanent(pilot.getPlayer(), creature) != null) return false;
+        var support = position.visible(recipe.support());
+        if (support == null) support = position.commander(this, recipe.support());
+        var outlet = position.visible(recipe.outlet());
         return (creature == null || creature.hasKeyword(Keyword.PERSIST))
                 && (support == null || counterSupport(support, creature))
                 && (outlet == null || outletAbility(outlet) != null);
     }
 
+    @Override public boolean canDeployNow(ComboPilot pilot) {
+        int currentTurn = pilot.getPlayer().getGame().getPhaseHandler().getTurn();
+        return currentTurn != turn || (pending == null && !stopped && cycles < cycleLimit(pilot.getPlayer()));
+    }
+
+    private int cycleLimit(Player player) {
+        // Eliminating an opponent must not shrink the remaining budget.
+        return recipe.damage() ? MAX_DAMAGE_PER_OPPONENT * (player.getGame().getRegisteredPlayers().size() - 1)
+                : MAX_MILL_CYCLES;
+    }
+
+    @Override public ComboSetup.Move executableMove(ComboPilot pilot, ComboSetup.Position position) {
+        if (!canDeployNow(pilot)) return ComboSetup.Move.NONE;
+        var board = position.board();
+        var player = pilot.getPlayer();
+        var creature = board.get(recipe.creature());
+        if (interferingPermanent(player, creature) != null) return ComboSetup.Move.NONE;
+        int completed = player.getGame().getPhaseHandler().getTurn() == turn ? cycles : 0;
+        return cycleAbility(null, player, creature, board.get(recipe.support()), board.get(recipe.outlet()),
+                cycleLimit(player) - completed) == null ? ComboSetup.Move.NONE : ComboSetup.Move.EXECUTE;
+    }
+
+    @Override public SpellAbility chooseStockFirst(ComboPilot pilot, ComboSetup.Position position, boolean idle) {
+        if (!idle || !recipe.damage()) return null;
+        var board = position.board();
+        if (pending != null || deploymentOrder.stream().allMatch(board::containsKey)) {
+            return chooseAction(pilot, board, true);
+        }
+        var missing = soleMissing(board);
+        if (missing == null) return chooseCommanderFinish(pilot, position);
+        var card = position.deployable(this, missing);
+        return card != null && projectsFinish(pilot, position, missing, card)
+                ? pilot.deploy(this, position) : null;
+    }
+
+    private SpellAbility chooseCommanderFinish(ComboPilot pilot, ComboSetup.Position position) {
+        // Take two actions only when the persist creature is already in play. Do not fetch
+        // a missing card, guide a recovery target, or re-cast a commander on speculation.
+        var creature = position.board().get(recipe.creature());
+        if (creature == null) return null;
+        var commander = position.commander(this, recipe.support());
+        var outlet = position.hand().get(recipe.outlet());
+        if (commander == null || outlet == null || !finishWith(pilot, position, creature, commander, outlet, true)) return null;
+        var first = prepareDeployment(pilot, position, commander);
+        if (first == null) return null;
+        var second = prepareDeployment(pilot, position, outlet);
+        return second == null ? null : pilot.deployFundedPair(this, first, second);
+    }
+
+    String damageOutlet() { return recipe.damage() ? recipe.outlet() : null; }
+
+    boolean canTakeNativeOutlet(ComboPilot pilot, ComboSetup.Position position, Card outlet) {
+        var board = position.board();
+        var creature = board.get(recipe.creature());
+        if (creature == null) return false;
+        var support = board.get(recipe.support());
+        if (support == null) {
+            support = position.commander(this, recipe.support());
+            if (support == null || !pilot.canFundCommanderAfterSearch(support)) return false;
+        }
+        // The acquired card can wait in hand. A cast still requires the live, payable
+        // finish once stock has developed its Angels or the player next untaps.
+        return finishWith(pilot, position, creature, support, outlet, true);
+    }
+
+    String stockFirstSearchTarget(ComboPilot pilot, ComboSetup.Position position, Card revealed) {
+        if (!recipe.damage() || !position.board().containsKey(recipe.creature())
+                || !position.board().containsKey(recipe.support()) || position.board().containsKey(recipe.outlet())
+                || position.deployable(this, recipe.outlet()) != null || position.graveyard().containsKey(recipe.outlet())
+                || position.isFaceUpInExile(recipe.outlet())
+                || !projectsFinish(pilot, position, recipe.outlet(), revealed)) return null;
+        // Only a direct damage outlet with both other pieces already deployed is a one-search line.
+        return recipe.outlet();
+    }
+
+    private String soleMissing(Map<String, Card> board) {
+        String missing = null;
+        for (String name : deploymentOrder) {
+            if (board.containsKey(name)) continue;
+            if (missing != null) return null;
+            missing = name;
+        }
+        return missing;
+    }
+
+    private boolean projectsFinish(ComboPilot pilot, ComboSetup.Position position, String missing, Card card) {
+        var board = position.board();
+        boolean creatureInPlay = !recipe.creature().equals(missing);
+        return finishWith(pilot, position, creatureInPlay ? board.get(recipe.creature()) : card,
+                recipe.support().equals(missing) ? card : board.get(recipe.support()),
+                recipe.outlet().equals(missing) ? card : board.get(recipe.outlet()), creatureInPlay);
+    }
+
+    private boolean finishWith(ComboPilot pilot, ComboSetup.Position position, Card creature, Card support,
+                               Card outlet, boolean creatureInPlay) {
+        if (!canDeployNow(pilot) || !canPursue(pilot, position)) return false;
+        var player = pilot.getPlayer();
+        if (!readyCreature(creature, player) || !counterSupport(support, creature)
+                || interferingPermanent(player, creature) != null) return false;
+        if (outlet == null) return tableLethal(player, null);
+        // A creature entering can untap Station; the support card isn't assumed to do so.
+        if (outlet.isTapped() && creatureInPlay) return false;
+        var original = outletAbility(outlet);
+        if (original == null) return false;
+        var action = original.copy(player);
+        return !outletBlocked(player, outlet, action) && (!creatureInPlay || creature.canBeSacrificedBy(action, false))
+                && freeSacrifice(action, player) && tableLethal(player, action);
+    }
+
+    private static boolean outletBlocked(Player player, Card outlet, SpellAbility action) {
+        if (outlet.isInZone(ZoneType.Battlefield)) return StaticAbilityCantBeCast.cantBeActivatedAbility(action, outlet, player);
+        // Evaluate battlefield-scoped bans against the uncast outlet's known characteristics.
+        for (var source : player.getGame().getCardsIn(ZoneType.STATIC_ABILITIES_SOURCE_ZONES)) {
+            for (var rule : source.getStaticAbilities()) {
+                if (rule.checkConditions(StaticAbilityMode.CantBeActivated)
+                        && "Battlefield".equals(rule.getParamOrDefault("AffectedZone", "Battlefield"))
+                        && !rule.getIgnoreEffectCards().contains(outlet) && rule.matchesValidParam("ValidCard", outlet)
+                        && rule.matchesValidParam("ValidSA", action) && rule.matchesValidParam("Activator", player)) return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean tableLethal(Player player, SpellAbility action) {
+        int remaining = cycleLimit(player);
+        if (player.getGame().getPhaseHandler().getTurn() == turn) remaining -= cycles;
+        boolean targetable = false;
+        for (var target : player.getOpponents()) {
+            if (target.hasLost()) continue;
+            if (!damageTarget(target, remaining)) return false;
+            if (action == null ? target.hasKeyword(Keyword.HEXPROOF) || target.hasKeyword(Keyword.SHROUD)
+                    : !action.canTarget(target)
+                        || ComputerUtilCombat.predictDamageTo(target, 1, action.getHostCard(), false) != 1) return false;
+            remaining -= target.getLife();
+            targetable = true;
+        }
+        return targetable;
+    }
+
     @Override public SpellAbility chooseAction(ComboPilot pilot) {
+        return chooseAction(pilot, null, false);
+    }
+
+    private SpellAbility chooseAction(ComboPilot pilot, Map<String, Card> board, boolean stockFirst) {
         Player player = pilot.getPlayer();
         var game = player.getGame();
         var phases = game.getPhaseHandler();
@@ -125,7 +266,6 @@ final class PersistMillLine implements ComboLine, ScopedSacrifice {
             cycles = 0;
             stopped = false;
             pending = null;
-            deployments.clear();
         }
         if (!pilot.isOwnMain() || (pending != null && phase != phases.getPhase())) {
             if (pending != null) stopped = true;
@@ -133,25 +273,10 @@ final class PersistMillLine implements ComboLine, ScopedSacrifice {
             return null;
         }
         var stack = game.getStack();
-        if (stack.isFrozen() || stack.hasSimultaneousStackEntries()) return null;
-        if (!stack.isEmpty()) {
-            if (pending != null) {
-                for (var entry : stack) {
-                    SpellAbility ability = entry.getSpellAbility();
-                    // Native persist, counter placement and the returning creature's own ETBs
-                    // may run. Any other stack participant ends this turn's guided repetition.
-                    if (!ManaLoopEvidence.matches(ability, pending.id)
-                            && !(ability.isTrigger() && ability.getActivatingPlayer() == player
-                            && (ability.getHostCard().getId() == pending.creature.getId()
-                            || (ability.getHostCard().getName().equals(recipe.support())
-                            && ability.getApi() == ApiType.PutCounter)
-                            || (recipe.damage() && ability.getHostCard().getName().equals(recipe.outlet())
-                            && ability.getApi() == ApiType.Untap)))) pending.interrupted = true;
-                }
-            }
-            return null;
-        }
-        var board = ManaLoopPilot.battlefield(player);
+        // Finish the real stack, then verify the cycle and re-quote the next
+        // activation. A death trigger is not itself a disruption.
+        if (stack.isFrozen() || stack.hasSimultaneousStackEntries() || !stack.isEmpty()) return null;
+        if (board == null) board = ManaLoopPilot.battlefield(player);
         var creature = board.get(recipe.creature());
         var support = board.get(recipe.support());
         var outlet = board.get(recipe.outlet());
@@ -159,39 +284,80 @@ final class PersistMillLine implements ComboLine, ScopedSacrifice {
         if (pending != null) {
             var completed = pending;
             pending = null;
-            boolean recurred = completed.paid && completed.payoff && completed.returnedByPersist
-                    && readyCreature(creature, player)
-                    && creature.getId() == completed.creature.getId()
-                    && creature.getGameTimestamp() != completed.timestamp
-                    && (!recipe.damage() || (outlet != null && !outlet.isTapped()));
-            if (recurred) pilot.reportRecipe(plan().id(), ComboPilot.Kind.PERSIST_CYCLE_RESOLVED, recipe.creature());
-            stopped = !recurred || completed.interrupted
-                    || (recipe.damage() ? completed.target.getLife() : librarySize(completed.target)) != completed.expected;
+            stopped = !finishCycle(pilot, completed, creature, outlet);
         }
-        if (stopped || cycles >= MAX_CYCLES || hasInterference(player)) return null;
-        if (creature == null || outlet == null || support == null) return deploy(pilot, board);
-        if (!readyCreature(creature, player) || !counterSupport(support, creature)) return null;
+        int remaining = cycleLimit(player) - cycles;
+        if (stopped || remaining <= 0) return null;
+        var blocker = interferingPermanent(player, creature);
+        if (blocker != null) {
+            return creature == null || support == null || outlet == null ? null
+                    : rejectStart(cycles == 0 ? pilot : null, ComboSetup.Status.BLOCKED, blocker);
+        }
+        if (creature == null || outlet == null || support == null) return stockFirst ? null : pilot.deploy(this, board);
+        var ability = cycleAbility(cycles == 0 ? pilot : null, player, creature, support, outlet, remaining);
+        if (ability == null || (stockFirst && !tableLethal(player, ability))) return null;
+        if (cycles == 0) pilot.reportSetup(plan(), ComboSetup.Stage.EXECUTE, ComboSetup.Status.OFFERED, recipe.outlet());
+        if (!watching) {
+            game.subscribeToEvents(this);
+            watching = true;
+            observer = pilot;
+        }
+        cycles++;
+        phase = phases.getPhase();
+        pending = new Cycle(ability, creature, ability.getTargets().getTargetPlayers().iterator().next(), recipe.damage());
+        return ability;
+    }
+
+    private boolean finishCycle(ComboPilot pilot, Cycle cycle, Card creature, Card outlet) {
+        if (!cycle.paid) return stop(pilot, ComboPilot.Kind.PERSIST_PAYMENT_UNCONFIRMED, recipe.outlet());
+        if (!cycle.payoff) return stop(pilot, ComboPilot.Kind.PERSIST_PAYOFF_UNCONFIRMED, recipe.outlet());
+        if (!cycle.returnedByPersist || creature == null || creature.getId() != cycle.creature.getId()
+                || creature.getGameTimestamp() == cycle.timestamp) {
+            return stop(pilot, ComboPilot.Kind.PERSIST_RETURN_UNCONFIRMED, recipe.creature());
+        }
+        if (!readyCreature(creature, pilot.getPlayer())) {
+            return stop(pilot, ComboPilot.Kind.PERSIST_NOT_REPEATABLE, recipe.creature());
+        }
+        if (recipe.damage() && (outlet == null || outlet.isTapped())) {
+            return stop(pilot, ComboPilot.Kind.PERSIST_NOT_REPEATABLE, recipe.outlet());
+        }
+        pilot.reportRecipe(plan().id(), ComboPilot.Kind.PERSIST_CYCLE_RESOLVED, recipe.creature());
+        int result = recipe.damage() ? cycle.target.getLife() : librarySize(cycle.target);
+        return result == cycle.expected || stop(pilot, ComboPilot.Kind.PERSIST_PAYOFF_CHANGED, cycle.target.getName());
+    }
+
+    private boolean stop(ComboPilot pilot, ComboPilot.Kind reason, String card) {
+        pilot.reportRecipe(plan().id(), reason, card);
+        return false;
+    }
+
+    private SpellAbility cycleAbility(ComboPilot start, Player player, Card creature, Card support, Card outlet, int remaining) {
+        if (creature == null || support == null || outlet == null) return null;
+        if (!readyCreature(creature, player)) {
+            var reason = creature.getCounters(CounterEnumType.M1M1) != 0
+                    ? ComboSetup.Status.PERSIST_COUNTER_PRESENT : ComboSetup.Status.ENGINE_ACTION_UNAVAILABLE;
+            return rejectStart(start, reason, creature);
+        }
+        if (!counterSupport(support, creature)) return rejectStart(start, ComboSetup.Status.ENGINE_ACTION_UNAVAILABLE, support);
         var original = outletAbility(outlet);
-        if (original == null) return null;
+        if (original == null) return rejectStart(start, ComboSetup.Status.PAYOFF_ACTION_UNAVAILABLE, outlet);
         var ability = original.copy(player);
-        if (!ability.canPlay() || !ability.checkRestrictions(outlet, player)
-                || !creature.canBeSacrificedBy(ability, false) || !freeSacrifice(ability, player)) return null;
+        if (!creature.canBeSacrificedBy(ability, false)) return rejectStart(start, ComboSetup.Status.NO_LEGAL_ACTION, creature);
+        if (!ability.canPlay() || !ability.checkRestrictions(outlet, player) || !freeSacrifice(ability, player)) {
+            return rejectStart(start, ComboSetup.Status.NO_LEGAL_ACTION, outlet);
+        }
         for (Player target : player.getOpponents()) {
             if (target.hasLost() || !ability.canTarget(target)
-                    || (recipe.damage() ? !damageTarget(target, MAX_CYCLES - cycles) : librarySize(target) == 0)) continue;
+                    || (recipe.damage() ? !damageTarget(target, remaining) : librarySize(target) == 0)) continue;
             ability.resetTargets();
             ability.getTargets().add(target);
-            if (!ability.isTargetNumberValid()) continue;
-            if (!watching) {
-                game.subscribeToEvents(this);
-                watching = true;
-                observer = pilot;
-            }
-            cycles++;
-            phase = phases.getPhase();
-            pending = new Cycle(ability, creature, target, recipe.damage());
-            return ability;
+            if (ability.isTargetNumberValid()) return ability;
         }
+        return rejectStart(start, ComboSetup.Status.NO_TARGET, outlet);
+    }
+
+    private SpellAbility rejectStart(ComboPilot pilot, ComboSetup.Status status, Card card) {
+        if (pilot != null) pilot.reportSetup(plan(), ComboSetup.Stage.EXECUTE, status, card.getName());
         return null;
     }
 
@@ -255,9 +421,9 @@ final class PersistMillLine implements ComboLine, ScopedSacrifice {
 
     private void observeAssembly(ComboPilot pilot, Map<String, Card> board) {
         if (!observedAvailability) {
-            var hand = pilot.namesIn(ZoneType.Hand);
-            if (plan().pieces().stream().allMatch(piece -> board.containsKey(piece.name()) || hand.contains(piece.name())
-                    || (piece.name().equals(recipe.support()) && pilot.namesIn(ZoneType.Command).contains(piece.name())))) {
+            var position = new ComboSetup.Position(pilot.getPlayer(), board);
+            if (plan().pieces().stream().allMatch(piece -> board.containsKey(piece.name())
+                    || position.deployable(this, piece.name()) != null)) {
                 observedAvailability = true;
                 pilot.reportRecipe(plan().id(), ComboPilot.Kind.PERSIST_ALL_AVAILABLE, recipe.creature());
             }
@@ -278,31 +444,22 @@ final class PersistMillLine implements ComboLine, ScopedSacrifice {
         }
     }
 
-    private SpellAbility deploy(ComboPilot pilot, Map<String, Card> board) {
-        if (!mayAssemble(pilot)) return null;
-        var hand = ManaLoopAssembly.hand(pilot.getPlayer());
-        if (plan().pieces().stream().anyMatch(p -> !board.containsKey(p.name()) && !hand.containsKey(p.name()))) return null;
-        for (String name : List.of(recipe.support(), recipe.outlet(), recipe.creature())) {
-            if (board.containsKey(name) || deployments.contains(name)) continue;
-            if (name.equals(recipe.creature()) && (!board.containsKey(recipe.support()) || !board.containsKey(recipe.outlet()))) {
-                continue;
-            }
-            var spell = pilot.castableFromHand(hand.get(name), null);
-            if (spell == null) continue;
-            var cost = spell.getPayCosts();
-            // If a printed extra discard is required, leave the exact discarded card to stock,
-            // but do not offer it if the other cards in hand are all recipe pieces.
-            if (!cost.isOnlyManaCost()
-                    && (!name.equals(recipe.creature()) || cost.getCostParts().stream().anyMatch(part ->
-                    !(part instanceof forge.game.cost.CostPartMana)
-                            && !(part instanceof CostDiscard discard && "1".equals(discard.getAmount())
-                            && "Card".equals(discard.getType())))
-                    || hand.keySet().stream().allMatch(n -> plan().pieces().stream().anyMatch(p -> p.name().equals(n)))
-                    || !forge.ai.ComputerUtilCost.canPayCost(spell, pilot.getPlayer(), false))) continue;
-            deployments.add(name);
-            return spell;
+    @Override public SpellAbility prepareDeployment(ComboPilot pilot, ComboSetup.Position position, Card card) {
+        boolean creature = card.getName().equals(recipe.creature());
+        if (creature && (!position.board().containsKey(recipe.support()) || !position.board().containsKey(recipe.outlet()))) {
+            return null;
         }
-        return null;
+        var spell = ComboSetup.Coordinated.super.prepareDeployment(pilot, position, card);
+        if (spell == null) return null;
+        var cost = spell.getPayCosts();
+        // Leave the actual discard to Forge, but don't offer it if hand contains only recipe pieces.
+        if (!cost.isOnlyManaCost() && (!creature || cost.getCostParts().stream().anyMatch(part ->
+                !(part instanceof forge.game.cost.CostPartMana)
+                        && !(part instanceof CostDiscard discard && "1".equals(discard.getAmount())
+                        && "Card".equals(discard.getType())))
+                || position.hand().keySet().stream().allMatch(n -> plan().pieces().stream().anyMatch(p -> p.name().equals(n)))
+                || !forge.ai.ComputerUtilCost.canPayCost(spell, pilot.getPlayer(), false))) return null;
+        return spell;
     }
 
     private static boolean readyCreature(Card card, Player player) {
@@ -376,24 +533,28 @@ final class PersistMillLine implements ComboLine, ScopedSacrifice {
     }
 
     private static boolean damageTarget(Player target, int remaining) {
-        return target.getLife() > 0 && target.getLife() <= remaining && target.canLoseLife()
+        return target.getLife() > 0 && target.getLife() <= Math.min(remaining, MAX_DAMAGE_PER_OPPONENT) && target.canLoseLife()
                 && !target.cantLose() && !target.cantLoseForZeroOrLessLife();
     }
 
-    private static boolean hasInterference(Player player) {
+    private static Card interferingPermanent(Player player, Card creature) {
         for (Card card : player.getGame().getCardsIn(List.of(ZoneType.Battlefield, ZoneType.Command))) {
             if (card.isPhasedOut()) continue;
             if (card.getStaticAbilities().stream().anyMatch(sa -> sa.checkConditions(StaticAbilityMode.DisableTriggers))) {
-                return true;
+                return card;
             }
             for (var replacement : card.getReplacementEffects()) {
-                // Conservatively skip native graveyard replacements before sacrificing. New
-                // interference after the offer is handled by the observed cycle checks.
+                // Screen for replacements that can affect this sacrifice, not other cards' deaths.
+                // Forge still applies the full replacement and trigger rules at resolution.
                 if (!replacement.isSuppressed() && replacement.getMode() == ReplacementType.Moved
-                        && replacement.getParamOrDefault("Destination", "").contains("Graveyard")) return true;
+                        && replacement.getParamOrDefault("Destination", "").contains("Graveyard")
+                        && (!replacement.hasParam("Origin")
+                        || ZoneType.listValueOf(replacement.getParam("Origin")).contains(ZoneType.Battlefield))
+                        && (creature == null ? !replacement.hasParam("ValidCard")
+                        : replacement.matchesValidParam("ValidCard", creature))) return card;
             }
         }
-        return false;
+        return null;
     }
 
     private static int librarySize(Player player) {

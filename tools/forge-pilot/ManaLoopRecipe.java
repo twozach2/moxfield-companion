@@ -18,7 +18,8 @@ record ManaLoopRecipe(String id, String producer, String untapper, String payoff
     }
 
     record FileRecipes(List<ManaLoopRecipe> mana, List<TopRecastLine.Recipe> top, List<PersistMillLine.Recipe> persist,
-                       List<SacDrainLine.Recipe> sacDrain, List<NativePayoffLine.Recipe> nativePayoffs) {}
+                       List<SacDrainLine.Recipe> sacDrain, List<NativePayoffLine.Recipe> nativePayoffs,
+                       boolean stockFirst) {}
 
     static FileRecipes loadFile(Path file) throws java.io.IOException {
         var recipes = new ArrayList<ManaLoopRecipe>();
@@ -27,6 +28,7 @@ record ManaLoopRecipe(String id, String producer, String untapper, String payoff
         var sacDrainRecipes = new ArrayList<SacDrainLine.Recipe>();
         var nativePayoffs = new ArrayList<NativePayoffLine.Recipe>();
         var ids = new HashSet<String>();
+        boolean stockFirst = false;
         try (BufferedReader reader = Files.newBufferedReader(file)) {
             String line;
             int lineNumber = 0;
@@ -34,6 +36,13 @@ record ManaLoopRecipe(String id, String producer, String untapper, String payoff
                 lineNumber++;
                 if (line.isBlank() || line.startsWith("#")) continue;
                 var fields = line.split("\t", -1);
+                if (fields[0].equals("@strategy")) {
+                    if (stockFirst || fields.length != 2 || !fields[1].equals("stock-first")) {
+                        throw new IllegalArgumentException("Invalid strategy at line " + lineNumber);
+                    }
+                    stockFirst = true;
+                    continue;
+                }
                 if (ids.size() == MAX_RECIPES) throw new IllegalArgumentException("Too many pilot recipes");
                 var nativeMode = NativePayoffLine.Mode.byTag(fields[0]);
                 if (nativeMode != null) {
@@ -52,17 +61,19 @@ record ManaLoopRecipe(String id, String producer, String untapper, String payoff
                     nativePayoffs.add(new NativePayoffLine.Recipe(nativeMode, plan));
                     continue;
                 }
-                if (Set.of("@recast", "@life-recast", "@persist-mill", "@persist-mill-tutors", "@persist-damage", "@sac-drain").contains(fields[0])) {
-                    if (fields.length != 5 || !validId(fields[1], ids)
-                            || !cardName(fields[2]) || !cardName(fields[3]) || !cardName(fields[4])
-                            || fields[2].equals(fields[3]) || fields[2].equals(fields[4]) || fields[3].equals(fields[4])) {
-                        throw new IllegalArgumentException("Invalid " + fields[0] + " recipe at line " + lineNumber);
+                var tag = fields[0];
+                if (Set.of("@recast", "@recast-damage", "@life-recast", "@persist-mill", "@persist-mill-tutors",
+                        "@persist-damage", "@sac-drain").contains(tag)) {
+                    int arity = tag.equals("@recast-damage") ? 6 : 5;
+                    if (fields.length != arity || !validId(fields[1], ids)
+                            || java.util.Arrays.stream(fields).skip(2).anyMatch(value -> !cardName(value))
+                            || java.util.Arrays.stream(fields).skip(2).distinct().count() != arity - 2) {
+                        throw new IllegalArgumentException("Invalid " + tag + " recipe at line " + lineNumber);
                     }
-                    var plan = new ComboPlan(fields[1], List.of(
-                            new ComboPlan.Piece(fields[2], true), new ComboPlan.Piece(fields[3], true),
-                            new ComboPlan.Piece(fields[4], true)));
-                    if (fields[0].equals("@recast") || fields[0].equals("@life-recast")) {
-                        topRecipes.add(new TopRecastLine.Recipe(plan, fields[0].equals("@life-recast")));
+                    var plan = new ComboPlan(fields[1], java.util.Arrays.stream(fields).skip(2)
+                            .map(name -> new ComboPlan.Piece(name, true)).toList());
+                    if (tag.equals("@recast") || tag.equals("@recast-damage") || tag.equals("@life-recast")) {
+                        topRecipes.add(new TopRecastLine.Recipe(plan, tag.equals("@life-recast")));
                     } else if (fields[0].equals("@sac-drain")) {
                         sacDrainRecipes.add(new SacDrainLine.Recipe(plan));
                     } else {
@@ -90,7 +101,7 @@ record ManaLoopRecipe(String id, String producer, String untapper, String payoff
         }
         if (ids.isEmpty()) throw new IllegalArgumentException("Pilot recipe file is empty");
         return new FileRecipes(List.copyOf(recipes), List.copyOf(topRecipes), List.copyOf(persistRecipes),
-                List.copyOf(sacDrainRecipes), List.copyOf(nativePayoffs));
+                List.copyOf(sacDrainRecipes), List.copyOf(nativePayoffs), stockFirst);
     }
 
     private static boolean validId(String raw, Set<String> ids) {
@@ -105,6 +116,14 @@ record ManaLoopRecipe(String id, String producer, String untapper, String payoff
     boolean matchesDeck(Set<String> mainboard, Set<String> commanders) {
         return mainboard.contains(producer) && mainboard.contains(untapper) && mainboard.contains(payoff)
                 && supports.stream().allMatch(name -> mainboard.contains(name) || commanders.contains(name));
+    }
+
+    boolean usesEnginePiece(String name) {
+        return producer.equals(name) || untapper.equals(name) || supports.contains(name);
+    }
+
+    boolean hasEngine(Set<String> battlefield) {
+        return battlefield.contains(producer) && battlefield.contains(untapper) && battlefield.containsAll(supports);
     }
 
     List<String> deploymentOrder() {

@@ -118,6 +118,16 @@ requirements are missing. Test against the stock pilot under the same
 conditions. A Spellbook match is a candidate plan, not an executable
 sequence of legal actions.
 
+If shuffled games do not show more verified executions, freeze the launcher
+and replay missed decisions before changing the policy again. Save the
+position, seat, phase, visible resources, and recipe binding before the
+choice. Check that the frozen pilot reproduces the miss; run the candidate
+from the same position, with Forge resolving the action. Record whether it
+acquires a piece, completes a cycle, eliminates an opponent, or wins. Keep
+full-deck snapshots private. Note transient state the snapshot could not
+restore and reproduce it separately in a synthetic regression. These
+replays test decisions conditional on a position, not how often it occurs.
+
 For a custom-pilot win-rate claim, replace only the focal pilot while
 keeping the three opponent pilots fixed. Bind both assignments and the
 custom implementation/data version to a new evidence era. Use the
@@ -198,6 +208,12 @@ The worker copies the frozen runtime before claiming and uses an isolated
 home for each JVM. It stores the validated terminal launcher record,
 including decisions, in the slot's `message`. Progress output does not
 count. A wall-clock expiry (including JVM startup) is recorded once as
-a timeout with no winner. A crash, invalid result, or bad binding records
-no result and consumes the ordinary retry budget. The launcher does not
-replay engine randomness from the ledger seed.
+a timeout with no winner. If Forge emitted progress, the slot records the
+last known turn and a JSON `message` with `reason` and `progress` (phase,
+priority, last stack action, last custom decision, and last reason to skip
+a recast, when available). New launchers also include a bounded list of
+recently verified actions. Report observed progress on timed-out games
+separately from natural results; no observation is not proof of no action.
+A crash, invalid result, or bad binding records no result and consumes
+the ordinary retry budget. The launcher does not replay engine randomness
+from the ledger seed.

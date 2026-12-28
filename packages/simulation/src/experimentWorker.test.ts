@@ -303,6 +303,131 @@ function slotRows(handle: DatabaseHandle): SlotRow[] {
 }
 
 describe('runExperimentWorker', () => {
+  it('keeps the last complete progress snapshot on a focal watchdog without inventing a winner', async () => {
+    const handle = openDatabase(':memory:');
+    const runDir = fs.mkdtempSync(path.join(os.tmpdir(), 'companion-worker-progress-'));
+    try {
+      seedArchive(handle);
+      const binding = {
+        adapterVersion: 'forge-focal-v1:exact',
+        pilotProfile: 'focal:custom:exact',
+      };
+      seedExperiment(handle, { scenarioCount: 1, target: 1, binding });
+      const progress = {
+        turn: 32,
+        phase: 'MAIN1',
+        activePlayer: 'Seat 2',
+        priorityPlayer: 'Seat 1',
+        stackEventsThisPhase: 6,
+        lastStackAction: { turn: 32, phase: 'MAIN1', kind: 'resolved', card: 'Dark Ritual' },
+        recastRejections: [
+          {
+            turn: 32,
+            phase: 'MAIN1',
+            planId: 'recipe',
+            kind: 'CAST_RESTRICTION',
+            card: 'Sphere of Resistance',
+          },
+        ],
+        engineExits: [
+          {
+            turn: 31,
+            phase: 'MAIN2',
+            card: 'Forensic Gadgeteer',
+            to: 'Graveyard',
+            resolvingCard: 'Diabolic Edict',
+          },
+        ],
+        lastPilotAction: {
+          turn: 29,
+          phase: 'MAIN2',
+          decision: { planId: 'recipe', kind: 'RECAST_DEPLOY', card: "Sensei's Divining Top" },
+        },
+        verifiedActions: [
+          {
+            turn: 27,
+            phase: 'UPKEEP',
+            decision: {
+              planId: 'recipe',
+              kind: 'LOOP_RECOVERY_UPKEEP_RESOLVED',
+              card: 'Basalt Monolith',
+            },
+          },
+          {
+            turn: 27,
+            phase: 'MAIN1',
+            decision: { planId: 'recipe', kind: 'LOOP_PAYOFF_RESOLVED', card: 'Walking Ballista' },
+          },
+        ],
+        setup: [
+          {
+            turn: 32,
+            phase: 'MAIN1',
+            planId: 'recipe',
+            stage: 'DEPLOY',
+            status: 'ENGINE_OFFERED',
+            card: 'Basalt Monolith',
+          },
+          {
+            turn: 31,
+            phase: 'MAIN1',
+            planId: 'recipe',
+            stage: 'TUTOR',
+            status: 'ENGINE_SEED_OFFERED',
+            card: 'Basalt Monolith',
+          },
+        ],
+      };
+      const adapter = {
+        ...workerFakeAdapter(),
+        focalExecution: binding,
+        async runBatch(): Promise<BatchRunResult> {
+          return {
+            parsed: {
+              engineBuild: 'test-engine',
+              games: [],
+              unsupportedCards: [],
+              incompleteBlocks: 0,
+            },
+            exitCode: null,
+            killed: true,
+            slotWatchdogExpired: true,
+            stdout: [
+              'PILOT_PROGRESS {"turn":20,"stackEventsThisPhase":0}',
+              `PILOT_PROGRESS ${JSON.stringify(progress)}`,
+              'PILOT_PROGRESS {"turn":33}',
+              'PILOT_PROGRESS {"turn":34,"stackEventsThisPhase":0}', // killed before newline
+            ].join('\n'),
+            stderr: '',
+            wallMs: 120_000,
+          };
+        },
+      };
+      await runExperimentWorker(handle, adapter, {
+        parallel: 1,
+        batchSize: 1,
+        runDir,
+        pilotProfile: binding.pilotProfile,
+        pilotMc: 'off',
+      });
+      const row = handle.sqlite
+        .prepare(
+          'SELECT focal_outcome, winner_seat, turns, end_reason, message FROM gauntlet_experiment_slots',
+        )
+        .get() as { message: string };
+      expect(row).toMatchObject({
+        focal_outcome: 'timeout',
+        winner_seat: null,
+        turns: 32,
+        end_reason: 'watchdog',
+      });
+      expect(JSON.parse(row.message)).toMatchObject({ progress });
+    } finally {
+      closeDatabase(handle);
+      fs.rmSync(runDir, { recursive: true, force: true });
+    }
+  });
+
   it('only claims the matching focal runtime and stages both revisions of a mirrored deck for every seat', async () => {
     const handle = openDatabase(':memory:');
     const runDir = fs.mkdtempSync(path.join(os.tmpdir(), 'companion-worker-binding-'));

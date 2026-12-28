@@ -1,6 +1,144 @@
 import { z } from 'zod';
 import { REPORT_SCHEMA_VERSION } from './version.js';
 
+const forgeFocalDecisionSchema = z.strictObject({
+  planId: z.string(),
+  kind: z.string(),
+  card: z.string(),
+});
+
+const forgeProgressPosition = {
+  turn: z.number().int().nonnegative(),
+  phase: z.string().optional(),
+};
+
+const forgeSetupChecksSchema = z
+  .array(
+    z.strictObject({
+      ...forgeProgressPosition,
+      planId: z.string().min(1),
+      stage: z.enum(['DEPLOY', 'TUTOR', 'FUND', 'PLAN', 'EXECUTE']),
+      status: z.enum([
+        'MISSING_PIECE',
+        'BLOCKED',
+        'NO_TARGET',
+        'NO_ENGINE_ANCHOR',
+        'MULTIPLE_MISSING_ENGINE_PIECES',
+        'NO_LEGAL_ACTION',
+        'OFFERED',
+        'PARTIAL_OFFERED',
+        'SEED_OFFERED',
+        'ENGINE_OFFERED',
+        'ENGINE_SEED_OFFERED',
+        'GRAVEYARD_CAST_OFFERED',
+        'TARGET_UNAVAILABLE',
+        'TARGET_SELECTED',
+        'PARTIAL_TARGET_SELECTED',
+        'SEED_TARGET_SELECTED',
+        'ENGINE_TARGET_SELECTED',
+        'ENGINE_SEED_TARGET_SELECTED',
+        'UNSUPPORTED_COST_MODIFIER',
+        'UNSUPPORTED_MANA_POOL',
+        'ENGINE_ACTION_UNAVAILABLE',
+        'PAYOFF_ACTION_UNAVAILABLE',
+        'NO_LETHAL_TARGET',
+        'PRODUCER_TAPPED',
+        'PRE_UNTAP_UNPAYABLE',
+        'PAYOFF_ALREADY_PAYABLE',
+        'INSUFFICIENT_PROJECTED_MANA',
+        'PLAN_INVALIDATED',
+        'STACK_INTERRUPTED',
+        'PLAN_SEEK',
+        'PLAN_RECOVER',
+        'PLAN_DEPLOY',
+        'PLAN_READY',
+        'PLAN_RESTRICTED',
+        'PLAN_INACCESSIBLE',
+        'PLAN_NO_ANCHOR',
+        'PLAN_SUPERSEDED',
+        'PERSIST_COUNTER_PRESENT',
+        'DRAW_SOURCE_OFFERED',
+        'DRAW_SOURCE_SELECTED',
+      ]),
+      card: z.string().min(1).optional(),
+    }),
+  )
+  .max(72)
+  .optional();
+
+const forgeEngineExitsSchema = z
+  .array(
+    z.strictObject({
+      ...forgeProgressPosition,
+      card: z.string().min(1),
+      to: z.string().min(1).optional(),
+      resolvingCard: z.string().min(1).optional(),
+    }),
+  )
+  .max(16)
+  .optional();
+
+const forgePilotActionSchema = z.strictObject({
+  ...forgeProgressPosition,
+  decision: forgeFocalDecisionSchema,
+});
+
+const forgeRecastRejectionsSchema = z
+  .array(
+    z.strictObject({
+      ...forgeProgressPosition,
+      planId: z.string().min(1),
+      kind: z.enum([
+        'CAST_RESTRICTION',
+        'MISSING_ENGINE_PIECE',
+        'MISSING_PAYOFF',
+        'INACTIVE_ENGINE',
+        'UNSUPPORTED_FINISH',
+        'RECAST_NOT_FREE',
+        'RECAST_UNAVAILABLE',
+        'DRAW_UNAVAILABLE',
+        'DRAW_BUDGET_EXHAUSTED',
+        'NO_LETHAL_TABLE_TARGETS',
+        'SHOT_BUDGET_EXHAUSTED',
+        'INSUFFICIENT_TABLE_LIFE',
+        'UNAVAILABLE_ACCESS',
+        'UNPAYABLE_ACCESS',
+        'STOCK_ACTION_PREFERRED',
+      ]),
+      card: z.string().min(1),
+    }),
+  )
+  .max(24)
+  .optional();
+
+export const forgeFocalProgressSchema = z.strictObject({
+  ...forgeProgressPosition,
+  activePlayer: z.string().optional(),
+  priorityPlayer: z.string().optional(),
+  stackEventsThisPhase: z.number().int().nonnegative(),
+  setup: forgeSetupChecksSchema,
+  engineExits: forgeEngineExitsSchema,
+  lastStackAction: z
+    .strictObject({
+      ...forgeProgressPosition,
+      kind: z.enum(['cast', 'stacked', 'resolved', 'fizzled']),
+      card: z.string(),
+    })
+    .optional(),
+  lastPilotAction: forgePilotActionSchema.optional(),
+  verifiedActions: z.array(forgePilotActionSchema).max(24).optional(),
+  recastRejections: forgeRecastRejectionsSchema,
+  // Already-pinned launchers emit just the last blocker in watchdog progress.
+  lastRecastBlocker: z
+    .strictObject({
+      ...forgeProgressPosition,
+      planId: z.string(),
+      kind: z.enum(['CAST_RESTRICTION', 'MISSING_PIECE']),
+      card: z.string(),
+    })
+    .optional(),
+});
+
 export const forgeFocalResultSchema = z.strictObject({
   focalSeat: z.number().int().min(1).max(4),
   arm: z.enum(['stock', 'custom']),
@@ -15,13 +153,61 @@ export const forgeFocalResultSchema = z.strictObject({
     'life-recast-payoff-v11',
     'sacrifice-drain-v12',
     'native-payoff-v13',
+    'life-recast-tutors-v14',
+    'life-recast-retention-v15',
+    'life-recast-cleanup-v16',
+    'life-recast-top-search-v17',
+    'life-recast-top-tutor-v18',
+    'shared-combo-setup-v19',
+    'mana-engine-first-v20',
+    'mana-engine-tutors-v21',
+    'mana-engine-seed-v22',
+    'mana-engine-retention-v23',
+    'mana-engine-recovery-v24',
+    'mana-engine-ruins-upkeep-v25',
+    'mana-engine-combat-retention-v26',
+    'mana-loop-cost-scope-v27',
+    'shared-plan-coordinator-v28',
+    'shared-plan-legal-move-v29',
+    'shared-plan-payoff-recovery-v30',
+    'shared-plan-payoff-conversion-v31',
+    'shared-partial-assembly-v32',
+    'shared-native-continuation-v33',
+    'shared-persist-revalidation-v34',
+    'shared-persist-start-eligibility-v35',
+    'shared-persist-graveyard-casting-v36',
+    'shared-draw-access-v37',
+    'shared-early-draw-access-v38',
+    'shared-pre-draw-tutors-v39',
+    'shared-native-search-v40',
+    'shared-observed-recast-v41',
+    'shared-payoff-and-recast-v42',
+    'shared-revealed-access-v43',
+    'shared-piece-retention-v44',
+    'shared-terminal-pod-v45',
+    'stock-first-persist-v46',
+    'stock-first-finish-v47',
+    'stock-first-mana-v48',
+    'stock-first-mana-tutor-v49',
+    'stock-first-recast-tutor-v50',
+    'stock-first-funded-persist-v51',
+    'stock-first-persist-commander-v52',
+    'stock-first-persist-native-v53',
+    'stock-first-persist-draw-v54',
+    'stock-first-persist-return-swing-v55',
+    'stock-first-persist-blocker-first-v56',
+    'stock-first-recast-finish-v57',
+    'stock-first-recast-development-v58',
   ]),
   outcome: z.enum(['win', 'loss', 'draw']),
   winnerSeat: z.number().int().min(0).max(4),
   turns: z.number().int().nonnegative(),
   oracleWin: z.boolean(),
   plans: z.array(z.string().min(1)).max(18),
-  decisions: z.array(z.strictObject({ planId: z.string(), kind: z.string(), card: z.string() })),
+  decisions: z.array(forgeFocalDecisionSchema),
+  setup: forgeSetupChecksSchema,
+  engineExits: forgeEngineExitsSchema,
+  recastRejections: forgeRecastRejectionsSchema,
 });
 
 /** Shared schema version for gauntlet manifests (GAUNTLET-PLAN.md §6.1). */

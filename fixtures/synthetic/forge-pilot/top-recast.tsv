@@ -4,4 +4,6 @@
 @recast	fixture:sun	Sensei's Divining Top	Mystic Forge	The Immortal Sun
 @recast	fixture:mechanaut	Sensei's Divining Top	Mystic Forge	Enthusiastic Mechanaut
 @recast	fixture:not-permission	Sensei's Divining Top	Fateful Discovery	Etherium Sculptor
+@recast-damage	fixture:forge-payoff	Sensei's Divining Top	Mystic Forge	Etherium Sculptor	Aetherflux Reservoir
+@recast-damage	fixture:mechanaut-payoff	Sensei's Divining Top	Mystic Forge	Enthusiastic Mechanaut	Aetherflux Reservoir
 @life-recast	fixture:life-payoff	Sensei's Divining Top	Bolas's Citadel	Aetherflux Reservoir

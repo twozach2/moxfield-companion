@@ -21,6 +21,8 @@ final class RecastEvidence {
     private final Consumer<ComboPilot.Decision> trace;
     private Offer offer;
     private int stackAbilityId = -1;
+    private int resolvedRecastId = -1;
+    private int observedFreeCycleSpend = 1;
     private Offer payoff;
     private Player payoffTarget;
     private boolean payoffDamage;
@@ -36,6 +38,17 @@ final class RecastEvidence {
     void watch(String recipeId, SpellAbility spell) {
         var card = spell.getHostCard();
         offer = new Offer(spell.getId(), card.getId(), recipeId, card.getName());
+        resolvedRecastId = -1;
+    }
+
+    boolean confirmCycle(int offeredId, int spent, boolean free) {
+        if (resolvedRecastId != offeredId || spent < 1) return false;
+        if (free) observedFreeCycleSpend = Math.max(observedFreeCycleSpend, spent);
+        return true;
+    }
+
+    int freeCycleCapacity(int additionalSpent) {
+        return Math.max(0, player.getZone(ZoneType.Library).size() - 1 - additionalSpent) / observedFreeCycleSpend;
     }
 
     void watchPayoff(String recipeId, LifeRecastPayoff.Shot shot) {
@@ -94,6 +107,7 @@ final class RecastEvidence {
         }
         boolean returned = player.getCardsIn(ZoneType.Battlefield).stream()
                 .anyMatch(card -> card.getId() == offer.cardId() && card.getController() == player);
+        if (returned) resolvedRecastId = offer.abilityId();
         finish(returned ? ComboPilot.Kind.RECAST_CYCLE_RESOLVED : ComboPilot.Kind.RECAST_RESOLVED_WITHOUT_RETURN);
     }
 

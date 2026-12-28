@@ -1,5 +1,6 @@
 package companion.forgepilot;
 
+import forge.ai.ComputerUtilCombat;
 import forge.card.mana.ManaCost;
 import forge.card.mana.ManaCostShard;
 import forge.game.ability.ApiType;
@@ -10,41 +11,92 @@ import forge.game.cost.CostRemoveCounter;
 import forge.game.player.Player;
 import forge.game.spellability.Spell;
 import forge.game.spellability.SpellAbility;
+import forge.game.staticability.StaticAbilityCantBeCast;
 import forge.game.zone.ZoneType;
 
+import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.List;
 import java.util.Set;
 
 /** A self-counter battery with a one-counter/one-damage activation. */
 final class CounterDamagePayoff {
-    static final int MAX_COUNTERS = 48;
+    private static final int MAX_TARGET_LIFE = 48;
     private static final CounterType P1P1 = CounterType.getType("P1P1");
     private static final Set<String> PUMP_PARAMS = Set.of("CounterType", "CounterNum", "Defined");
 
-    record Goal(Card card, long timestamp, boolean cast, Player target, int life, int counters,
-                ManaBudget.Price unitPrice, ManaBudget.Price totalPrice) {
+    sealed interface Projection permits Goal, Rejection {}
+
+    record Target(Player player, int life) {}
+
+    enum Rejection implements Projection {
+        ACTION_UNAVAILABLE(ComboSetup.Status.PAYOFF_ACTION_UNAVAILABLE),
+        NO_TARGET(ComboSetup.Status.NO_LETHAL_TARGET);
+
+        final ComboSetup.Status status;
+
+        Rejection(ComboSetup.Status status) {
+            this.status = status;
+        }
+    }
+
+    record Goal(Card card, long timestamp, ZoneType origin, List<Target> targets, int required, int counters,
+                ManaBudget.Price unitPrice) implements Projection {
+        boolean coversTable(Player player) {
+            int survivors = 0;
+            for (Player opponent : player.getOpponents()) if (!opponent.hasLost()) survivors++;
+            var shot = shotShape(card);
+            return targets.size() == survivors && shot != null
+                    && !StaticAbilityCantBeCast.cantBeActivatedAbility(shot.copy(player), card, player)
+                    && targets.stream().allMatch(target -> ComputerUtilCombat.predictDamageTo(target.player(), 1, card, false) == 1);
+        }
+
+        boolean cast() { return origin != ZoneType.Battlefield; }
+        boolean funded() { return counters >= required; }
+
+        Goal withoutLastTarget() {
+            int last = targets.size() - 1;
+            return new Goal(card, timestamp, origin, targets.subList(0, last),
+                    required - targets.get(last).life(), counters, unitPrice);
+        }
+
+        ManaBudget.Price totalPrice() {
+            int mana = cast() ? required * 2 : Math.max(0, required - counters) * unitPrice.generic();
+            return ManaBudget.Price.of(ManaCost.get(mana));
+        }
+
+        Goal afterCharge(Card permanent) {
+            return new Goal(permanent, permanent.getGameTimestamp(), ZoneType.Battlefield, targets,
+                    required, CounterDamagePayoff.counters(permanent), unitPrice);
+        }
+
         boolean stillAvailable(Player player) {
             var shot = shotShape(card);
-            return card.getGameTimestamp() == timestamp && target.getLife() == life && targetable(shot, player, target)
-                    && (cast ? card.getOwner() == player && card.isInZone(ZoneType.Hand)
+            return card.getGameTimestamp() == timestamp && targets.stream().allMatch(target ->
+                    target.player().getLife() == target.life() && targetable(shot, player, target.player()))
+                    && (cast() ? card.getOwner() == player && card.isInZone(origin)
                              : card.getController() == player && card.isInZone(ZoneType.Battlefield)
                                 && !card.isPhasedOut() && !card.isFaceDown() && CounterDamagePayoff.counters(card) == counters);
         }
 
+        boolean actionable(Player player) {
+            return funded() ? stillAvailable(player) && shot(card, player, targets.get(0).player()) != null
+                    : funding(player) != null;
+        }
+
         SpellAbility funding(Player player) {
             if (!stillAvailable(player) || !card.canReceiveCounters(P1P1)) return null;
-            if (cast) {
+            if (cast()) {
                 SpellAbility original = xSpell(card);
                 if (original == null || !(original.copy(player) instanceof Spell spell)) return null;
-                spell.setXManaCostPaid(life);
-                Card host = spell.canPlayFromHost();
-                if (host == null) return null;
-                var previous = host.getCastSA();
-                try {
-                    return spell.checkRestrictions(host, player) ? spell : null;
-                } finally {
-                    host.setCastSA(previous);
+                spell.setXManaCostPaid(required);
+                if (origin == ZoneType.Hand) return ComboPilot.castAllowed(spell, player) ? spell : null;
+                for (var option : card.getMayPlay().values()) {
+                    if (!ComboPilot.normalGraveyardCastPermission(option, player)) continue;
+                    spell.setMayPlay(option);
+                    if (ComboPilot.castAllowed(spell, player)) return spell;
                 }
+                return null;
             }
             SpellAbility pump = pumpShape(card);
             if (pump == null) return null;
@@ -57,28 +109,38 @@ final class CounterDamagePayoff {
         return shotShape(card) != null && pumpShape(card) != null;
     }
 
-    static boolean needsFundingInHand(Card card) {
+    static boolean needsFunding(Card card) {
         return supports(card) && xSpell(card) != null;
     }
 
-    static Goal project(Card card, Player player, boolean cast) {
-        if (!supports(card) || (cast && xSpell(card) == null)) return null;
+    static boolean fundableFromGraveyard(Card card, Player player) {
+        return ComboPilot.hasNormalGraveyardCastPermission(card, player) && needsFunding(card);
+    }
+
+    static SpellAbility fundingShape(Card card, boolean cast) {
+        return cast ? xSpell(card) : pumpShape(card);
+    }
+
+    static Projection project(Card card, Player player, boolean cast) {
         var pump = pumpShape(card);
         var shot = shotShape(card);
+        if (pump == null || shot == null || (cast && xSpell(card) == null)) return Rejection.ACTION_UNAVAILABLE;
         var unit = cast ? ManaLoopPilot.price(pump.getPayCosts(), false)
                 : ManaLoopPilot.ordinaryPrice(pump.copy(player), player, false);
-        if (unit == null || !unit.exact().isEmpty() || unit.generic() <= 0) return null;
+        if (unit == null || !unit.exact().isEmpty() || unit.generic() <= 0) return Rejection.ACTION_UNAVAILABLE;
+        var origin = !cast ? ZoneType.Battlefield : card.isInZone(ZoneType.Graveyard) ? ZoneType.Graveyard : ZoneType.Hand;
         int count = cast ? 0 : counters(card);
-        for (Player target : player.getOpponents().stream()
+        var targets = new ArrayList<Target>();
+        int required = 0;
+        for (Player opponent : player.getOpponents().stream()
                 .sorted(Comparator.comparingInt(Player::getLife).thenComparingInt(Player::getId)).toList()) {
-            int life = target.getLife();
-            if (life <= count || life > MAX_COUNTERS || !targetable(shot, player, target)) continue;
-            int cost = cast ? life * 2 : (life - count) * unit.generic();
-            var goal = new Goal(card, card.getGameTimestamp(), cast, target, life, count, unit,
-                    ManaBudget.Price.of(ManaCost.get(cost)));
-            if (goal.funding(player) != null) return goal;
+            int life = opponent.getLife();
+            if (life > MAX_TARGET_LIFE || !targetable(shot, player, opponent)) continue;
+            targets.add(new Target(opponent, life));
+            required += life;
         }
-        return null;
+        if (targets.isEmpty()) return Rejection.NO_TARGET;
+        return new Goal(card, card.getGameTimestamp(), origin, List.copyOf(targets), required, count, unit);
     }
 
     static int counters(Card card) {
@@ -101,7 +163,7 @@ final class CounterDamagePayoff {
         return shot.canTarget(target);
     }
 
-    private static SpellAbility shotShape(Card card) {
+    static SpellAbility shotShape(Card card) {
         var ability = ManaLoopPilot.find(card, ApiType.DealDamage);
         if (!ManaLoopPilot.damageShape(ability)) return null;
         var parts = ability.getPayCosts().getCostParts();

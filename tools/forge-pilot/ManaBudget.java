@@ -61,6 +61,14 @@ record ManaBudget(List<Integer> units) {
         return from(result);
     }
 
+    ManaBudget includingColor(String color) {
+        int index = COLORS.indexOf(color);
+        if (units.get(index) > 0) return this;
+        int[] result = units.stream().mapToInt(Integer::intValue).toArray();
+        result[index] = 1;
+        return from(result);
+    }
+
     // Choose no spend order for colored generic mana. For a cycle, model only forced spends:
     // exact pips, or generic mana from an entirely colorless pool.
     ManaBudget afterUntap(Price price) {
@@ -84,6 +92,12 @@ record ManaBudget(List<Integer> units) {
             if (units.get(i) < before.units.get(i)) return false;
         }
         return total() > before.total();
+    }
+
+    /** Ordinary colors are interchangeable when all remaining payments are generic. */
+    ManaBudget forGenericCosts() {
+        int amount = total();
+        return units.get(COLORLESS) == amount ? this : new ManaBudget(List.of(0, 0, 0, 0, 0, amount));
     }
 
     boolean isEmpty() {

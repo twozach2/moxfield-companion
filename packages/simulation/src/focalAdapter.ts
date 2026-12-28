@@ -117,11 +117,16 @@ export function parseFocalResult(
     (arm === 'stock'
       ? result.policy !== 'forge-default' ||
         result.plans.length !== 0 ||
-        result.decisions.length !== 0
+        result.decisions.length !== 0 ||
+        (result.setup?.length ?? 0) !== 0 ||
+        (result.engineExits?.length ?? 0) !== 0 ||
+        (result.recastRejections?.length ?? 0) !== 0
       : result.policy === 'forge-default' ||
         plans.size === 0 ||
         plans.size !== result.plans.length ||
-        result.decisions.some((decision) => !plans.has(decision.planId)))
+        result.decisions.some((decision) => !plans.has(decision.planId)) ||
+        result.setup?.some((check) => !plans.has(check.planId)) ||
+        result.recastRejections?.some((check) => !plans.has(check.planId)))
   ) {
     throw invalidInput('Forge focal result does not match its scheduled arm, seat, or outcome');
   }

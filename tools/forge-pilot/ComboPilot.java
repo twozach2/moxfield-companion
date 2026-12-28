@@ -1,7 +1,7 @@
 package companion.forgepilot;
 
+import com.google.common.eventbus.Subscribe;
 import forge.LobbyPlayer;
-import forge.StaticData;
 import forge.card.ColorSet;
 import forge.ai.AiController;
 import forge.ai.ComputerUtilMana;
@@ -9,11 +9,16 @@ import forge.ai.ComputerUtilCost;
 import forge.ai.LobbyPlayerAi;
 import forge.ai.PlayerControllerAi;
 import forge.card.ICardFace;
+import forge.card.mana.ManaCost;
+import forge.card.mana.ManaCostShard;
 import forge.game.Game;
+import forge.game.GameActionUtil;
 import forge.game.ability.ApiType;
 import forge.game.card.Card;
 import forge.game.card.CardCollection;
 import forge.game.card.CardCollectionView;
+import forge.game.card.CardPlayOption;
+import forge.game.event.GameEventCardChangeZone;
 import forge.game.phase.PhaseType;
 import forge.game.player.DelayedReveal;
 import forge.game.player.Player;
@@ -27,13 +32,14 @@ import forge.game.GameObject;
 import forge.game.GameEntity;
 import forge.game.cost.Cost;
 import forge.util.collect.FCollectionView;
+import org.apache.commons.lang3.tuple.ImmutablePair;
 
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
-import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 
@@ -43,14 +49,23 @@ final class ComboPilot extends PlayerControllerAi {
     static final String TUTOR = "Demonic Tutor";
 
     enum Kind {
-        OFFER_ACTION, NAME_CARD, OFFER_TUTOR, SELECT_TUTOR_TARGET,
-        LOOP_DEPLOY, LOOP_DEPLOY_RESOLVED, LOOP_PREPARE_UNTAP, LOOP_TAP, LOOP_UNTAP, LOOP_FUND_PAYOFF,
+        OFFER_ACTION, NAME_CARD, OFFER_TUTOR, SELECT_TUTOR_TARGET, PLAN_NATIVE_SEARCH_TARGET,
+        PLAN_RETAIN_DISCARD, PLAN_RETAIN_SACRIFICE, PLAN_RETAIN_ATTACK, PLAN_RETAIN_BLOCK, PLAN_RETAIN_ACTION,
+        RETURN_SWING_HOLD, BLOCKER_BEFORE_REMOVAL,
+        PLAN_DRAW_TUTOR_OFFER, PLAN_DRAW_TUTOR_TARGET, PLAN_DRAW_DEPLOY, PLAN_DRAW_ACTIVATE, PLAN_DRAW_FOUND, PLAN_DRAW_ORDER,
+        LOOP_ENGINE_SEED_TUTOR, LOOP_ENGINE_TUTOR, LOOP_ENGINE_DEPLOY,
+        LOOP_RECOVERY_OFFER, LOOP_RECOVERY_TARGET, LOOP_RECOVERY_CAST, LOOP_RECOVERY_RESOLVED, LOOP_RECOVERY_UPKEEP_RESOLVED,
+        LOOP_DEPLOY, LOOP_DEPLOY_RESOLVED,
+        LOOP_PREPARE_UNTAP, LOOP_TAP, LOOP_UNTAP, LOOP_FUND_PAYOFF,
         LOOP_PAYOFF, LOOP_PAYOFF_RESOLVED, RECAST_DEPLOY, RECAST_ATTACH, RECAST_DRAW, RECAST_CAST,
+        RECAST_SAVE_TOP, RECAST_TOP_ORDER, RECAST_RECOVERY,
         RECAST_ON_STACK, RECAST_CYCLE_RESOLVED, RECAST_FIZZLED, RECAST_RESOLVED_WITHOUT_RETURN,
         RECAST_REMOVED_FROM_STACK, RECAST_STACK_ENTRY_UNOBSERVED, RECAST_RESOLUTION_UNOBSERVED,
         RECAST_PAYOFF, RECAST_PAYOFF_RESOLVED,
         PERSIST_ALL_AVAILABLE, PERSIST_ASSEMBLED, PERSIST_DEPLOY, PERSIST_SACRIFICE, PERSIST_CYCLE_RESOLVED,
         PERSIST_LIBRARY_EMPTIED, PERSIST_FAILED_DRAW_AFTER_MILL, PERSIST_DAMAGE_RESOLVED,
+        PERSIST_PAYMENT_UNCONFIRMED, PERSIST_PAYOFF_UNCONFIRMED, PERSIST_RETURN_UNCONFIRMED,
+        PERSIST_NOT_REPEATABLE, PERSIST_PAYOFF_CHANGED,
         SAC_DRAIN_DEPLOY, SAC_DRAIN_OFFER, SAC_DRAIN_RESOLVED, SAC_DRAIN_CYCLE_RESOLVED,
         NATIVE_DEPLOY, NATIVE_OFFER, NATIVE_PROGRESS, NATIVE_PAYOFF_RESOLVED
     }
@@ -76,70 +91,52 @@ final class ComboPilot extends PlayerControllerAi {
                 .toList();
     }
 
-    private enum Tutor {
-        DEMONIC(TUTOR, ZoneType.Hand, "Card"),
-        ENLIGHTENED("Enlightened Tutor", ZoneType.Library, "Artifact,Enchantment"),
-        WORLDLY("Worldly Tutor", ZoneType.Library, "Creature"),
-        VAMPIRIC("Vampiric Tutor", ZoneType.Library, "Card");
+    static final String STOCK_FIRST_PERSIST_NATIVE_VERSION = "stock-first-persist-native-v53";
+    static final String STOCK_FIRST_FINISH_VERSION = "stock-first-finish-v47";
+    static final String STOCK_FIRST_MANA_VERSION = "stock-first-mana-tutor-v49";
+    static final String STOCK_FIRST_RECAST_FINISH_VERSION = "stock-first-recast-finish-v57";
+    static final String STOCK_FIRST_RECAST_DEVELOPMENT_VERSION = "stock-first-recast-development-v58";
 
-        final String name;
-        final ZoneType destination;
-        final String changeType;
-
-        Tutor(String name, ZoneType destination, String changeType) {
-            this.name = name;
-            this.destination = destination;
-            this.changeType = changeType;
-        }
-
-        boolean matches(SpellAbility spell) {
-            if (spell.getApi() != ApiType.ChangeZone || !spell.getHostCard().getName().equals(name)
-                    || !"Library".equals(spell.getParam("Origin"))
-                    || !destination.name().equals(spell.getParam("Destination"))
-                    || !changeType.equals(spell.getParam("ChangeType"))
-                    || !"1".equals(spell.getParamOrDefault("ChangeNum", "1"))
-                    || (destination == ZoneType.Library && !"0".equals(spell.getParam("LibraryPosition")))) return false;
-            var sub = spell.getSubAbility();
-            return this == VAMPIRIC ? sub != null && sub.getApi() == ApiType.LoseLife
-                    && "2".equals(sub.getParam("LifeAmount")) && sub.getSubAbility() == null : sub == null;
-        }
-
-        boolean accepts(String piece) {
-            if (this == DEMONIC || this == VAMPIRIC) return true;
-            // Look up the recipe's declared name in public card data, not in the deck.
-            var face = StaticData.instance().getCommonCards().getFaceByName(piece);
-            return face != null && (this == WORLDLY ? face.getType().isCreature()
-                    : face.getType().isArtifact() || face.getType().isEnchantment());
-        }
-    }
-
-    private record TutorCandidate(String planId, String piece, BooleanSupplier stillMissing) {}
-    private record TutorPlan(int spellId, Tutor tutor, TutorCandidate candidate) {}
-
+    private final boolean stockFirst;
+    private final boolean developRecast;
     private final List<ComboLine> lines;
     private final ManaLoopPilot manaLoops;
-    private final ManaLoopAssembly assembly;
+    private final ComboSetup setup;
+    private final ComboCoordinator coordinator;
+    private SpellAbility keepLook;
     private final ManaLoopEvidence loopEvidence;
     private final RecastEvidence recastEvidence;
     private final List<PersistMillLine> persistLines;
+    private final PersistMillLine returnSwingPlan;
+    private final PersistMillLine blockerBeforeRemovalPlan;
     private final List<ScopedSacrifice> sacrificeLines;
     private final AiController sacrificeDecider;
     private final Consumer<Decision> trace;
-    private int tutorAttemptTurn = -1;
-    private TutorPlan tutorPlan;
+    private final PilotProgress progress;
 
     private ComboPilot(Game game, Player player, LobbyPlayer lobby, List<ComboLine> lines, List<ManaLoopRecipe> recipes,
-                       Consumer<Decision> trace) {
+                       Consumer<Decision> trace, PilotProgress progress, boolean stockFirst) {
         super(game, player, lobby);
+        this.stockFirst = stockFirst;
+        this.developRecast = stockFirst && recipes.isEmpty() && !lines.isEmpty()
+                && lines.stream().allMatch(line -> line instanceof TopRecastLine recast && recast.supportsStockFirstTutor());
         this.lines = List.copyOf(lines);
         this.trace = trace;
-        this.manaLoops = new ManaLoopPilot(recipes, trace);
-        this.assembly = new ManaLoopAssembly(recipes, trace);
+        this.progress = progress;
+        this.manaLoops = new ManaLoopPilot(recipes, trace, progress, stockFirst);
+        this.setup = new ComboSetup(this.lines, recipes, manaLoops, progress);
+        this.coordinator = setup.coordinator;
         this.loopEvidence = recipes.isEmpty() ? null : new ManaLoopEvidence(player, game, trace);
         this.recastEvidence = lines.stream().anyMatch(TopRecastLine.class::isInstance)
                 ? new RecastEvidence(player, game, trace) : null;
         this.persistLines = lines.stream().filter(PersistMillLine.class::isInstance)
                 .map(PersistMillLine.class::cast).toList();
+        boolean blockerFirst = stockFirst && Boolean.getBoolean(BlockerBeforeRemoval.PROPERTY);
+        boolean returnSwing = stockFirst && !blockerFirst && Boolean.getBoolean(ReturnSwing.PROPERTY);
+        var combatPlan = blockerFirst || returnSwing
+                ? persistLines.stream().filter(line -> line.damageOutlet() != null).findFirst().orElse(null) : null;
+        this.blockerBeforeRemovalPlan = blockerFirst ? combatPlan : null;
+        this.returnSwingPlan = returnSwing ? combatPlan : null;
         this.sacrificeLines = lines.stream().filter(ScopedSacrifice.class::isInstance)
                 .map(ScopedSacrifice.class::cast).toList();
         AiController stock = super.getAi();
@@ -157,6 +154,7 @@ final class ComboPilot extends PlayerControllerAi {
                 return stock.chooseSacrificeType(type, ability, effect, count, excluded);
             }
         };
+        if (progress != null) game.subscribeToEvents(this);
     }
 
     @Override
@@ -194,9 +192,65 @@ final class ComboPilot extends PlayerControllerAi {
         return super.chooseCardsForEffect(options, ability, title, min, max, optional, params);
     }
 
+    @Override
+    public CardCollectionView orderMoveToZoneList(CardCollectionView cards, ZoneType destination, SpellAbility ability) {
+        var stock = super.orderMoveToZoneList(cards, destination, ability);
+        var player = getPlayer();
+        if (stockFirst || destination != ZoneType.Library || ability == null || ability.getApi() != ApiType.RearrangeTopOfLibrary
+                || player.getController() != this || ability.getActivatingPlayer() != player
+                || ability.usesTargeting() || !"You".equals(ability.getParam("Defined"))
+                || ability.hasParam("RearrangePlayer")) return stock;
+        var pick = setup.pickRevealed(this, stock);
+        if (ability.hasParam("MayShuffle")) keepLook = pick == null ? null : ability;
+        // Forge inserts each returned card at index zero: the last insertion is the next draw.
+        if (pick == null || stock.get(stock.size() - 1) == pick.card()) return stock;
+        var ordered = new CardCollection(stock);
+        ordered.remove(pick.card());
+        ordered.add(pick.card());
+        pick.report(this, ability);
+        return ordered;
+    }
+
+    @Override
+    public ImmutablePair<CardCollection, CardCollection> arrangeForScry(CardCollection cards) {
+        var stock = super.arrangeForScry(cards);
+        if (stockFirst || getPlayer().getController() != this) return stock;
+        var pick = setup.pickRevealed(this, cards);
+        if (pick == null) return stock;
+        var top = stock.getLeft();
+        if (!top.isEmpty() && top.get(0) == pick.card()) return stock;
+        // Scry's returned top list is in draw order, unlike the rearrange hook.
+        stock.getRight().remove(pick.card());
+        top.remove(pick.card());
+        top.add(0, pick.card());
+        pick.report(this, null);
+        return stock;
+    }
+
+    @Override
+    public CardCollectionView chooseCardsToDiscardToMaximumHandSize(int count) {
+        var stock = super.chooseCardsToDiscardToMaximumHandSize(count);
+        var player = getPlayer();
+        if (stockFirst || player.getController() != this || !coordinator.enabled() || stock.isEmpty()) return stock;
+        var position = new ComboSetup.Position(player);
+        coordinator.refresh(this, position, false);
+        return coordinator.retainSelection(this, position, stock, player.getCardsIn(ZoneType.Hand),
+                (options, n) -> super.getAi().getCardsToDiscard(n, n, options, null), Kind.PLAN_RETAIN_DISCARD);
+    }
+
     boolean isPlanPiece(String name) {
         return lines.stream().anyMatch(line -> line.plan().pieces().stream().anyMatch(p -> p.name().equals(name)))
                 || manaLoops.usesPiece(name);
+    }
+
+    @Subscribe public void onComboPieceExit(GameEventCardChangeZone event) {
+        var from = event.from();
+        if (from == null || from.zoneType() != ZoneType.Battlefield || from.player() == null
+                || from.player().getId() != getPlayer().getId() || !isPlanPiece(event.card().getName())) return;
+        var to = event.to() == null ? null : event.to().zoneType();
+        if (to == ZoneType.Battlefield) return;
+        var resolving = getPlayer().getGame().getStack().getResolvingAbility();
+        progress.onEngineExit(event.card().getName(), to, resolving == null ? null : resolving.getHostCard().getName());
     }
 
     static LobbyPlayerAi focalSeat(String name, List<Registration> registrations, Consumer<Decision> trace) {
@@ -205,13 +259,18 @@ final class ComboPilot extends PlayerControllerAi {
 
     static LobbyPlayerAi focalSeat(String name, List<Registration> registrations, List<ManaLoopRecipe> recipes,
                                    Consumer<Decision> trace) {
+        return focalSeat(name, registrations, recipes, trace, null, false);
+    }
+
+    static LobbyPlayerAi focalSeat(String name, List<Registration> registrations, List<ManaLoopRecipe> recipes,
+                                   Consumer<Decision> trace, PilotProgress progress, boolean stockFirst) {
         var plans = List.copyOf(registrations);
         return new LobbyPlayerAi(name, Set.of()) {
             @Override
             public Player createIngamePlayer(Game game, int id) {
                 Player player = new Player(getName(), game, id);
                 var lines = plans.stream().map(Registration::createLine).toList();
-                player.setFirstController(new ComboPilot(game, player, this, lines, recipes, trace));
+                player.setFirstController(new ComboPilot(game, player, this, lines, recipes, trace, progress, stockFirst));
                 return player;
             }
         };
@@ -222,24 +281,110 @@ final class ComboPilot extends PlayerControllerAi {
         var player = getPlayer();
         var game = player.getGame();
         if (player.getController() == this && game.getPhaseHandler().getPriorityPlayer() == player) {
+            if (stockFirst) return chooseStockFirst();
             if (recastEvidence != null) recastEvidence.atPriority();
+            var position = coordinator.enabled() ? new ComboSetup.Position(player) : null;
+            if (position != null) coordinator.refresh(this, position, true);
             for (ComboLine line : lines) {
+                if (!coordinator.allows(line) && !(line instanceof ComboSetup.Coordinated goal && goal.continuing())) {
+                    continue;
+                }
                 SpellAbility choice = line.chooseAction(this);
                 if (choice != null) {
                     report(line.plan(), line.actionKind(choice), choice.getHostCard().getName());
                     return List.of(choice);
                 }
+                if (line instanceof TopRecastLine recast && coordinator.isActive(recast)) {
+                    SpellAbility save = recast.saveThreatenedTop(this);
+                    if (save != null) {
+                        report(line.plan(), Kind.RECAST_SAVE_TOP, save.getHostCard().getName());
+                        return List.of(save);
+                    }
+                }
             }
-            SpellAbility loop = manaLoops.chooseAction(this);
+            SpellAbility loop = manaLoops.chooseAction(this, position, coordinator.activeId());
             if (loop != null) return List.of(loop);
-            if (isOwnMain() && game.getStack().isEmpty()) {
-                SpellAbility deployment = assembly.chooseDeployment(this);
-                if (deployment != null) return List.of(deployment);
-                SpellAbility tutor = chooseTutor();
-                if (tutor != null) return List.of(tutor);
+            var stack = game.getStack();
+            if (stack.isEmpty() && !stack.isFrozen() && !stack.hasSimultaneousStackEntries()
+                    && stack.getResolvingAbility() == null) {
+                if (position == null) position = new ComboSetup.Position(player);
+                var window = setupWindow();
+                SpellAbility preparation = switch (window) {
+                    case MAIN -> setup.chooseMainSetup(this, position);
+                    case UPKEEP, PREVIOUS_END_STEP -> setup.chooseBeforeDraw(this, position, window);
+                    case NONE -> null;
+                };
+                if (preparation != null) return List.of(preparation);
             }
+            var stock = setup.preserveTutoredDraw(super.chooseSpellAbilityToPlay());
+            return position == null ? stock : coordinator.retainActions(this, position, stock);
         }
         return super.chooseSpellAbilityToPlay();
+    }
+
+    private List<SpellAbility> chooseStockFirst() {
+        var player = getPlayer();
+        var stack = player.getGame().getStack();
+        if (recastEvidence != null) recastEvidence.atPriority();
+        if (stack.isFrozen() || stack.hasSimultaneousStackEntries() || stack.getResolvingAbility() != null) {
+            return super.chooseSpellAbilityToPlay();
+        }
+        boolean idle = stack.isEmpty();
+        var window = setupWindow();
+        var position = window == ComboSetup.Window.MAIN ? new ComboSetup.Position(player) : null;
+        if (position != null) {
+            boolean funding = manaLoops.continuing(this);
+            if (funding) {
+                var action = manaLoops.chooseAction(this, position, null);
+                if (action != null) return List.of(action);
+            }
+            for (var line : lines) {
+                var action = line.chooseStockFirst(this, position, idle);
+                if (action == null) continue;
+                report(line.plan(), line.actionKind(action), action.getHostCard().getName());
+                return List.of(action);
+            }
+            if (idle && !funding) {
+                var action = manaLoops.chooseAction(this, position, null);
+                if (action != null) return List.of(action);
+            }
+            if (idle) {
+                var cast = setup.deployStockFirstSearch(this, position);
+                if (cast != null) return List.of(cast);
+            }
+        }
+        var stock = super.chooseSpellAbilityToPlay();
+        if (!idle || window == ComboSetup.Window.NONE) return stock;
+        var search = setup.chooseStockFirstTutor(this, window, stock);
+        if (search != null) return List.of(search);
+        if (developRecast && position != null && player.getGame().getPhaseHandler().getPhase() == PhaseType.MAIN2
+                && (stock == null || stock.isEmpty())) {
+            var development = setup.chooseRecastDevelopment(this, position);
+            if (development != null) return List.of(development);
+        }
+        if (window == ComboSetup.Window.MAIN && blockerBeforeRemovalPlan != null && stock != null && stock.size() == 1) {
+            var blocker = BlockerBeforeRemoval.choose(player, stock.get(0));
+            if (blocker != null) {
+                report(blockerBeforeRemovalPlan.plan(), Kind.BLOCKER_BEFORE_REMOVAL, blocker.getHostCard().getName());
+                return List.of(blocker);
+            }
+        }
+        return stock;
+    }
+
+    boolean stockFirst() { return stockFirst; }
+
+    boolean developsRecast() { return developRecast; }
+
+    ComboSetup.Window setupWindow() {
+        if (isOwnMain()) return ComboSetup.Window.MAIN;
+        var player = getPlayer();
+        var phase = player.getGame().getPhaseHandler();
+        if (phase.is(PhaseType.UPKEEP, player)) return ComboSetup.Window.UPKEEP;
+        if (phase.getPhase() == PhaseType.END_OF_TURN && phase.getPlayerTurn() != player && phase.getNextTurn() == player) {
+            return ComboSetup.Window.PREVIOUS_END_STEP;
+        }
+        return ComboSetup.Window.NONE;
     }
 
     boolean isOwnMain() {
@@ -248,48 +393,20 @@ final class ComboPilot extends PlayerControllerAi {
                 && (phase.getPhase() == PhaseType.MAIN1 || phase.getPhase() == PhaseType.MAIN2);
     }
 
-    private SpellAbility chooseTutor() {
-        Player player = getPlayer();
-        int turn = player.getGame().getPhaseHandler().getTurn();
-        // These are the pinned engine's public search-prevention keywords.
-        if (tutorAttemptTurn == turn || player.hasKeyword("CantSearchLibrary")
-                || player.hasKeyword("Spells and abilities you control can't cause you to search your library.")) {
-            return null;
-        }
-        Set<String> hand = namesIn(ZoneType.Hand);
-        boolean extended = persistLines.stream().anyMatch(PersistMillLine::extendedTutors);
-        if (!hand.contains(TUTOR) && (!extended || java.util.Arrays.stream(Tutor.values())
-                .noneMatch(tutor -> hand.contains(tutor.name)))) return null;
-        Set<String> battlefield = namesIn(ZoneType.Battlefield);
-        for (var line : lines) {
-            var plan = line.plan();
-            var persist = line instanceof PersistMillLine p && p.extendedTutors() ? p : null;
-            String missing = persist == null ? plan.missingPiece(hand, battlefield) : persist.tutorMissing(this);
-            if (missing == null || (persist == null && !line.mayAssemble(this))) continue;
-            var candidate = new TutorCandidate(plan.id(), missing, () -> persist == null
-                    ? line.mayAssemble(this) && missing.equals(plan.missingPiece(namesIn(ZoneType.Hand), namesIn(ZoneType.Battlefield)))
-                    : missing.equals(persist.tutorMissing(this)));
-            for (Tutor tutor : persist == null ? List.of(Tutor.DEMONIC) : List.of(Tutor.values())) {
-                if (!hand.contains(tutor.name) || !tutor.accepts(missing)) continue;
-                if (tutor.destination == ZoneType.Library && (!player.canDraw()
-                        || player.getCardsIn(ZoneType.Library).isEmpty()
-                        || (tutor == Tutor.VAMPIRIC && player.getLife() <= 2))) continue;
-                SpellAbility offered = offerTutor(turn, tutor, candidate);
-                if (offered != null) return offered;
-            }
-        }
-        var hint = assembly.tutorHint(player);
-        return hint == null ? null : offerTutor(turn, Tutor.DEMONIC, new TutorCandidate(hint.recipe().id(), hint.piece(),
-                () -> assembly.stillMissing(hint, player)));
+    SpellAbility deploy(ComboSetup.Coordinated goal, Map<String, Card> board) {
+        return deploy(goal, new ComboSetup.Position(getPlayer(), board));
     }
 
-    private SpellAbility offerTutor(int turn, Tutor tutor, TutorCandidate candidate) {
-        SpellAbility spell = castableFromHand(tutor.name);
-        if (spell == null || !tutor.matches(spell)) return null;
-        tutorAttemptTurn = turn;
-        tutorPlan = new TutorPlan(spell.getId(), tutor, candidate);
-        trace.accept(new Decision(candidate.planId(), Kind.OFFER_TUTOR, tutor.name));
-        return spell;
+    SpellAbility deploy(ComboSetup.Coordinated goal, ComboSetup.Position position) {
+        return setup.deploy(this, goal, position);
+    }
+
+    SpellAbility fundedRecastTutor(TopRecastLine line, ComboSetup.Position position, String payoff) {
+        return setup.fundedRecastTutor(this, position, line, payoff);
+    }
+
+    SpellAbility deployFundedPair(ComboSetup.Coordinated goal, SpellAbility first, SpellAbility second) {
+        return setup.deployFundedPair(this, goal, first, second);
     }
 
     @Override
@@ -306,23 +423,8 @@ final class ComboPilot extends PlayerControllerAi {
                 }
             }
         }
-        if (tutorPlan != null && tutorPlan.spellId() == ability.getId()
-                && ability == player.getGame().getStack().getResolvingAbility()
-                && ability.getActivatingPlayer() == player && tutorPlan.tutor().matches(ability)
-                && decider == player && player.getController() == this
-                && destination == tutorPlan.tutor().destination && origin.equals(List.of(ZoneType.Library))) {
-            var candidate = tutorPlan.candidate();
-            tutorPlan = null;
-            if (candidate.stillMissing().getAsBoolean()) {
-                for (Card card : choices) {
-                    if (card.getOwner() == player && card.getName().equals(candidate.piece())) {
-                        if (delayedReveal != null) reveal(delayedReveal);
-                        trace.accept(new Decision(candidate.planId(), Kind.SELECT_TUTOR_TARGET, card.getName()));
-                        return card;
-                    }
-                }
-            }
-        }
+        Card selected = setup.selectTutorTarget(this, destination, origin, ability, choices, delayedReveal, decider);
+        if (selected != null) return selected;
         return super.chooseSingleCardForZoneChange(
                 destination, origin, ability, choices, delayedReveal, prompt, optional, decider);
     }
@@ -369,12 +471,33 @@ final class ComboPilot extends PlayerControllerAi {
 
     @Override
     public void declareAttackers(Player player, forge.game.combat.Combat combat) {
-        if (player == getPlayer() && player.getController() == this) {
+        boolean focal = player == getPlayer() && player.getController() == this;
+        if (focal) {
             for (var line : lines) {
                 if (line instanceof SpellCopyLine copy && copy.splitLethalAttacks(this, combat)) return;
             }
         }
         super.declareAttackers(player, combat);
+        if (focal && returnSwingPlan != null) {
+            for (var held : ReturnSwing.holdbacks(combat)) {
+                combat.removeFromCombat(held);
+                report(returnSwingPlan.plan(), Kind.RETURN_SWING_HOLD, held.getName());
+            }
+        } else if (!stockFirst && focal && coordinator.enabled()) {
+            var position = new ComboSetup.Position(player);
+            coordinator.refresh(this, position, false);
+            coordinator.retainContestedAttackers(this, position, combat);
+        }
+    }
+
+    @Override
+    public void declareBlockers(Player player, forge.game.combat.Combat combat) {
+        super.declareBlockers(player, combat);
+        if (!stockFirst && player == getPlayer() && player.getController() == this && coordinator.enabled()) {
+            var position = new ComboSetup.Position(player);
+            coordinator.refresh(this, position, false);
+            coordinator.retainBlockers(this, position, combat);
+        }
     }
 
     @Override
@@ -403,24 +526,35 @@ final class ComboPilot extends PlayerControllerAi {
 
     @Override
     public void orderAndPlaySimultaneousSa(List<SpellAbility> abilities) {
-        if (getPlayer().getController() == this && lines.stream().anyMatch(line ->
-                line instanceof SpellCopyLine || line instanceof EtbRepeatLine || line instanceof EscapeStormLine)) {
-            var stock = new java.util.ArrayList<>(abilities);
+        var player = getPlayer();
+        List<SpellAbility> stock = null;
+        if (!stockFirst && player.getController() == this) {
+            boolean guideNative = lines.stream().anyMatch(line ->
+                    line instanceof SpellCopyLine || line instanceof EtbRepeatLine || line instanceof EscapeStormLine);
             for (var ability : abilities) {
-                if (ability.getActivatingPlayer() != getPlayer()) continue;
-                for (var line : lines) {
-                    if (ability.isCopied() && line instanceof SpellCopyLine copy) copy.bindCopy(this, ability);
-                    else if (ability.isCopied() && line instanceof EscapeStormLine escape) escape.stormTarget(this, ability);
-                    else if ((line instanceof SpellCopyLine copyLine && copyLine.bindTrigger(this, ability))
-                            || (line instanceof EtbRepeatLine repeat && repeat.bindTrigger(this, ability))) {
-                        forge.ai.ComputerUtil.playStack(ability, getPlayer(), getPlayer().getGame());
-                        stock.remove(ability);
-                        break;
+                if (ability.getActivatingPlayer() != player) continue;
+                boolean handled = false;
+                if (guideNative) {
+                    for (var line : lines) {
+                        if (ability.isCopied() && line instanceof SpellCopyLine copy) copy.bindCopy(this, ability);
+                        else if (ability.isCopied() && line instanceof EscapeStormLine escape) escape.stormTarget(this, ability);
+                        else if ((line instanceof SpellCopyLine copyLine && copyLine.bindTrigger(this, ability))
+                                || (line instanceof EtbRepeatLine repeat && repeat.bindTrigger(this, ability))) {
+                            forge.ai.ComputerUtil.playStack(ability, player, player.getGame());
+                            handled = true;
+                            break;
+                        }
                     }
                 }
+                // Stock Forge chooses targets internally when it stacks simultaneous triggers.
+                if (handled || (ability instanceof WrappedAbility trigger && !playedByTeammate(trigger)
+                        && setup.stackRecoveryTrigger(this, trigger))) {
+                    if (stock == null) stock = new ArrayList<>(abilities);
+                    stock.remove(ability);
+                }
             }
-            super.orderAndPlaySimultaneousSa(stock);
-        } else super.orderAndPlaySimultaneousSa(abilities);
+        }
+        super.orderAndPlaySimultaneousSa(stock == null ? abilities : stock);
     }
 
     @Override
@@ -461,7 +595,14 @@ final class ComboPilot extends PlayerControllerAi {
                 }
             }
         }
-        return super.choosePermanentsToSacrifice(ability, min, max, choices, message);
+        var stock = super.choosePermanentsToSacrifice(ability, min, max, choices, message);
+        var player = getPlayer();
+        if (stockFirst || player.getController() != this || !coordinator.enabled() || !player.isOpponentOf(ability.getActivatingPlayer())
+                || min == 0 || min != max || stock.size() != min || choices.size() <= min) return stock;
+        var position = new ComboSetup.Position(player);
+        coordinator.refresh(this, position, false);
+        return coordinator.retainSelection(this, position, stock, choices,
+                (options, n) -> super.choosePermanentsToSacrifice(ability, n, n, options, message), Kind.PLAN_RETAIN_SACRIFICE);
     }
 
     @Override
@@ -475,11 +616,32 @@ final class ComboPilot extends PlayerControllerAi {
     }
 
     @Override
+    public Map<Card, ManaCostShard> chooseCardsForConvokeOrImprovise(SpellAbility ability, ManaCost cost,
+            CardCollectionView untapped, boolean artifacts, boolean creatures, Integer maxReduction) {
+        if (artifacts && !creatures && !ability.isCopied() && getPlayer().getController() == this
+                && ability.getActivatingPlayer() == getPlayer()) {
+            for (var line : lines) {
+                if (!(line instanceof TopRecastLine recast)) continue;
+                var reserved = recast.reserveForWhir(ability);
+                if (reserved == null || !untapped.contains(reserved)) continue;
+                var available = new CardCollection(untapped);
+                available.remove(reserved);
+                return super.chooseCardsForConvokeOrImprovise(ability, cost, available, artifacts, creatures, maxReduction);
+            }
+        }
+        return super.chooseCardsForConvokeOrImprovise(ability, cost, untapped, artifacts, creatures, maxReduction);
+    }
+
+    @Override
     public boolean confirmTrigger(WrappedAbility ability) {
         if (getPlayer().getController() == this) {
             for (var line : lines) {
                 var choice = line.confirmTrigger(this, ability);
                 if (choice != null) return choice;
+            }
+            if (!stockFirst) {
+                if (setup.declinesSearchTrigger(this, ability)) return false;
+                if (setup.confirmsRecovery(this, ability)) return true;
             }
         }
         return super.confirmTrigger(ability);
@@ -489,6 +651,10 @@ final class ComboPilot extends PlayerControllerAi {
     public boolean confirmAction(SpellAbility ability, PlayerActionConfirmMode mode, String message,
                                  List<String> options, Card card, Map<String, Object> params) {
         if (getPlayer().getController() == this && mode == null && ability != null) {
+            if (ability == keepLook) {
+                keepLook = null;
+                return false;
+            }
             for (var line : lines) {
                 var choice = line.confirmAction(this, ability);
                 if (choice != null) return choice;
@@ -542,6 +708,67 @@ final class ComboPilot extends PlayerControllerAi {
         return castableWithTargets(card, api, target == null ? List.of() : List.of(target));
     }
 
+    Spell castableFromGraveyard(Card card) {
+        return castableThroughPermission(card, null);
+    }
+
+    Spell castableThroughPermission(Card card, Card reserved) {
+        var player = getPlayer();
+        for (var option : card.getMayPlay().values()) {
+            if (!normalGraveyardCastPermission(option, player)) continue;
+            for (var original : card.getSpells()) {
+                if (!fixedManaSpell(original) || !(original.copy(player) instanceof Spell spell)) continue;
+                spell.setMayPlay(option);
+                if (castAllowed(spell, player) && ComboSetup.fundsWithout(player, spell, reserved)) return spell;
+            }
+        }
+        return null;
+    }
+
+    static boolean hasFixedCostGraveyardCast(Card card, Player player) {
+        return hasNormalGraveyardCastPermission(card, player)
+                && card.getSpells().stream().anyMatch(ComboPilot::fixedManaSpell);
+    }
+
+    static boolean fixedManaSpell(SpellAbility spell) {
+        return spell.isBasicSpell() && !spell.usesTargeting() && !spell.costHasManaX()
+                && spell.getPayCosts().isOnlyManaCost();
+    }
+
+    static boolean hasNormalGraveyardCastPermission(Card card, Player player) {
+        return card.getMayPlay().values().stream().anyMatch(option -> normalGraveyardCastPermission(option, player));
+    }
+
+    static boolean normalGraveyardCastPermission(CardPlayOption option, Player player) {
+        return option.appliesTo(player) && option.grantsZonePermissions() && option.getAltManaCost() == null
+                && option.getPayManaCost() == CardPlayOption.PayManaCost.YES;
+    }
+
+    SpellAbility castableFromCommand(Card card) {
+        return commandCast(card, false);
+    }
+
+    boolean canFundCommanderAfterSearch(Card card) {
+        return commandCast(card, true) != null;
+    }
+
+    private Spell commandCast(Card card, boolean afterSearch) {
+        var player = getPlayer();
+        for (var original : card.getSpells()) {
+            if (!original.isBasicSpell() || original.usesTargeting() || original.costHasManaX()) continue;
+            for (var option : GameActionUtil.getMayPlaySpellOptions(original.copy(player), card, player, false)) {
+                // Require the native Commander permission and its normal mana cost, including tax.
+                if (!(option instanceof Spell spell) || !spell.isBasicSpell() || spell.getMayPlay() == null
+                        || !"Commander Effect".equals(spell.getMayPlay().getHostCard().getName())) continue;
+                // A native search is still resolving. Quote the real tax and cast bans
+                // now; the normal cast path checks timing when priority returns.
+                if (afterSearch ? spell.getPayCosts().isOnlyManaCost() && castAllowedFrom(spell, card, player) && canPay(spell)
+                        : canCast(spell)) return spell;
+            }
+        }
+        return null;
+    }
+
     SpellAbility castableWithTargets(Card card, ApiType api, List<? extends GameObject> targets) {
         Player player = getPlayer();
         for (SpellAbility original : card.getSpells()) {
@@ -558,21 +785,41 @@ final class ComboPilot extends PlayerControllerAi {
                 if (spell.getTargets().size() != targets.size()) continue;
                 if (!spell.isTargetNumberValid()) continue;
             }
-            Card castHost = spell.canPlayFromHost();
-            // Forge's canPlay() does not perform the separate static restriction check.
-            if (castHost == null) continue;
-            var previousCast = castHost.getCastSA();
-            boolean allowed;
-            try {
-                allowed = spell.checkRestrictions(castHost, player);
-            } finally {
-                castHost.setCastSA(previousCast);
-            }
-            if (allowed && (targets.isEmpty() ? canPay(spell) : ComputerUtilCost.canPayCost(spell, player, false))) {
-                return spell;
-            }
+            if (canCast(spell)) return spell;
         }
         return null;
+    }
+
+    boolean canCast(Spell spell) {
+        return castAllowed(spell, getPlayer())
+                && (spell.usesTargeting() ? ComputerUtilCost.canPayCost(spell, getPlayer(), false) : canPay(spell));
+    }
+
+    static boolean castAllowed(Spell spell, Player player) {
+        Card castHost = spell.canPlayFromHost();
+        return castHost != null && castAllowedFrom(spell, castHost, player);
+    }
+
+    private static boolean castAllowedFrom(Spell spell, Card castHost, Player player) {
+        // Forge checks origin-based prohibitions against the cast-from zone it normally
+        // sets during casting. A quote must supply and restore that context itself.
+        var previousCast = castHost.getCastSA();
+        var previousOrigin = castHost.getCastFrom();
+        try {
+            castHost.setCastFrom(player.getGame().getZoneOf(spell.getHostCard()));
+            return spell.checkRestrictions(castHost, player);
+        } finally {
+            castHost.setCastFrom(previousOrigin);
+            castHost.setCastSA(previousCast);
+        }
+    }
+
+    void watchRecoveryCast(ManaLoopRecipe recipe, SpellAbility spell) {
+        loopEvidence.watchRecoveryCast(recipe, spell);
+    }
+
+    void watchRecovery(ManaLoopRecipe recipe, SpellAbility ability, Card target, ZoneType destination) {
+        loopEvidence.watchRecovery(recipe, ability, target, destination);
     }
 
     void watchDeployment(ManaLoopRecipe recipe, SpellAbility spell, Card attachTo) {
@@ -585,6 +832,18 @@ final class ComboPilot extends PlayerControllerAi {
 
     void watchRecast(String recipeId, SpellAbility ability) {
         recastEvidence.watch(recipeId, ability);
+    }
+
+    boolean confirmRecastCycle(int offeredId, int spent, boolean free) {
+        return recastEvidence.confirmCycle(offeredId, spent, free);
+    }
+
+    int freeRecastCapacity() {
+        return freeRecastCapacity(0);
+    }
+
+    int freeRecastCapacity(int additionalSpent) {
+        return recastEvidence.freeCycleCapacity(additionalSpent);
     }
 
     void watchRecastPayoff(String recipeId, LifeRecastPayoff.Shot shot) {
@@ -601,6 +860,14 @@ final class ComboPilot extends PlayerControllerAi {
 
     void reportRecipe(String planId, Kind kind, String card) {
         trace.accept(new Decision(planId, kind, card));
+    }
+
+    void reportSetup(ComboPlan plan, ComboSetup.Stage stage, ComboSetup.Status status, String card) {
+        if (progress != null) progress.onSetup(plan.id(), stage, status, card);
+    }
+
+    void reportRecastRejection(ComboPlan plan, PilotProgress.RecastRejectionKind kind, String card) {
+        if (progress != null) progress.onRecastRejection(plan.id(), kind, card);
     }
 
     void reportGameEnd() {

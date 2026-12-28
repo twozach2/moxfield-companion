@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { describe, expect, it, vi } from 'vitest';
+import { forgeFocalProgressSchema } from '@moxfield-companion/contracts';
 import { ForgeFocalAdapter, parseFocalResult } from './focalAdapter.js';
 
 const terminal = (patch: Record<string, unknown> = {}) =>
@@ -23,14 +24,20 @@ const terminal = (patch: Record<string, unknown> = {}) =>
 
 describe('Forge focal launcher', () => {
   it('uses the actual winner seat even when the focal pilot loses', () => {
-    expect(parseFocalResult(`PILOT_TURN 20\n${terminal()}\n`, '', 'custom', 3, 2000)).toMatchObject(
-      {
-        winnerSeat: 2,
-        winnerLabel: 'Seat 2',
-        turns: 21,
-        endReason: 'natural',
-      },
-    );
+    expect(
+      parseFocalResult(
+        `PILOT_PROGRESS {"turn":20,"stackEventsThisPhase":0}\n${terminal()}\n`,
+        '',
+        'custom',
+        3,
+        2000,
+      ),
+    ).toMatchObject({
+      winnerSeat: 2,
+      winnerLabel: 'Seat 2',
+      turns: 21,
+      endReason: 'natural',
+    });
     expect(
       parseFocalResult(terminal({ winnerSeat: 0, outcome: 'draw' }), '', 'custom', 3, 2000)
         .winnerSeat,
@@ -38,7 +45,7 @@ describe('Forge focal launcher', () => {
   });
 
   it.each([
-    'PILOT_TURN 20',
+    'PILOT_PROGRESS {"turn":20,"stackEventsThisPhase":0}',
     `PILOT_RESULT {`,
     `${terminal()}\n${terminal()}`,
     terminal({ focalSeat: 1 }),
@@ -49,6 +56,9 @@ describe('Forge focal launcher', () => {
     terminal({ winnerSeat: undefined }),
     terminal({ oracleWin: true }),
     terminal({ decisions: [{ planId: 'unregistered', kind: 'x', card: 'x' }] }),
+    terminal({
+      setup: [{ turn: 8, planId: 'unregistered', stage: 'TUTOR', status: 'OFFERED' }],
+    }),
   ])('fails closed for invalid result %#', (stdout) => {
     expect(() => parseFocalResult(stdout, '', 'custom', 3, 100)).toThrow();
   });
@@ -63,21 +73,366 @@ describe('Forge focal launcher', () => {
     }
   });
 
-  it('keeps life-recast payoff evidence with the actual terminal winner', () => {
-    const decisions = [
-      { planId: 'test', kind: 'RECAST_CYCLE_RESOLVED', card: "Sensei's Divining Top" },
-      { planId: 'test', kind: 'RECAST_PAYOFF_RESOLVED', card: 'Aetherflux Reservoir' },
-    ];
+  it.each(['life-recast-top-search-v17', 'life-recast-top-tutor-v18'] as const)(
+    'keeps life-recast evidence with the actual terminal winner for %s',
+    (policy) => {
+      const decisions = [
+        { planId: 'test', kind: 'RECAST_TOP_ORDER', card: 'Aetherflux Reservoir' },
+        { planId: 'test', kind: 'RECAST_KEEP_CLEANUP', card: 'Aetherflux Reservoir' },
+        { planId: 'test', kind: 'RECAST_CYCLE_RESOLVED', card: "Sensei's Divining Top" },
+        { planId: 'test', kind: 'RECAST_PAYOFF_RESOLVED', card: 'Aetherflux Reservoir' },
+      ];
+      const result = parseFocalResult(
+        terminal({ policy, outcome: 'win', winnerSeat: 3, decisions }),
+        '',
+        'custom',
+        3,
+        100,
+      );
+      expect(result.winnerSeat).toBe(3);
+      expect(JSON.parse(result.resultText ?? '{}')).toMatchObject({ decisions });
+    },
+  );
+
+  it('persists bounded recast rejections only for active custom plans', () => {
+    const rejection = {
+      turn: 12,
+      phase: 'MAIN1',
+      planId: 'test',
+      kind: 'INSUFFICIENT_TABLE_LIFE',
+      card: 'Aetherflux Reservoir',
+    };
     const result = parseFocalResult(
-      terminal({ policy: 'life-recast-payoff-v11', outcome: 'win', winnerSeat: 3, decisions }),
+      terminal({ recastRejections: [rejection] }),
       '',
       'custom',
       3,
       100,
     );
-    expect(result.winnerSeat).toBe(3);
-    expect(JSON.parse(result.resultText ?? '{}')).toMatchObject({ decisions });
+    expect(JSON.parse(result.resultText ?? '{}')).toMatchObject({
+      outcome: 'loss',
+      decisions: [],
+      recastRejections: [rejection],
+    });
+    for (const recastRejections of [
+      [{ ...rejection, planId: 'unregistered' }],
+      Array.from({ length: 25 }, (_, turn) => ({ ...rejection, turn })),
+    ]) {
+      expect(() =>
+        parseFocalResult(terminal({ recastRejections }), '', 'custom', 3, 100),
+      ).toThrow();
+    }
+    expect(() =>
+      parseFocalResult(
+        terminal({
+          arm: 'stock',
+          policy: 'forge-default',
+          plans: [],
+          recastRejections: [rejection],
+        }),
+        '',
+        'stock',
+        3,
+        100,
+      ),
+    ).toThrow('does not match');
   });
+
+  it('keeps shared setup evidence independently of the natural outcome', () => {
+    const setup = [
+      {
+        turn: 9,
+        planId: 'test',
+        stage: 'DEPLOY',
+        status: 'MISSING_PIECE',
+        card: 'Staff of Domination',
+      },
+      {
+        turn: 8,
+        planId: 'test',
+        stage: 'TUTOR',
+        status: 'TARGET_UNAVAILABLE',
+        card: 'Staff of Domination',
+      },
+    ];
+    const result = parseFocalResult(
+      terminal({ policy: 'shared-combo-setup-v19', setup }),
+      '',
+      'custom',
+      3,
+      100,
+    );
+    expect(JSON.parse(result.resultText ?? '{}')).toMatchObject({ outcome: 'loss', setup });
+  });
+
+  it.each([
+    ['mana-engine-first-v20', 'ENGINE_TARGET_SELECTED'],
+    ['mana-engine-tutors-v21', 'ENGINE_TARGET_SELECTED'],
+    ['mana-engine-seed-v22', 'ENGINE_SEED_TARGET_SELECTED'],
+  ])(
+    'preserves a selected engine piece without promoting it to a payoff or a win (%s)',
+    (policy, status) => {
+      const setup = [
+        {
+          turn: 8,
+          planId: 'test',
+          stage: 'TUTOR',
+          status,
+          card: 'Forensic Gadgeteer',
+        },
+      ];
+      const result = parseFocalResult(terminal({ policy, setup }), '', 'custom', 3, 100);
+      expect(JSON.parse(result.resultText ?? '{}')).toMatchObject({ outcome: 'loss', setup });
+    },
+  );
+
+  it.each([
+    'mana-engine-retention-v23',
+    'mana-engine-recovery-v24',
+    'shared-piece-retention-v44',
+    'shared-terminal-pod-v45',
+    'stock-first-persist-v46',
+    'stock-first-finish-v47',
+    'stock-first-mana-v48',
+    'stock-first-mana-tutor-v49',
+    'stock-first-recast-tutor-v50',
+    'stock-first-funded-persist-v51',
+    'stock-first-persist-commander-v52',
+    'stock-first-persist-native-v53',
+    'stock-first-persist-draw-v54',
+    'stock-first-persist-return-swing-v55',
+    'stock-first-recast-finish-v57',
+    'stock-first-recast-development-v58',
+  ])('persists a recorded engine exit without treating it as a payoff (%s)', (policy) => {
+    const engineExits = [
+      {
+        turn: 8,
+        phase: 'MAIN2',
+        card: 'Forensic Gadgeteer',
+        to: 'Graveyard',
+        resolvingCard: 'Diabolic Edict',
+      },
+    ];
+    const result = parseFocalResult(terminal({ policy, engineExits }), '', 'custom', 3, 100);
+    expect(JSON.parse(result.resultText ?? '{}')).toMatchObject({ outcome: 'loss', engineExits });
+    expect(() =>
+      parseFocalResult(
+        terminal({ arm: 'stock', policy: 'forge-default', plans: [], engineExits }),
+        '',
+        'stock',
+        3,
+        100,
+      ),
+    ).toThrow('does not match');
+  });
+
+  it.each([
+    ['mana-engine-recovery-v24', 'LOOP_RECOVERY_RESOLVED'],
+    ['mana-engine-ruins-upkeep-v25', 'LOOP_RECOVERY_UPKEEP_RESOLVED'],
+  ])('keeps verified Monolith recovery separate from a payoff (%s)', (policy, kind) => {
+    const decisions = [{ planId: 'test', kind, card: 'Basalt Monolith' }];
+    const result = parseFocalResult(terminal({ policy, decisions }), '', 'custom', 3, 100);
+    expect(JSON.parse(result.resultText ?? '{}')).toMatchObject({
+      outcome: 'loss',
+      oracleWin: false,
+      decisions,
+    });
+  });
+
+  it.each([
+    ['mana-engine-combat-retention-v26', 'LOOP_ENGINE_HOLD_ATTACK', 'Forensic Gadgeteer'],
+    ['stock-first-persist-blocker-first-v56', 'BLOCKER_BEFORE_REMOVAL', 'Lyra Dawnbringer'],
+  ])('preserves a defensive decision without crediting a payoff (%s)', (policy, kind, card) => {
+    const decisions = [{ planId: 'test', kind, card }];
+    const result = parseFocalResult(terminal({ policy, decisions }), '', 'custom', 3, 100);
+    expect(JSON.parse(result.resultText ?? '{}')).toMatchObject({ outcome: 'loss', decisions });
+  });
+
+  it('preserves a funding rejection in terminal and watchdog evidence', () => {
+    const setup = [
+      {
+        turn: 8,
+        phase: 'MAIN1',
+        planId: 'test',
+        stage: 'FUND',
+        status: 'UNSUPPORTED_COST_MODIFIER',
+        card: 'Sphere of Resistance',
+      },
+    ];
+    const result = parseFocalResult(
+      terminal({ policy: 'mana-loop-cost-scope-v27', setup }),
+      '',
+      'custom',
+      3,
+      100,
+    );
+    expect(JSON.parse(result.resultText ?? '{}')).toMatchObject({
+      outcome: 'loss',
+      decisions: [],
+      setup,
+    });
+    expect(
+      forgeFocalProgressSchema.parse({ turn: 8, stackEventsThisPhase: 0, setup }).setup,
+    ).toEqual(setup);
+  });
+
+  it('preserves a graveyard deployment offer without treating it as combo completion', () => {
+    const setup = [
+      {
+        turn: 30,
+        phase: 'MAIN1',
+        planId: 'test',
+        stage: 'DEPLOY',
+        status: 'GRAVEYARD_CAST_OFFERED',
+        card: 'Blasting Station',
+      },
+    ];
+    const decisions = [{ planId: 'test', kind: 'PERSIST_DEPLOY', card: 'Blasting Station' }];
+    const result = parseFocalResult(
+      terminal({ policy: 'shared-persist-graveyard-casting-v36', setup, decisions }),
+      '',
+      'custom',
+      3,
+      100,
+    );
+    expect(JSON.parse(result.resultText ?? '{}')).toMatchObject({
+      outcome: 'loss',
+      setup,
+      decisions,
+    });
+    expect(
+      forgeFocalProgressSchema.parse({ turn: 30, stackEventsThisPhase: 0, setup }).setup,
+    ).toEqual(setup);
+  });
+
+  it('preserves draw access and the actual card found without claiming a combo payoff', () => {
+    const setup = [
+      { planId: 'test', stage: 'TUTOR', status: 'DRAW_SOURCE_SELECTED', card: 'The One Ring' },
+    ];
+    const decision = { planId: 'test', kind: 'PLAN_DRAW_FOUND', card: 'Twilight Shepherd' };
+    const ordered = { planId: 'test', kind: 'PLAN_DRAW_ORDER', card: 'Twilight Shepherd' };
+    const result = parseFocalResult(
+      terminal({
+        policy: 'shared-revealed-access-v43',
+        setup: [{ turn: 8, phase: 'END_OF_TURN', ...setup[0] }],
+        decisions: [ordered, decision],
+      }),
+      '',
+      'custom',
+      3,
+      100,
+    );
+    expect(JSON.parse(result.resultText ?? '{}')).toMatchObject({
+      outcome: 'loss',
+      decisions: [ordered, decision],
+    });
+    const verifiedActions = [{ turn: 12, phase: 'MAIN1', decision }];
+    expect(
+      forgeFocalProgressSchema.parse({ turn: 12, stackEventsThisPhase: 1, verifiedActions })
+        .verifiedActions,
+    ).toEqual(verifiedActions);
+  });
+
+  it('preserves why an assembled persist line did not start in terminal and watchdog evidence', () => {
+    const setup = [
+      {
+        turn: 34,
+        phase: 'MAIN2',
+        planId: 'test',
+        stage: 'EXECUTE',
+        status: 'PERSIST_COUNTER_PRESENT',
+        card: 'Twilight Shepherd',
+      },
+    ];
+    const decisions = [{ planId: 'test', kind: 'PERSIST_ASSEMBLED', card: 'Twilight Shepherd' }];
+    const result = parseFocalResult(
+      terminal({ policy: 'shared-persist-start-eligibility-v35', setup, decisions }),
+      '',
+      'custom',
+      3,
+      100,
+    );
+    expect(JSON.parse(result.resultText ?? '{}')).toMatchObject({
+      outcome: 'loss',
+      setup,
+      decisions,
+    });
+    expect(
+      forgeFocalProgressSchema.parse({ turn: 34, stackEventsThisPhase: 0, setup }).setup,
+    ).toEqual(setup);
+  });
+
+  it('preserves partial assembly evidence without attributing a win to it', () => {
+    const setup = [
+      { stage: 'TUTOR', status: 'SEED_TARGET_SELECTED', card: "Sensei's Divining Top" },
+      { stage: 'TUTOR', status: 'PARTIAL_TARGET_SELECTED', card: 'Mystic Forge' },
+      { stage: 'DEPLOY', status: 'PARTIAL_OFFERED', card: "Sensei's Divining Top" },
+    ].map((check, index) => ({ turn: 8, phase: 'MAIN1', planId: `plan-${index}`, ...check }));
+    const result = parseFocalResult(
+      terminal({
+        policy: 'shared-native-continuation-v33',
+        plans: setup.map((check) => check.planId),
+        setup,
+      }),
+      '',
+      'custom',
+      3,
+      100,
+    );
+    expect(JSON.parse(result.resultText ?? '{}')).toMatchObject({ outcome: 'loss', setup });
+    expect(
+      forgeFocalProgressSchema.parse({ turn: 8, stackEventsThisPhase: 0, setup }).setup,
+    ).toEqual(setup);
+  });
+
+  it('keeps a failed persist return separate from a resolved mill', () => {
+    const decisions = [
+      { planId: 'test', kind: 'PERSIST_LIBRARY_EMPTIED', card: 'Seat 2' },
+      { planId: 'test', kind: 'PERSIST_RETURN_UNCONFIRMED', card: 'Twilight Shepherd' },
+    ];
+    const result = parseFocalResult(
+      terminal({ policy: 'shared-persist-revalidation-v34', decisions }),
+      '',
+      'custom',
+      3,
+      100,
+    );
+    expect(JSON.parse(result.resultText ?? '{}')).toMatchObject({ outcome: 'loss', decisions });
+  });
+
+  it.each([
+    'shared-plan-coordinator-v28',
+    'shared-plan-legal-move-v29',
+    'shared-plan-payoff-recovery-v30',
+    'shared-plan-payoff-conversion-v31',
+    'shared-partial-assembly-v32',
+  ] as const)(
+    'preserves an abandoned plan and a reserved piece without crediting a payoff (%s)',
+    (policy) => {
+      const setup = [
+        {
+          turn: 8,
+          phase: 'MAIN1',
+          planId: 'test',
+          stage: 'PLAN',
+          status: 'PLAN_INACCESSIBLE',
+          card: 'Good-Fortune Unicorn',
+        },
+      ];
+      const decisions = [
+        { planId: 'test', kind: 'PLAN_RETAIN_SACRIFICE', card: 'Good-Fortune Unicorn' },
+      ];
+      const result = parseFocalResult(terminal({ policy, setup, decisions }), '', 'custom', 3, 100);
+      expect(JSON.parse(result.resultText ?? '{}')).toMatchObject({
+        outcome: 'loss',
+        setup,
+        decisions,
+      });
+      expect(
+        forgeFocalProgressSchema.parse({ turn: 8, stackEventsThisPhase: 0, setup }).setup,
+      ).toEqual(setup);
+    },
+  );
 
   it('keeps sacrifice-drain evidence without implying a win', () => {
     const decisions = [

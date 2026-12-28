@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { forgeFocalProgressSchema } from '@moxfield-companion/contracts';
 import type { DatabaseHandle } from '@moxfield-companion/storage';
 import {
   claimNextBatch,
@@ -73,6 +74,26 @@ export interface ExperimentWorkerResult {
 
 const HEARTBEAT_INTERVAL_MS = 30_000;
 const LEASE_TTL_MS = 150_000;
+
+/** The killed process may leave one partial line. Only use complete, valid markers. */
+function lastFocalProgress(stdout: string) {
+  const marker = 'PILOT_PROGRESS ';
+  for (let end = stdout.lastIndexOf('\n'); end > 0;) {
+    const start = stdout.lastIndexOf('\n', end - 1) + 1;
+    if (stdout.startsWith(marker, start)) {
+      let json: unknown;
+      try {
+        json = JSON.parse(stdout.slice(start + marker.length, end));
+      } catch {
+        json = undefined;
+      }
+      const parsed = forgeFocalProgressSchema.safeParse(json);
+      if (parsed.success) return parsed.data;
+    }
+    end = start - 1;
+  }
+  return undefined;
+}
 
 /**
  * SQLite write contention is transient by design (WAL, busy_timeout 5s in
@@ -339,15 +360,17 @@ export async function runExperimentWorker(
         batchResult.slotWatchdogExpired === true &&
         slots[0] !== undefined
       ) {
+        const progress = lastFocalProgress(batchResult.stdout);
+        const reason = 'focal slot wall-clock watchdog expired';
         watchdog = {
           slotId: slots[0].id,
           outcome: 'timeout',
           focalOutcome: 'timeout',
           winnerSeat: null,
-          turns: null,
+          turns: progress?.turn ?? null,
           durationMs: batchResult.wallMs,
           endReason: 'watchdog',
-          message: 'focal slot wall-clock watchdog expired',
+          message: progress === undefined ? reason : JSON.stringify({ reason, progress }),
         };
       } else if (batchResult.parsed.unsupportedCards.length > 0) {
         const names = batchResult.parsed.unsupportedCards

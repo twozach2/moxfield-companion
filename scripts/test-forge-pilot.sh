@@ -2,9 +2,9 @@
 set -eu
 
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
-if [ "$#" -eq 0 ]; then
+if [ "$#" -eq 0 ] || { [ "$#" -eq 2 ] && [ "$1" = "--fixtures" ] && { [ "$2" = "stock-first" ] || [ "$2" = "recast" ]; }; }; then
   entry=companion.forgepilot.PilotFixtures
-  set -- "$root/fixtures/synthetic/forge-pilot"
+  set -- "$root/fixtures/synthetic/forge-pilot" ${2+"$2"}
 elif [ "$#" -eq 2 ] && [ "$1" = "--build-launcher" ]; then
   entry=build
   case "$2" in
@@ -42,7 +42,7 @@ elif [ "$#" -ge 3 ] && [ "$1" = "--check-recipes" ]; then
   done
   set -- --check-recipes "$@"
 else
-  printf '%s\n' 'Usage: test-forge-pilot.sh [--game stock|custom FOCAL_SEAT DECK1 DECK2 DECK3 DECK4 [RECIPE_TSV] | --check-decks DECK ... | --check-recipes RECIPE_TSV DECK ... | --build-launcher /absolute/path.jar]' >&2
+  printf '%s\n' 'Usage: test-forge-pilot.sh [--fixtures stock-first|recast | --game stock|custom FOCAL_SEAT DECK1 DECK2 DECK3 DECK4 [RECIPE_TSV] | --check-decks DECK ... | --check-recipes RECIPE_TSV DECK ... | --build-launcher /absolute/path.jar]' >&2
   exit 2
 fi
 
