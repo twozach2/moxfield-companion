@@ -4,9 +4,39 @@ import {
   classifySlotRecord,
   computeExperimentCoverage,
   type CoverageSlotRow,
+  type ExperimentCoverage,
 } from './experimentCoverage.js';
 
 const SCENARIOS = [{ id: 'scenario-a' }, { id: 'scenario-b' }];
+
+/**
+ * Raw global provenance exactly as the real settle path records it
+ * (packages/simulation/src/experimentWorker.ts derives both the pod-wide
+ * outcome and the focal perspective from the recorded winning seat).
+ * Fixtures mirror that producer mapping so rows carry realistic immutable
+ * columns; the classifier itself never infers a raw outcome from the
+ * focal perspective.
+ */
+function realisticRawProvenance(
+  focalOutcome: string | null,
+  focalSeat: number,
+): { outcome: string | null; winnerSeat: number | null } {
+  switch (focalOutcome) {
+    case 'win':
+      return { outcome: 'win', winnerSeat: focalSeat };
+    case 'loss':
+      // A natural focal loss is a pod win by an opponent seat; raw global
+      // `loss` is reserved for recorded errors.
+      return { outcome: 'win', winnerSeat: (focalSeat % 4) + 1 };
+    case 'draw':
+      return { outcome: 'draw', winnerSeat: null };
+    case 'timeout':
+      return { outcome: 'timeout', winnerSeat: null };
+    default:
+      // Lifecycle rows (pending/leased/failed) carry no outcome at all.
+      return { outcome: null, winnerSeat: null };
+  }
+}
 
 /** One recorded slot row with its planned trial-balanced seat identity. */
 function slotRow(
@@ -15,16 +45,39 @@ function slotRow(
   patch: Partial<CoverageSlotRow> = {},
 ): CoverageSlotRow {
   const order = trialBalanced24SeatOrder(slotIndex);
-  return {
+  const focalSeat = order.indexOf(0) + 1;
+  const row: CoverageSlotRow = {
     scenarioId,
     slotIndex,
-    focalSeat: order.indexOf(0) + 1,
+    focalSeat,
     seatOrderJson: JSON.stringify(order),
     state: 'resolved',
     endReason: 'natural',
     focalOutcome: 'win',
+    outcome: 'win',
+    winnerSeat: focalSeat,
     ...patch,
   };
+  // Keep the raw columns realistic for the effective focal perspective
+  // unless the patch pins them explicitly.
+  if (patch.outcome === undefined && patch.winnerSeat === undefined) {
+    const raw = realisticRawProvenance(row.focalOutcome, focalSeat);
+    row.outcome = raw.outcome;
+    row.winnerSeat = raw.winnerSeat;
+  }
+  return row;
+}
+
+/** The recorded-error shape the persisted fixture settles through the
+ * real lease path: raw global `loss` (the recorded-error class) with the
+ * producing era's focal perspective and a non-natural crash end reason. */
+function recordedErrorRow(scenarioId: string, slotIndex: number): CoverageSlotRow {
+  return slotRow(scenarioId, slotIndex, {
+    endReason: 'engine_crash',
+    focalOutcome: 'loss',
+    outcome: 'loss',
+    winnerSeat: null,
+  });
 }
 
 /**
@@ -40,7 +93,7 @@ function fixtureASlots(scenarioId = 'scenario-a'): CoverageSlotRow[] {
     slotRow(scenarioId, 2, { focalOutcome: 'loss' }),
     slotRow(scenarioId, 3, { focalOutcome: 'draw' }),
     slotRow(scenarioId, 4, { endReason: 'adapter_watchdog', focalOutcome: 'timeout' }),
-    slotRow(scenarioId, 5, { endReason: 'engine_crash', focalOutcome: null }),
+    recordedErrorRow(scenarioId, 5),
     slotRow(scenarioId, 6, { state: 'failed', endReason: null, focalOutcome: null }),
     slotRow(scenarioId, 7, { state: 'pending', endReason: null, focalOutcome: null }),
   ];
@@ -58,7 +111,7 @@ function contractFixtureASlots(scenarioId = 'scenario-a'): CoverageSlotRow[] {
     slotRow(scenarioId, 2, { focalOutcome: 'loss' }),
     slotRow(scenarioId, 3, { focalOutcome: 'draw' }),
     slotRow(scenarioId, 4, { endReason: 'adapter_watchdog', focalOutcome: 'timeout' }),
-    slotRow(scenarioId, 5, { endReason: 'engine_crash', focalOutcome: null }),
+    recordedErrorRow(scenarioId, 5),
     slotRow(scenarioId, 6, { state: 'failed', endReason: null, focalOutcome: null }),
     slotRow(scenarioId, 7, { state: 'leased', endReason: null, focalOutcome: null }),
   ];
@@ -74,9 +127,53 @@ function contractFixtureASlots(scenarioId = 'scenario-a'): CoverageSlotRow[] {
 function contractCandidateSlots(scenarioId = 'scenario-a'): CoverageSlotRow[] {
   return contractFixtureASlots(scenarioId).map((row) =>
     row.slotIndex === 2
-      ? { ...row, state: 'resolved', endReason: 'natural', focalOutcome: 'win' }
+      ? {
+          ...row,
+          state: 'resolved',
+          endReason: 'natural',
+          focalOutcome: 'win',
+          outcome: 'win',
+          winnerSeat: row.focalSeat,
+        }
       : row,
   );
+}
+
+/** Coverage over one 24-slot contract-fixture variant. */
+function coverageOf(slots: CoverageSlotRow[]): ExperimentCoverage {
+  return computeExperimentCoverage({
+    experimentId: 'exp-variant',
+    scenarios: [{ id: 'scenario-a' }],
+    gamesPerScenario: 24,
+    slots,
+    seatPolicy: 'trial-balanced-24-v2',
+  });
+}
+
+/**
+ * Both provenance variants (raw-loss-as-error and derived-winner) must
+ * retain the exact fixture baseline: 2W/1L/1D/1T/1E, K=4, rate 0.5,
+ * bounds [2/24, 22/24], with the scenario and seat partitions
+ * reconciling against the totals.
+ */
+function expectContractBaseline(coverage: ExperimentCoverage): void {
+  expect(coverage.totals).toMatchObject({
+    wins: 2,
+    losses: 1,
+    draws: 1,
+    timeouts: 1,
+    errors: 1,
+    failed: 1,
+    pending: 16,
+    leased: 1,
+    naturalCompletions: 4,
+    observedWinRate: 0.5,
+    missingOutcomeBounds: { lower: 2 / 24, upper: 22 / 24 },
+  });
+  const scenario = coverage.scenarios[0];
+  expect(scenario?.coverage).toMatchObject({ naturalCompletions: 4, wins: 2, errors: 1 });
+  expect(scenario?.seats.reduce((sum, seat) => sum + seat.coverage.naturalCompletions, 0)).toBe(4);
+  expect(scenario?.seats.reduce((sum, seat) => sum + seat.coverage.wins, 0)).toBe(2);
 }
 
 describe('computeExperimentCoverage', () => {
@@ -311,23 +408,207 @@ describe('computeExperimentCoverage', () => {
 
   it('watchdog and engine-clock censoring stay out of natural completions', () => {
     expect(
-      classifySlotRecord({ state: 'resolved', endReason: 'adapter_watchdog', focalOutcome: null }),
+      classifySlotRecord({
+        state: 'resolved',
+        endReason: 'adapter_watchdog',
+        focalOutcome: null,
+        outcome: 'timeout',
+        winnerSeat: null,
+        focalSeat: 1,
+      }),
     ).toBe('timeouts');
     // An engine-clock forced ending is censoring even when the parser
     // recorded a nominal win (the legacy suspect shape).
     expect(
-      classifySlotRecord({ state: 'resolved', endReason: 'engine_clock', focalOutcome: 'win' }),
+      classifySlotRecord({
+        state: 'resolved',
+        endReason: 'engine_clock',
+        focalOutcome: 'win',
+        outcome: 'win',
+        winnerSeat: 1,
+        focalSeat: 1,
+      }),
     ).toBe('timeouts');
     expect(
-      classifySlotRecord({ state: 'resolved', endReason: 'engine_crash', focalOutcome: null }),
+      classifySlotRecord({
+        state: 'resolved',
+        endReason: 'engine_crash',
+        focalOutcome: null,
+        outcome: 'loss',
+        winnerSeat: null,
+        focalSeat: 2,
+      }),
     ).toBe('errors');
     // A natural end without a usable focal outcome is a conservative error.
     expect(
-      classifySlotRecord({ state: 'resolved', endReason: 'natural', focalOutcome: null }),
+      classifySlotRecord({
+        state: 'resolved',
+        endReason: 'natural',
+        focalOutcome: null,
+        outcome: 'win',
+        winnerSeat: null,
+        focalSeat: null,
+      }),
     ).toBe('errors');
-    expect(classifySlotRecord({ state: 'failed', endReason: null, focalOutcome: null })).toBe(
-      'failed',
+    expect(
+      classifySlotRecord({
+        state: 'failed',
+        endReason: null,
+        focalOutcome: null,
+        outcome: null,
+        winnerSeat: null,
+        focalSeat: 1,
+      }),
+    ).toBe('failed');
+  });
+
+  it('raw global loss stays a recorded error even under a natural-looking ending (VAL-ACC-002)', () => {
+    // Recorded errors are raw global `loss` rows carrying whatever focal
+    // perspective the producing era wrote. A natural-looking end reason
+    // must not relabel the recorded error into a natural focal loss.
+    expect(
+      classifySlotRecord({
+        state: 'resolved',
+        endReason: 'natural',
+        focalOutcome: 'loss',
+        outcome: 'loss',
+        winnerSeat: null,
+        focalSeat: 1,
+      }),
+    ).toBe('errors');
+    expect(
+      classifySlotRecord({
+        state: 'resolved',
+        endReason: 'natural',
+        focalOutcome: null,
+        outcome: 'loss',
+        winnerSeat: null,
+        focalSeat: 3,
+      }),
+    ).toBe('errors');
+
+    // Coverage variant of the exact contract fixture: flipping only the
+    // recorded error's end reason to `natural` — retaining the immutable
+    // raw loss and focal perspective — must not move any class, the
+    // natural denominator, the observed rate or the sensitivity bounds.
+    expectContractBaseline(
+      coverageOf(
+        contractFixtureASlots().map((row) =>
+          row.endReason === 'engine_crash' ? { ...row, endReason: 'natural' } : row,
+        ),
+      ),
     );
+  });
+
+  it('a proven winning seat derives the natural focal result when the recorded focal outcome is missing (VAL-ACC-002)', () => {
+    // A natural pod win whose focal outcome was never recorded still
+    // resolves from the immutable winning/focal seats — never an error,
+    // never a guessed loss.
+    expect(
+      classifySlotRecord({
+        state: 'resolved',
+        endReason: 'natural',
+        focalOutcome: null,
+        outcome: 'win',
+        winnerSeat: 1,
+        focalSeat: 1,
+      }),
+    ).toBe('wins');
+    expect(
+      classifySlotRecord({
+        state: 'resolved',
+        endReason: 'natural',
+        focalOutcome: null,
+        outcome: 'win',
+        winnerSeat: 2,
+        focalSeat: 1,
+      }),
+    ).toBe('losses');
+
+    // Coverage variant: removing only one settled focal win's recorded
+    // focal outcome — the raw win and winning/focal seats stay — keeps
+    // the exact fixture's denominator, rate and bounds.
+    expectContractBaseline(
+      coverageOf(
+        contractFixtureASlots().map((row) =>
+          row.slotIndex === 0 ? { ...row, focalOutcome: null } : row,
+        ),
+      ),
+    );
+  });
+
+  it('missing raw outcomes or provenance never become natural results from the focal perspective (VAL-ACC-002)', () => {
+    // No raw global outcome: the recorded focal perspective alone must
+    // not manufacture a natural completion.
+    expect(
+      classifySlotRecord({
+        state: 'resolved',
+        endReason: 'natural',
+        focalOutcome: 'win',
+        outcome: null,
+        winnerSeat: null,
+        focalSeat: 1,
+      }),
+    ).toBe('errors');
+    // A raw win without winner/focal provenance is a conservative error,
+    // never a natural loss.
+    expect(
+      classifySlotRecord({
+        state: 'resolved',
+        endReason: 'natural',
+        focalOutcome: null,
+        outcome: 'win',
+        winnerSeat: null,
+        focalSeat: 1,
+      }),
+    ).toBe('errors');
+    expect(
+      classifySlotRecord({
+        state: 'resolved',
+        endReason: 'natural',
+        focalOutcome: null,
+        outcome: 'win',
+        winnerSeat: 2,
+        focalSeat: null,
+      }),
+    ).toBe('errors');
+    // An unrecognized raw outcome is a conservative error too.
+    expect(
+      classifySlotRecord({
+        state: 'resolved',
+        endReason: 'natural',
+        focalOutcome: null,
+        outcome: 'aborted',
+        winnerSeat: 1,
+        focalSeat: 1,
+      }),
+    ).toBe('errors');
+  });
+
+  it('recorded focal outcomes keep priority over seat derivation (VAL-ACC-002)', () => {
+    // The producing era's recorded focal perspective is authoritative for
+    // global wins even when the recorded seats disagree — matching the
+    // shared classifier, not a slot-local policy.
+    expect(
+      classifySlotRecord({
+        state: 'resolved',
+        endReason: 'natural',
+        focalOutcome: 'win',
+        outcome: 'win',
+        winnerSeat: 2,
+        focalSeat: 1,
+      }),
+    ).toBe('wins');
+    expect(
+      classifySlotRecord({
+        state: 'resolved',
+        endReason: 'natural',
+        focalOutcome: 'loss',
+        outcome: 'win',
+        winnerSeat: 1,
+        focalSeat: 1,
+      }),
+    ).toBe('losses');
   });
 
   it('ragged targets keep per-seat planned allocation exact', () => {

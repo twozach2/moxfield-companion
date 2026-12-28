@@ -1,7 +1,9 @@
 import {
   TRIAL_BALANCED_24_SEAT_POLICY,
+  classifyFocalResult,
   incompleteData,
   trialBalanced24SeatOrder,
+  type FocalResultClass,
 } from '@moxfield-companion/domain';
 
 /**
@@ -26,14 +28,41 @@ export interface SlotRecord {
   /** natural | engine_clock | adapter_watchdog | engine_crash | unknown. */
   endReason: string | null;
   focalOutcome: string | null;
+  /**
+   * Raw global terminal class as recorded by the producing run
+   * (win | loss | draw | timeout); null when the era recorded none. Raw
+   * global `loss` is the recorded-error class, never a natural focal
+   * loss, so this immutable column must travel with the row instead of
+   * being inferred from the focal perspective.
+   */
+  outcome: string | null;
+  /** 1-based winning seat as recorded, or null when nobody won. */
+  winnerSeat: number | null;
+  /** 1-based focal seat of the recorded slot; null when unknown. */
+  focalSeat: number | null;
 }
 
+/** Maps the shared focal-result classes onto the coverage tally classes. */
+const FOCAL_RESULT_SLOT_CLASSES: Record<FocalResultClass, SlotClass> = {
+  win: 'wins',
+  loss: 'losses',
+  draw: 'draws',
+  timeout: 'timeouts',
+  error: 'errors',
+};
+
 /**
- * Classify one recorded slot row. Resolved rows classify from the recorded
- * end reason and focal outcome: watchdog and engine-clock endings are
- * censoring (never natural completions) whether or not a focal outcome was
- * recorded, a non-natural end reason without a recorded focal outcome is a
- * conservative error, and unknown slot states are corruption, not silence.
+ * Classify one recorded slot row. Pending/leased/failed stay lifecycle
+ * classes and unknown states are corruption, not silence. Resolved rows
+ * delegate to the shared `classifyFocalResult` — the same conservative
+ * policy used by status outcomes, evidence tallies and standings, over
+ * the same immutable provenance (raw global outcome, recorded winning
+ * seat, focal seat, focal outcome and end reason): recorded censoring
+ * stays out of natural completions, raw global `loss` stays a recorded
+ * error even under a natural-looking ending, a proven winning/focal-seat
+ * pair derives a missing focal outcome, recorded focal outcomes keep
+ * priority over seat derivation, and unprovable provenance is a
+ * conservative error — never a guessed natural result.
  */
 export function classifySlotRecord(slot: SlotRecord): SlotClass {
   switch (slot.state) {
@@ -42,18 +71,15 @@ export function classifySlotRecord(slot: SlotRecord): SlotClass {
     case 'failed':
       return slot.state;
     case 'resolved':
-      if (
-        slot.endReason === 'engine_clock' ||
-        slot.endReason === 'adapter_watchdog' ||
-        slot.focalOutcome === 'timeout'
-      ) {
-        return 'timeouts';
-      }
-      if (slot.endReason !== 'natural') return 'errors';
-      if (slot.focalOutcome === 'win') return 'wins';
-      if (slot.focalOutcome === 'loss') return 'losses';
-      if (slot.focalOutcome === 'draw') return 'draws';
-      return 'errors';
+      return FOCAL_RESULT_SLOT_CLASSES[
+        classifyFocalResult({
+          outcome: slot.outcome ?? '',
+          focalOutcome: slot.focalOutcome ?? null,
+          winnerSeat: slot.winnerSeat ?? null,
+          focalSeat: slot.focalSeat ?? null,
+          endReason: slot.endReason ?? null,
+        })
+      ];
     default:
       throw incompleteData('unrecognized experiment slot state');
   }

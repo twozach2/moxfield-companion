@@ -38,6 +38,16 @@ interface ComparisonSlot {
   state: string;
   endReason: string | null;
   focalOutcome: string | null;
+  /**
+   * Raw global terminal class as recorded by the producing run; null when
+   * the era recorded none. Raw global `loss` is the recorded-error class,
+   * so comparison classification needs this immutable column: a
+   * natural-looking ending must not relabel a recorded error into a
+   * focal loss.
+   */
+  outcome: string | null;
+  /** 1-based winning seat as recorded, or null when nobody won. */
+  winnerSeat: number | null;
 }
 
 interface ComparisonArm {

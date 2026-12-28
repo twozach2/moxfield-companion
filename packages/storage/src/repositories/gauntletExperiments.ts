@@ -724,7 +724,13 @@ export function experimentProgress(
   return { experiment, slots, outcomes, seatCoverage, resolvedLastHour };
 }
 
-/** Focal outcomes and planned coverage from the common zero-based prefix. */
+/**
+ * Focal outcomes and planned coverage from the common zero-based prefix.
+ * The immutable raw global outcome and recorded winning seat travel with
+ * each row so coverage and comparison classification can reuse the shared
+ * focal-result policy (validated provenance derivation, raw `loss` as a
+ * recorded error) instead of a second slot-local one.
+ */
 export function listExperimentComparisonSlots(
   db: DbExecutor,
   experimentId: string,
@@ -737,8 +743,10 @@ export function listExperimentComparisonSlots(
       focalSeat: gauntletExperimentSlots.focalSeat,
       seatOrderJson: gauntletExperimentSlots.seatOrderJson,
       state: gauntletExperimentSlots.state,
-      endReason: gauntletExperimentSlots.endReason,
+      outcome: gauntletExperimentSlots.outcome,
       focalOutcome: gauntletExperimentSlots.focalOutcome,
+      winnerSeat: gauntletExperimentSlots.winnerSeat,
+      endReason: gauntletExperimentSlots.endReason,
     })
     .from(gauntletExperimentSlots)
     .where(

@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { gauntletCompareReportSchema } from '@moxfield-companion/contracts';
+import {
+  gauntletCompareReportSchema,
+  type GauntletCompareReport,
+} from '@moxfield-companion/contracts';
 import { trialBalanced24SeatOrder } from '@moxfield-companion/domain';
 import { computeGauntletComparison } from './gauntletCompare.js';
 
@@ -31,18 +34,25 @@ const candidate = {
   pilotProfile: 'Hardest',
   rulesProfileJson: '{"allowDraft":true,"rulesetId":"test"}',
 };
-const prefix = (focalOutcome: string) =>
+const prefix = (focalOutcome: 'win' | 'loss' | 'draw') =>
   scenarios.flatMap(({ id }) =>
     Array.from({ length: 24 }, (_, slotIndex) => {
       const order = trialBalanced24SeatOrder(slotIndex);
+      const focalSeat = order.indexOf(0) + 1;
       return {
         scenarioId: id,
         slotIndex,
-        focalSeat: order.indexOf(0) + 1,
+        focalSeat,
         seatOrderJson: JSON.stringify(order),
         state: 'resolved',
         endReason: 'natural',
         focalOutcome,
+        // Realistic raw producer columns: a focal loss is a pod win by an
+        // opponent seat, a draw has no winner, a focal win is the focal
+        // seat's own win. Raw global `loss` is only ever a recorded error.
+        outcome: focalOutcome === 'draw' ? 'draw' : 'win',
+        winnerSeat:
+          focalOutcome === 'draw' ? null : focalOutcome === 'win' ? focalSeat : (focalSeat % 4) + 1,
       };
     }),
   );
@@ -55,21 +65,36 @@ const fixtureSlot = (
   patch: Record<string, unknown> = {},
 ) => {
   const order = trialBalanced24SeatOrder(slotIndex);
+  const focalSeat = order.indexOf(0) + 1;
+  const focalOutcome = (patch as { focalOutcome?: string | null }).focalOutcome ?? 'win';
+  const raw =
+    focalOutcome === 'draw'
+      ? { outcome: 'draw', winnerSeat: null }
+      : focalOutcome === 'timeout'
+        ? { outcome: 'timeout', winnerSeat: null }
+        : focalOutcome === 'loss'
+          ? { outcome: 'win', winnerSeat: (focalSeat % 4) + 1 }
+          : focalOutcome === 'win'
+            ? { outcome: 'win', winnerSeat: focalSeat }
+            : { outcome: null, winnerSeat: null };
   return {
     scenarioId,
     slotIndex,
-    focalSeat: order.indexOf(0) + 1,
+    focalSeat,
     seatOrderJson: JSON.stringify(order),
     state: 'resolved',
     endReason: 'natural',
     focalOutcome: 'win',
+    ...raw,
     ...patch,
   };
 };
 
 /**
  * The contract's exact Fixture A baseline arm over one scenario:
- * 2W/1L/1D/1T/1E/1failed/16pending/1leased (K = 4, rate 0.5).
+ * 2W/1L/1D/1T/1E/1failed/16pending/1leased (K = 4, rate 0.5). The error
+ * row is the persisted recorded-error shape: raw global `loss` with the
+ * producing era's focal perspective under a non-natural crash ending.
  */
 const fixtureASlots = () => [
   fixtureSlot('scenario-a', 0, { focalOutcome: 'win' }),
@@ -84,7 +109,9 @@ const fixtureASlots = () => [
   fixtureSlot('scenario-a', 5, {
     endReason: 'engine_crash',
     state: 'resolved',
-    focalOutcome: null,
+    focalOutcome: 'loss',
+    outcome: 'loss',
+    winnerSeat: null,
   }),
   fixtureSlot('scenario-a', 6, { state: 'failed', endReason: null, focalOutcome: null }),
   fixtureSlot('scenario-a', 7, { state: 'leased', endReason: null, focalOutcome: null }),
@@ -97,14 +124,22 @@ const fixtureASlots = () => [
 const fixtureCandidateSlots = () =>
   fixtureASlots().map((slot) =>
     slot.slotIndex === 2
-      ? { ...slot, state: 'resolved', endReason: 'natural', focalOutcome: 'win' }
+      ? {
+          ...slot,
+          state: 'resolved',
+          endReason: 'natural',
+          focalOutcome: 'win',
+          outcome: 'win',
+          winnerSeat: slot.focalSeat,
+        }
       : slot,
   );
 
-const compareFixtureA = (
-  baselineSlots: ReturnType<typeof fixtureASlots>,
-  candidateSlots: ReturnType<typeof fixtureASlots>,
-) =>
+/** One slot row as computeGauntletComparison consumes it, so provenance
+ * variants below can retype mutated rows without weakening fixtures. */
+type CompareSlot = Parameters<typeof computeGauntletComparison>[0]['baseline']['slots'][number];
+
+const compareFixtureA = (baselineSlots: CompareSlot[], candidateSlots: CompareSlot[]) =>
   computeGauntletComparison({
     gamesPerScenario: 24,
     scenarios: singleScenario,
@@ -114,6 +149,27 @@ const compareFixtureA = (
       slots: candidateSlots,
     },
   });
+
+/**
+ * Both provenance variants (raw-loss-as-error and derived-winner) must
+ * retain the exact fixture baseline arm and the +0.25 delta against the
+ * untouched candidate: 2W/1L/1D/1T/1E, K=4, rate 0.5, bounds [2/24,22/24].
+ */
+function expectVariantBaseline(report: GauntletCompareReport): void {
+  expect(gauntletCompareReportSchema.parse(report)).toEqual(report);
+  expect(report.baseline.coverage).toMatchObject({
+    wins: 2,
+    losses: 1,
+    draws: 1,
+    timeouts: 1,
+    errors: 1,
+    naturalCompletions: 4,
+    observedWinRate: 0.5,
+    missingOutcomeBounds: { lower: 2 / 24, upper: 22 / 24 },
+  });
+  expect(report.candidate.coverage.observedWinRate).toBe(0.75);
+  expect(report.observedWinRateDelta).toBe(0.25);
+}
 
 describe('computeGauntletComparison', () => {
   it('contract Fixture A: rates 0.5/0.75, delta +0.25, four natural each (VAL-ACC-009)', () => {
@@ -146,6 +202,36 @@ describe('computeGauntletComparison', () => {
     expect(report.conditionalOnCompletion).toBe(true);
   });
 
+  it('a raw global loss stays a recorded error even with a natural-looking ending (VAL-ACC-009)', () => {
+    // Flip only the recorded error's end reason to `natural`, retaining
+    // the immutable raw loss and focal perspective. The comparison must
+    // still count a recorded error: K=4, rate 0.5, bounds [2/24, 22/24],
+    // delta +0.25 — never a fifth natural completion.
+    expectVariantBaseline(
+      compareFixtureA(
+        fixtureASlots().map((slot) =>
+          slot.endReason === 'engine_crash' ? { ...slot, endReason: 'natural' } : slot,
+        ),
+        fixtureCandidateSlots(),
+      ),
+    );
+  });
+
+  it('a proven winning seat derives the focal win when the recorded focal outcome is missing (VAL-ACC-009)', () => {
+    // Remove only one settled focal win's recorded focal outcome; the raw
+    // win and winning/focal seats stay. The comparison must still see the
+    // derived natural win: K=4, rate 0.5, bounds [2/24, 22/24], delta
+    // +0.25 — never a conservative-error exclusion.
+    expectVariantBaseline(
+      compareFixtureA(
+        fixtureASlots().map((slot) =>
+          slot.slotIndex === 0 ? { ...slot, focalOutcome: null } : slot,
+        ),
+        fixtureCandidateSlots(),
+      ),
+    );
+  });
+
   it('rows outside the selected 24-slot prefix never change the comparison', () => {
     const untouched = compareFixtureA(fixtureASlots(), fixtureCandidateSlots());
     // Both allocations were extended and extra outcomes landed outside the
@@ -169,15 +255,18 @@ describe('computeGauntletComparison', () => {
 
   it('only samples the requested scenario prefix and reports equal planned seat coverage', () => {
     const baselineSlots = prefix('loss').map((row) =>
-      row.slotIndex % 4 === 0 ? { ...row, focalOutcome: 'win' } : row,
+      row.slotIndex % 4 === 0 ? { ...row, focalOutcome: 'win', winnerSeat: row.focalSeat } : row,
     );
     const candidateSlots = prefix('draw').map((row) =>
-      row.slotIndex % 2 === 0 ? { ...row, focalOutcome: 'win' } : row,
+      row.slotIndex % 2 === 0
+        ? { ...row, focalOutcome: 'win', outcome: 'win', winnerSeat: row.focalSeat }
+        : row,
     );
     const laterWins = baselineSlots.map((slot) => ({
       ...slot,
       slotIndex: slot.slotIndex + 24,
       focalOutcome: 'win',
+      winnerSeat: slot.focalSeat,
     }));
     const report = computeGauntletComparison({
       gamesPerScenario: 24,
@@ -208,7 +297,7 @@ describe('computeGauntletComparison', () => {
     const slots = prefix('loss')
       .slice(0, 7)
       .map((slot, i) => {
-        if (i === 0) return { ...slot, focalOutcome: 'win' };
+        if (i === 0) return { ...slot, focalOutcome: 'win', winnerSeat: slot.focalSeat };
         if (i === 1) return { ...slot, endReason: 'engine_clock', focalOutcome: 'win' };
         if (i === 2) return { ...slot, state: 'failed' };
         if (i === 3) return { ...slot, state: 'pending' };

@@ -727,6 +727,201 @@ describe('persisted contract Fixture A (N=24)', () => {
     expect(afterReport.observedWinRateDelta).toBe(0.25);
   });
 
+  /**
+   * Shared assertions for the two single-row provenance variants below:
+   * every report that consumes slot rows must still show the exact
+   * fixture baseline (2W/1L/1D/1T/1E, K=4, rate 0.5, bounds
+   * [2/24, 22/24], candidate 0.75, delta +0.25) with reconciling
+   * scenario/seat partitions. Each variant seeds its own database so the
+   * two opposite mistakes can never cancel in one aggregate.
+   */
+  async function expectVariantReconciliation(fixture: FixtureA): Promise<void> {
+    // Status coverage, progress outcomes and the scenario/seat partitions.
+    const status = await runCli(fixture.dbPath, [
+      'gauntlet',
+      'status',
+      fixture.baselineId,
+      '--json',
+    ]);
+    expect(status.exitCode).toBe(0);
+    const statusReport = gauntletStatusDetailReportSchema.parse(JSON.parse(status.out));
+    expect(statusReport.coverage?.totals).toEqual({
+      planned: 24,
+      wins: 2,
+      losses: 1,
+      draws: 1,
+      timeouts: 1,
+      errors: 1,
+      failed: 1,
+      pending: 16,
+      leased: 1,
+      absentRows: 0,
+      missingOutcomes: 20,
+      naturalCompletions: 4,
+      observedWinRate: 0.5,
+      missingOutcomeBounds: { lower: 2 / 24, upper: 22 / 24 },
+      unit: 'planned-slots',
+    });
+    expect(statusReport.outcomes).toEqual({ wins: 2, losses: 1, draws: 1, timeouts: 1, errors: 1 });
+    const scenario = statusReport.coverage?.scenarios[0];
+    expect(scenario?.coverage).toMatchObject({
+      planned: 24,
+      wins: 2,
+      losses: 1,
+      draws: 1,
+      timeouts: 1,
+      errors: 1,
+      naturalCompletions: 4,
+    });
+    expect(scenario?.seats.map((seat) => seat.coverage.planned)).toEqual([6, 6, 6, 6]);
+    expect(scenario?.seats.reduce((sum, seat) => sum + seat.coverage.naturalCompletions, 0)).toBe(
+      4,
+    );
+    expect(scenario?.seats.reduce((sum, seat) => sum + seat.coverage.wins, 0)).toBe(2);
+    expect(scenario?.seats.reduce((sum, seat) => sum + seat.coverage.losses, 0)).toBe(1);
+    expect(scenario?.seats.reduce((sum, seat) => sum + seat.coverage.errors, 0)).toBe(1);
+
+    // Evidence tallies and per-experiment coverage agree with status.
+    const evidence = await runCli(fixture.dbPath, [
+      'gauntlet',
+      'evidence',
+      fixture.focalId,
+      '--json',
+    ]);
+    expect(evidence.exitCode).toBe(0);
+    const evidenceReport = gauntletEvidenceReportSchema.parse(JSON.parse(evidence.out));
+    const certifiedTallies = evidenceReport.tallies.filter(
+      (tally) => tally.evidenceClass === 'certified',
+    );
+    expect(certifiedTallies).toHaveLength(2);
+    const baselineTally = certifiedTallies.find((tally) => tally.pilotProfile === 'default');
+    expect(baselineTally).toMatchObject({
+      games: 6,
+      wins: 2,
+      losses: 1,
+      draws: 1,
+      timeouts: 1,
+      errors: 1,
+      naturalCompletions: 4,
+      observedWinRate: 0.5,
+    });
+    const baselineEvidence = evidenceReport.experiments.find(
+      (experiment) => experiment.experimentId === fixture.baselineId,
+    );
+    expect(baselineEvidence?.coverage?.totals).toEqual(statusReport.coverage?.totals);
+
+    // Focal standings keep the corrected cohort tally.
+    const standings = await runCli(fixture.dbPath, ['gauntlet', 'standings', '--json']);
+    expect(standings.exitCode).toBe(0);
+    const standingsReport = gauntletStandingsReportSchema.parse(JSON.parse(standings.out));
+    const defaultStanding = standingsReport.standings.find(
+      (row) => row.deckId === fixture.focalId && row.pilotProfile === 'default',
+    );
+    expect(defaultStanding?.focal).toEqual({
+      games: 6,
+      wins: 2,
+      losses: 1,
+      draws: 1,
+      timeouts: 1,
+      errors: 1,
+    });
+
+    // The strict comparison still reports rates 0.5/0.75, bounds
+    // [2/24, 22/24] / [3/24, 23/24] and delta +0.25 over the selected
+    // prefix, with per-seat planned coverage intact.
+    const compare = await runCli(fixture.dbPath, [
+      'gauntlet',
+      'compare',
+      fixture.baselineId,
+      fixture.candidateId,
+      '--games',
+      '24',
+      '--json',
+    ]);
+    expect(compare.exitCode).toBe(0);
+    const compareReport = gauntletCompareReportSchema.parse(JSON.parse(compare.out));
+    expect(compareReport.baseline.coverage).toMatchObject({
+      planned: 24,
+      wins: 2,
+      losses: 1,
+      draws: 1,
+      timeouts: 1,
+      errors: 1,
+      naturalCompletions: 4,
+      observedWinRate: 0.5,
+      missingOutcomeBounds: { lower: 2 / 24, upper: 22 / 24 },
+    });
+    expect(compareReport.candidate.coverage).toMatchObject({
+      planned: 24,
+      wins: 3,
+      losses: 0,
+      draws: 1,
+      naturalCompletions: 4,
+      observedWinRate: 0.75,
+      missingOutcomeBounds: { lower: 3 / 24, upper: 23 / 24 },
+    });
+    expect(compareReport.observedWinRateDelta).toBe(0.25);
+    expect(compareReport.baseline.scenarios[0]?.seats.map((seat) => seat.coverage.planned)).toEqual(
+      [6, 6, 6, 6],
+    );
+    const compareScenario = compareReport.baseline.scenarios[0];
+    expect(
+      compareScenario?.seats.reduce((sum, seat) => sum + seat.coverage.naturalCompletions, 0),
+    ).toBe(4);
+    expect(compareScenario?.seats.reduce((sum, seat) => sum + seat.coverage.wins, 0)).toBe(2);
+  }
+
+  it('a raw global loss stays a recorded error even with a natural-looking ending (VAL-ACC-002/005/009)', async () => {
+    const fixture = await seedFixtureA('mfc-cli-fixture-a-raw-loss-');
+    const handle = openDatabase(fixture.dbPath);
+    try {
+      // Single-row mutation (the user-testing reproduction): the recorded
+      // error's end reason becomes natural-looking while the immutable
+      // raw global loss and focal perspective are retained. A natural
+      // ending must not relabel the recorded error into a focal loss.
+      const updated = handle.sqlite
+        .prepare(
+          `UPDATE gauntlet_experiment_slots SET end_reason = 'natural'
+           WHERE experiment_id = ? AND end_reason = 'engine_crash'`,
+        )
+        .run(fixture.baselineId);
+      expect(updated.changes).toBe(1);
+    } finally {
+      closeDatabase(handle);
+    }
+    await expectVariantReconciliation(fixture);
+  });
+
+  it('a proven winning seat derives the focal win when the recorded focal outcome is missing (VAL-ACC-002/005/009)', async () => {
+    const fixture = await seedFixtureA('mfc-cli-fixture-a-derived-win-');
+    const handle = openDatabase(fixture.dbPath);
+    try {
+      // Single-row mutation (the user-testing reproduction): drop one
+      // settled focal win's recorded focal outcome while the immutable
+      // raw win and winning/focal seats stay. Proven provenance must
+      // derive the natural win, not a conservative error. Kept in its own
+      // seeded database so the opposite raw-loss defect can never cancel
+      // this one's counts.
+      const updated = handle.sqlite
+        .prepare(
+          `UPDATE gauntlet_experiment_slots SET focal_outcome = NULL
+           WHERE experiment_id = ? AND state = 'resolved' AND outcome = 'win'
+             AND focal_outcome = 'win'
+             AND id = (
+               SELECT id FROM gauntlet_experiment_slots
+               WHERE experiment_id = ? AND state = 'resolved'
+                 AND outcome = 'win' AND focal_outcome = 'win'
+               ORDER BY slot_index LIMIT 1
+             )`,
+        )
+        .run(fixture.baselineId, fixture.baselineId);
+      expect(updated.changes).toBe(1);
+    } finally {
+      closeDatabase(handle);
+    }
+    await expectVariantReconciliation(fixture);
+  });
+
   it('cold unflagged report reads stay byte-identical and derive legacy labels', async () => {
     // Cold fixture: the legacy run was never flagged (no backfill ran) —
     // seeding inserts its rows after the seeding open, so this starts
