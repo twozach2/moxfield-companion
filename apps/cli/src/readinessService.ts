@@ -1,11 +1,18 @@
-import type { DeckReadinessRecord, GauntletReadinessReport } from '@moxfield-companion/contracts';
+import type {
+  DeckReadinessRecord,
+  GauntletReadinessReport,
+  GauntletReadinessReview,
+  ReadinessReviewApplicationInput,
+} from '@moxfield-companion/contracts';
 import { computeDeckReadiness } from '@moxfield-companion/analysis';
 import {
   applyReadinessReviews,
   loadReadinessEvidence,
   loadReadinessReviewArtifacts,
   readinessEnvironment,
+  type LoadedReviewArtifact,
 } from '@moxfield-companion/simulation';
+import { compareStrings } from '@moxfield-companion/domain';
 import type { DatabaseHandle } from '@moxfield-companion/storage';
 import {
   loadDeckCandidateInventory,
@@ -54,8 +61,9 @@ export function buildReadinessReport(
       `fixture evidence unavailable: ${evidence.unavailableReason ?? 'not configured'}`,
     );
   }
-  const decks: DeckReadinessRecord[] = selections.map((selection) =>
-    buildDeckReadinessRecord(handle, selection, reviews.artifacts, evidence, environment),
+  const decks: DeckReadinessRecord[] = selections.map(
+    (selection) =>
+      evaluateDeckReadiness(handle, selection, reviews.artifacts, evidence, environment).record,
   );
   decks.sort((a, b) => (a.deckId < b.deckId ? -1 : a.deckId > b.deckId ? 1 : 0));
   return {
@@ -68,13 +76,26 @@ export function buildReadinessReport(
   };
 }
 
-function buildDeckReadinessRecord(
+/** One deck's readiness record plus the review artifact admission binds. */
+export interface DeckReadinessEvaluation {
+  record: DeckReadinessRecord;
+  /** The applied (active) review artifact; null when no review applied. */
+  activeReview: GauntletReadinessReview | null;
+}
+
+/**
+ * Builds one deck's readiness record and resolves the active review
+ * artifact exactly as the reducer does (applicable reviews sorted by
+ * review id, then source file; lowest wins) so the run preflight binds
+ * admission to the same review the readiness record displays as applied.
+ */
+export function evaluateDeckReadiness(
   handle: DatabaseHandle,
   selection: ReadinessDeckSelection,
-  reviewArtifacts: ReturnType<typeof loadReadinessReviewArtifacts>['artifacts'],
+  reviewArtifacts: readonly LoadedReviewArtifact[],
   evidence: ReturnType<typeof loadReadinessEvidence>,
   environment: ReturnType<typeof readinessEnvironment>,
-): DeckReadinessRecord {
+): DeckReadinessEvaluation {
   const { deck } = selection;
   const inventory = loadDeckCandidateInventory(handle, deck, selection.requestedRevisionId);
   const reviewApplications = applyReadinessReviews(
@@ -83,7 +104,7 @@ function buildDeckReadinessRecord(
     inventory.revisionId,
     reviewArtifacts,
   );
-  return computeDeckReadiness({
+  const record = computeDeckReadiness({
     deckId: deck.id,
     deckName: deck.name,
     revisionId: inventory.revisionId,
@@ -95,4 +116,18 @@ function buildDeckReadinessRecord(
     evidence,
     environment,
   });
+  const applicable = reviewApplications
+    .filter(
+      (
+        application,
+      ): application is ReadinessReviewApplicationInput & {
+        artifact: GauntletReadinessReview;
+      } => application.state === 'applicable' && application.artifact !== null,
+    )
+    .sort(
+      (a, b) =>
+        compareStrings(a.artifact.reviewId, b.artifact.reviewId) ||
+        compareStrings(a.sourceFile, b.sourceFile),
+    );
+  return { record, activeReview: applicable[0]?.artifact ?? null };
 }

@@ -210,6 +210,26 @@ Options:
 
 - `--json` — machine-readable report on stdout
 
+### `companion gauntlet preview`
+
+Read-only preview of a planned collection: focal/opponent exact identities, pack,
+launcher/policy/recipe, plan lines, readiness blockers, mirror/bracket/pod assumptions,
+watchdog, allocation and measured-only estimates. Never enqueues or starts the engine
+
+Options:
+
+- `--deck <id>` — preview one deck (deck id, "import:<localKey>", or local key)
+- `--all` — preview every eligible deck in the archive
+- `--pack <packId>` — benchmark pack id (manifest in the packs directory)
+- `--games <n>` — requested games per archetype (allocation)
+- `--mode <mode>` — explicit collection mode the preview evaluates: 'qualified' or 'exploratory'
+- `--focal-arm <arm>` — preview the isolated focal launcher: stock or custom
+- `--focal-launcher <jar>` — compiled companion launcher jar (required with --focal-arm)
+- `--focal-recipes <tsv>` — frozen reviewed recipe file (custom arm only)
+- `--allow-bracket-mismatch` — evaluate eligibility with the bracket override (exploratory only)
+- `--allow-draft` — evaluate eligibility with the draft-ruleset override (exploratory only)
+- `--json` — machine-readable report on stdout
+
 ### `companion gauntlet readiness`
 
 Read-only readiness for an exact deck revision or every deck: rich local candidates,
@@ -250,7 +270,10 @@ Options:
 
 ### `companion gauntlet enqueue`
 
-Create or extend durable experiments (slot ledger; the worker pool executes them)
+Create or extend durable experiments (slot ledger; the worker pool executes them).
+Explicit collection mode: qualified admission runs the readiness/preflight gates and
+refuses before any work commits; exploratory enqueues visibly preliminary work that is
+never qualification evidence
 
 Options:
 
@@ -258,8 +281,9 @@ Options:
 - `--deck <id>` — enqueue one deck (deck id, "import:<localKey>", or local key)
 - `--pack <packId>` — benchmark pack id (manifest in the packs directory)
 - `--games <n>` — target games per archetype (allocation; extendable later)
-- `--allow-bracket-mismatch` — enqueue decks whose label mismatches the pack bracket
-- `--allow-draft` — accept a draft-ruleset audit for eligibility
+- `--mode <mode>` — explicit collection mode: 'qualified' (readiness/preflight gates) or 'exploratory' (visibly preliminary)
+- `--allow-bracket-mismatch` — enqueue decks whose label mismatches the pack bracket (exploratory only)
+- `--allow-draft` — accept a draft-ruleset audit for eligibility (exploratory only)
 - `--json` — machine-readable report on stdout
 - `--focal-arm <arm>` — use the isolated focal launcher: stock or custom
 - `--focal-launcher <jar>` — compiled companion launcher jar (required with --focal-arm)

@@ -9,8 +9,16 @@ export const REPORT_SCHEMA_VERSION = 1;
  * provenance sections: strict consumers of the previous output cannot
  * parse the added fields, and only this report's shape changed, so the
  * shared REPORT_SCHEMA_VERSION and every unrelated report stay at 1.
+ * Bumped again (2 → 3) when per-experiment rows gained the experiment's
+ * effective collection mode (qualified / exploratory / ledger-era) so
+ * preliminary collections stay labeled in evidence output.
  */
-export const GAUNTLET_EVIDENCE_REPORT_VERSION = 2;
+export const GAUNTLET_EVIDENCE_REPORT_VERSION = 3;
+/**
+ * Version of the `gauntlet preview` report's observable wire format.
+ * New report; strict consumers parse it from version 1.
+ */
+export const GAUNTLET_RUN_PREVIEW_REPORT_VERSION = 1;
 /**
  * Version of the `gauntlet status` detail report's observable wire
  * format, bumped deliberately (1 → 2) when the report gained its
@@ -19,9 +27,20 @@ export const GAUNTLET_EVIDENCE_REPORT_VERSION = 2;
  * plan cannot be verified): strict consumers of the previous output
  * cannot parse the added coverage field, and only this report's shape
  * changed, so the shared REPORT_SCHEMA_VERSION and every unrelated
- * report stay at 1.
+ * report stay at 1. Bumped again (2 → 3) when each report gained its
+ * experiment's effective collection mode so exploratory collections can
+ * never be silently relabeled qualified in later reports.
  */
-export const GAUNTLET_STATUS_REPORT_VERSION = 2;
+export const GAUNTLET_STATUS_REPORT_VERSION = 3;
+/**
+ * Version of the `gauntlet status` experiment-list report's observable
+ * wire format. The list previously reused the shared
+ * REPORT_SCHEMA_VERSION (1); it now carries each experiment's effective
+ * collection mode, so it received its own deliberately bumped constant
+ * (2) under the same per-report versioning rule as the evidence and
+ * standings reports.
+ */
+export const GAUNTLET_STATUS_LIST_REPORT_VERSION = 2;
 /**
  * Version of the `gauntlet standings` report's observable wire format,
  * bumped deliberately (1 → 2) when standing rows gained their full

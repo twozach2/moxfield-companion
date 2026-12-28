@@ -203,13 +203,23 @@ export interface GauntletExperimentKeyInput {
   pilotMonteCarlo: string;
   /** Focal launcher eras pin the exact archive subject as well as its functional hash. */
   focalIdentity?: { deckId: string; revisionId: string };
+  /**
+   * Explicit collection mode of the request ('qualified' | 'exploratory').
+   * Mode-bound keys are version v4 and never pool a qualified collection
+   * with an exploratory one: an exploratory enqueue can neither extend a
+   * qualified experiment nor silently relabel its slots. Omitting the mode
+   * preserves the pre-mode v2/v3 keys for legacy callers and tests.
+   */
+  collectionMode?: 'qualified' | 'exploratory';
 }
 
 export function computeGauntletExperimentKey(input: GauntletExperimentKeyInput): string {
   const record = {
     adapterVersion: input.adapterVersion,
     engineBuild: input.engineBuild,
-    experimentKeyVersion: input.focalIdentity === undefined ? 'v2' : 'v3',
+    experimentKeyVersion:
+      input.collectionMode === undefined ? (input.focalIdentity === undefined ? 'v2' : 'v3') : 'v4',
+    ...(input.collectionMode === undefined ? {} : { collectionMode: input.collectionMode }),
     ...(input.focalIdentity === undefined ? {} : { focalIdentity: input.focalIdentity }),
     focalFunctionalHash: input.focalFunctionalHash,
     packDigest: input.packDigest,

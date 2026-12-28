@@ -253,8 +253,15 @@ function decideStatus(
   return all.length === 0 ? 'qualified' : 'partial';
 }
 
-function isStructurallyTerminal(
-  input: DeckReadinessInput,
+/**
+ * One review line is a structurally supported terminal route when it is
+ * declared terminal with reviewed handler and payoff families, is not
+ * template-ambiguous, and its matched candidate is fully present in the
+ * exact revision. Shared by the readiness reducer and the run preflight
+ * so admission never derives a second definition of "supported terminal".
+ */
+export function isSupportedTerminalLine(
+  candidates: readonly ReadinessCandidateRecord[],
   line: GauntletReadinessReview['candidates'][number],
 ): boolean {
   const classification = line.classification;
@@ -262,8 +269,15 @@ function isStructurallyTerminal(
   if (classification.capability !== 'terminal') return false;
   if (classification.handlerFamily === null || classification.payoffFamily === null) return false;
   if (line.ambiguous) return false;
-  const match = input.candidates.find((candidate) => candidate.variantId === line.variantId);
+  const match = candidates.find((candidate) => candidate.variantId === line.variantId);
   return match !== undefined && match.matchState === 'complete';
+}
+
+function isStructurallyTerminal(
+  input: DeckReadinessInput,
+  line: GauntletReadinessReview['candidates'][number],
+): boolean {
+  return isSupportedTerminalLine(input.candidates, line);
 }
 
 /** Identity bindings: dataset, taxonomy, pinned runtime and loaded evidence. */

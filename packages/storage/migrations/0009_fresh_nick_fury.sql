@@ -1,0 +1,1 @@
+ALTER TABLE `gauntlet_experiments` ADD `collection_mode` text;

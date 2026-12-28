@@ -7,6 +7,7 @@ import { listBenchmarkScenarios, registerBenchmarkPack } from './benchmarkPacks.
 import {
   claimNextBatch,
   completeBatch,
+  effectiveCollectionMode,
   ensureExperimentSlots,
   experimentProgress,
   findOrCreateExperiment,
@@ -122,6 +123,7 @@ function seedExperiment(handle: DatabaseHandle): string {
     timeLimitPerGameMs: 120_000,
     pilotProfile: 'default',
     pilotMc: 'off',
+    collectionMode: 'exploratory',
     now: NOW,
     experimentKey: 'progress-key',
     targetGamesPerArchetype: 8,
@@ -129,6 +131,125 @@ function seedExperiment(handle: DatabaseHandle): string {
   ensureExperimentSlots(handle.db, experiment, listBenchmarkScenarios(handle.db, pack.id), NOW);
   return experiment.id;
 }
+
+describe('collection mode provenance (VAL-QUAL-012)', () => {
+  it('records the requested mode on created experiments and keeps it on extension', () => {
+    const handle = openDatabase(':memory:');
+    try {
+      seedMinimalArchive(handle);
+      const pack = registerBenchmarkPack(handle.db, {
+        id: 'pack-mode',
+        name: 'Mode pack',
+        digest: 'm'.repeat(64),
+        seatPolicy: TRIAL_BALANCED_24_SEAT_POLICY,
+        createdAt: NOW,
+        scenarios: [
+          {
+            slug: 'duel',
+            archetype: 'aggro',
+            opponentDeckIds: ['opp-1', 'opp-2', 'opp-3'],
+            opponents: [
+              { deckId: 'opp-1', revisionId: 'rev-opp-1', functionalHash: 'b'.repeat(64) },
+              { deckId: 'opp-2', revisionId: 'rev-opp-2', functionalHash: 'b'.repeat(64) },
+              { deckId: 'opp-3', revisionId: 'rev-opp-3', functionalHash: 'b'.repeat(64) },
+            ],
+          },
+        ],
+      });
+      const input = {
+        packId: pack.id,
+        packDigest: pack.digest,
+        seatPolicy: TRIAL_BALANCED_24_SEAT_POLICY,
+        focalDeckId: 'focal',
+        focalRevisionId: 'rev-focal',
+        focalFunctionalHash: 'a'.repeat(64),
+        engineBuild: 'test-engine',
+        engineHome: '/tmp/forge',
+        adapterVersion: '1',
+        rulesProfile: {},
+        timeLimitPerGameMs: 120_000,
+        pilotProfile: 'default',
+        pilotMc: 'off',
+        collectionMode: 'qualified' as const,
+        now: NOW,
+        experimentKey: 'qualified-key',
+        targetGamesPerArchetype: 8,
+      };
+      const created = findOrCreateExperiment(handle.db, input);
+      expect(created.created).toBe(true);
+      expect(created.experiment.collectionMode).toBe('qualified');
+      const extended = findOrCreateExperiment(handle.db, {
+        ...input,
+        targetGamesPerArchetype: 24,
+      });
+      expect(extended.created).toBe(false);
+      expect(extended.experiment.id).toBe(created.experiment.id);
+      expect(extended.experiment.collectionMode).toBe('qualified');
+    } finally {
+      handle.sqlite.close();
+    }
+  });
+
+  it('derives the effective label nonmutatively: legacy rows read ledger-era, unknown values stay unknown', () => {
+    expect(effectiveCollectionMode(null)).toBe('ledger-era');
+    expect(effectiveCollectionMode('qualified')).toBe('qualified');
+    expect(effectiveCollectionMode('exploratory')).toBe('exploratory');
+    expect(effectiveCollectionMode('something-else')).toBe('unknown');
+    // The derivation is a pure read projection: nothing writes the row.
+    const handle = openDatabase(':memory:');
+    try {
+      seedMinimalArchive(handle);
+      seedExperiment(handle);
+      const rows = listExperiments(handle.db);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]?.collectionMode).toBe('exploratory');
+      handle.db
+        .update(gauntletExperiments)
+        .set({ collectionMode: null })
+        .where(eq(gauntletExperiments.id, rows[0]?.id ?? ''))
+        .run();
+      expect(listExperiments(handle.db)[0]?.collectionMode).toBeNull();
+      expect(effectiveCollectionMode(listExperiments(handle.db)[0]?.collectionMode ?? null)).toBe(
+        'ledger-era',
+      );
+    } finally {
+      handle.sqlite.close();
+    }
+  });
+
+  it('does not extend a qualified experiment from an exploratory request (separate keys)', () => {
+    const handle = openDatabase(':memory:');
+    try {
+      seedMinimalArchive(handle);
+      const seededId = seedExperiment(handle); // key 'progress-key', mode exploratory
+      const qualified = findOrCreateExperiment(handle.db, {
+        packId: 'pack-progress',
+        packDigest: 'c'.repeat(64),
+        seatPolicy: TRIAL_BALANCED_24_SEAT_POLICY,
+        focalDeckId: 'focal',
+        focalRevisionId: 'rev-focal',
+        focalFunctionalHash: 'a'.repeat(64),
+        engineBuild: 'test-engine',
+        engineHome: '/tmp/forge',
+        adapterVersion: '1',
+        rulesProfile: {},
+        timeLimitPerGameMs: 120_000,
+        pilotProfile: 'default',
+        pilotMc: 'off',
+        collectionMode: 'qualified',
+        now: NOW,
+        experimentKey: 'progress-key-qualified',
+        targetGamesPerArchetype: 8,
+      });
+      expect(qualified.created).toBe(true);
+      expect(qualified.experiment.id).not.toBe(seededId);
+      expect(qualified.experiment.collectionMode).toBe('qualified');
+      expect(listExperiments(handle.db)).toHaveLength(2);
+    } finally {
+      handle.sqlite.close();
+    }
+  });
+});
 
 /**
  * Claims all eight planned slots one lease at a time (the claimer takes a
@@ -476,6 +597,7 @@ describe('deck-scoped experiment reads', () => {
         timeLimitPerGameMs: 120_000,
         pilotProfile: 'default',
         pilotMc: 'off',
+        collectionMode: 'exploratory' as const,
         now: NOW,
         experimentKey: 'progress-key',
       };

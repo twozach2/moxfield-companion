@@ -5,6 +5,7 @@ import { invalidInput } from '@moxfield-companion/domain';
 import {
   closeDatabase,
   deriveEffectiveGauntletEvidence,
+  effectiveCollectionMode,
   experimentProgress,
   listDecks,
   listExperimentsForDeck,
@@ -292,7 +293,8 @@ function formatEvidenceLines(
     lines.push('  durable experiments:');
     for (const experiment of evidence.experiments) {
       lines.push(
-        `    ${experiment.experimentId.slice(0, 8)} [${experiment.status}] p${String(experiment.priority)}` +
+        `    ${experiment.experimentId.slice(0, 8)} [${experiment.status}] mode:${experiment.collectionMode}` +
+          ` p${String(experiment.priority)}` +
           ` pack ${experiment.packId} target ${String(experiment.targetGamesPerArchetype)}/arch — ` +
           `${String(experiment.slotsResolved)} resolved, ${String(experiment.slotsPending)} pending, ` +
           `${String(experiment.slotsLeased)} leased, ${String(experiment.slotsFailed)} failed\n` +
@@ -303,6 +305,15 @@ function formatEvidenceLines(
           `      tested revision ${experiment.focalRevisionId === null ? 'unknown' : experiment.focalRevisionId.slice(0, 8)}` +
           ` (hash ${experiment.focalFunctionalHash.slice(0, 8)})`,
       );
+      if (experiment.collectionMode === 'exploratory') {
+        lines.push(
+          '      NOTE: exploratory collection — preliminary work, never qualification evidence',
+        );
+      } else if (experiment.collectionMode === 'ledger-era') {
+        lines.push(
+          '      NOTE: ledger-era experiment (created before collection modes); its labels are history, not pilot qualification',
+        );
+      }
       if (experiment.coverage === null) {
         lines.push(
           "      coverage unavailable: registered pack/scenarios no longer match the experiment's recorded identity",
@@ -373,6 +384,7 @@ export function registerGauntletEvidence(program: Command, gauntlet: Command): v
                 adapterVersion: experiment.adapterVersion,
                 pilotProfile: experiment.pilotProfile,
                 pilotMc: experiment.pilotMc,
+                collectionMode: effectiveCollectionMode(experiment.collectionMode),
                 rulesProfile: JSON.parse(experiment.rulesProfileJson) as Record<string, unknown>,
                 slotsPending: progress?.slots.pending ?? 0,
                 slotsLeased: progress?.slots.leased ?? 0,

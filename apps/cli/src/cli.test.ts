@@ -103,6 +103,7 @@ describe('companion CLI (end-to-end, in-process)', () => {
           timeLimitPerGameMs: 120_000,
           pilotProfile,
           pilotMc: 'off',
+          collectionMode: 'exploratory',
           now,
           experimentKey: `test-${pilotProfile}`,
           targetGamesPerArchetype: 48,
@@ -700,6 +701,7 @@ describe('companion CLI (end-to-end, in-process)', () => {
           timeLimitPerGameMs: 120_000,
           pilotProfile: 'default',
           pilotMc: 'off',
+          collectionMode: 'exploratory',
           now: NOW,
           experimentKey: 'accounting-key',
           targetGamesPerArchetype: 10,
@@ -940,10 +942,10 @@ describe('companion CLI (end-to-end, in-process)', () => {
       expect(json.exitCode).toBe(0);
       expect(json.err).toBe('');
       const report = gauntletEvidenceReportSchema.parse(JSON.parse(json.out));
-      // The coverage/provenance extension is a deliberate report-specific
-      // wire change: the evidence report is version 2 while other reports
-      // stay at the shared version 1.
-      expect(report.schemaVersion).toBe(2);
+      // The coverage/provenance extension made the evidence report version 2;
+      // carrying each experiment's collection mode into the evidence payload
+      // is the version 3 wire change.
+      expect(report.schemaVersion).toBe(3);
       expect(typeof report.currentRevisionId).toBe('string');
       expect(report.tallies).toHaveLength(2);
       const certified = report.tallies.find((tally) => tally.evidenceClass === 'certified');
@@ -1491,6 +1493,7 @@ describe('companion CLI (end-to-end, in-process)', () => {
           timeLimitPerGameMs: 120_000,
           pilotProfile: 'default',
           pilotMc: 'off',
+          collectionMode: 'exploratory',
           now: NOW,
           experimentKey: 'pending-key',
           targetGamesPerArchetype: 4,

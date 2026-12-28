@@ -91,6 +91,12 @@ export const gauntletReadinessBlockerCodeSchema = z.enum([
   'unreviewed-candidates',
   /** The reviewed combo plan requires no terminal behavior at all. */
   'no-terminal-plan',
+  /**
+   * The requested pod pins the focal deck against itself (a mirror).
+   * Readiness never assembles a pod so it never emits this; the run
+   * preflight emits it when a qualified collection would play mirrors.
+   */
+  'mirror-pod',
 ]);
 export type GauntletReadinessBlockerCode = z.infer<typeof gauntletReadinessBlockerCodeSchema>;
 
@@ -156,6 +162,14 @@ const reviewRuntimeSchema = z.strictObject({
   engineBuild: z.string().min(1),
   engineJarSha256: z.string().min(1),
   launcherSha256: z.string().min(1),
+  /**
+   * sha256 of the exact recipes file bytes the reviewer's plan binds to,
+   * when the reviewed plan is a focal custom binding. Optional so reviews
+   * authored before collection modes existed stay valid; a qualified
+   * custom collection whose review omits it cannot verify the requested
+   * recipe bytes and the preflight says so instead of assuming a match.
+   */
+  recipesSha256: z.string().min(1).optional(),
 });
 
 /**

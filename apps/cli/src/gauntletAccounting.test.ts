@@ -199,6 +199,7 @@ async function seedFixtureA(prefix: string): Promise<FixtureA> {
         timeLimitPerGameMs: 120_000,
         pilotProfile,
         pilotMc: 'off',
+        collectionMode: 'exploratory',
         now: NOW,
         experimentKey,
         targetGamesPerArchetype: 24,
@@ -342,7 +343,8 @@ describe('persisted contract Fixture A (N=24)', () => {
     expect(status.exitCode).toBe(0);
     expect(status.err).toBe('');
     const statusReport = gauntletStatusDetailReportSchema.parse(JSON.parse(status.out));
-    expect(statusReport.schemaVersion).toBe(2);
+    // Version 3 carries each experiment's collection mode (VAL-QUAL-012).
+    expect(statusReport.schemaVersion).toBe(3);
     expect(statusReport.scenarios).toBe(1);
     expect(statusReport.warnings).toEqual([]);
     expect(statusReport.slots).toEqual({

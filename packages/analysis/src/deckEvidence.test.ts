@@ -223,6 +223,7 @@ describe('computeDeckEvidence', () => {
           adapterVersion: '1',
           pilotProfile: 'default',
           pilotMc: 'off',
+          collectionMode: 'exploratory',
           rulesProfile: { rulesetId: 'commander-2026-12-14', rulesetStatus: 'draft' },
           slotsPending: 103,
           slotsLeased: 0,

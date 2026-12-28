@@ -267,4 +267,28 @@ describe('experiment key', () => {
       computeGauntletConfigDigest({ ...base, gamesPerArchetype: 2 }),
     );
   });
+
+  it('never pools a qualified collection with an exploratory one (VAL-QUAL-012)', () => {
+    // Mode-bound keys are v4: an exploratory enqueue can neither extend a
+    // qualified experiment nor silently relabel its slots.
+    const qualified = computeGauntletExperimentKey({ ...base, collectionMode: 'qualified' });
+    const exploratory = computeGauntletExperimentKey({ ...base, collectionMode: 'exploratory' });
+    expect(qualified).not.toBe(exploratory);
+    // Mode-bound keys also stay separate from the pre-mode v2/v3 eras.
+    expect(qualified).not.toBe(computeGauntletExperimentKey(base));
+    expect(exploratory).not.toBe(computeGauntletExperimentKey(base));
+    // The pre-mode v2/v3 identities are unchanged by the optional input.
+    const focal = {
+      ...base,
+      adapterVersion: 'forge-focal-v1:runtime',
+      pilotProfile: 'focal:custom:recipe',
+      focalIdentity: { deckId: 'deck-a', revisionId: 'revision-a' },
+    };
+    expect(computeGauntletExperimentKey(focal)).toBe(
+      computeGauntletExperimentKey({ ...focal, collectionMode: undefined }),
+    );
+    expect(computeGauntletExperimentKey({ ...focal, collectionMode: 'exploratory' })).not.toBe(
+      computeGauntletExperimentKey(focal),
+    );
+  });
 });

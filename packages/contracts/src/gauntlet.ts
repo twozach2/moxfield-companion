@@ -2,6 +2,7 @@ import { z } from 'zod';
 import {
   GAUNTLET_EVIDENCE_REPORT_VERSION,
   GAUNTLET_STANDINGS_REPORT_VERSION,
+  GAUNTLET_STATUS_LIST_REPORT_VERSION,
   GAUNTLET_STATUS_REPORT_VERSION,
   REPORT_SCHEMA_VERSION,
 } from './version.js';
@@ -281,6 +282,23 @@ export const gauntletArchetypeSchema = z.enum(GAUNTLET_ARCHETYPES);
  */
 export const gauntletSeatPolicySchema = z.enum(['balanced-24-v1', 'trial-balanced-24-v2']);
 
+/**
+ * The effective collection mode a report displays for one experiment:
+ * `qualified` (admitted under the readiness/preflight gates) or
+ * `exploratory` (visibly preliminary, never qualification evidence).
+ * Legacy experiments created before collection modes existed read as
+ * `ledger-era` — their historical labels remain history, not pilot
+ * qualification — and an unrecognized stored value reads as `unknown`
+ * rather than being silently relabeled.
+ */
+export const gauntletEffectiveCollectionModeSchema = z.enum([
+  'qualified',
+  'exploratory',
+  'ledger-era',
+  'unknown',
+]);
+export type GauntletEffectiveCollectionMode = z.infer<typeof gauntletEffectiveCollectionModeSchema>;
+
 /** Terminal game classes (GAUNTLET-PLAN.md §5.6); kept separate, never merged. */
 export const gauntletOutcomeSchema = z.enum(['win', 'loss', 'draw', 'timeout', 'error']);
 
@@ -546,6 +564,8 @@ export const deckEvidenceExperimentSchema = z.strictObject({
   adapterVersion: z.string().min(1),
   pilotProfile: z.string().min(1),
   pilotMc: z.string().min(1),
+  /** Effective collection mode of this experiment (see status schemas). */
+  collectionMode: gauntletEffectiveCollectionModeSchema,
   rulesetId: z.string().min(1),
   rulesetStatus: z.string().min(1),
   slotsPending: z.number().int().nonnegative(),
@@ -612,6 +632,13 @@ export const gauntletStatusSummarySchema = z.strictObject({
   deckName: z.string().min(1).nullable(),
   packId: z.string().min(1),
   status: z.string().min(1),
+  /**
+   * Effective collection mode (qualified / exploratory / ledger-era /
+   * unknown), derived nonmutatively from the recorded mode: exploration
+   * stays visible as preliminary in later reports and ledger-era history
+   * is never presented as qualification.
+   */
+  collectionMode: gauntletEffectiveCollectionModeSchema,
   priority: z.number().int(),
   target: z.number().int().positive(),
   resolved: z.number().int().nonnegative(),
@@ -620,7 +647,7 @@ export const gauntletStatusSummarySchema = z.strictObject({
 });
 
 export const gauntletStatusListReportSchema = z.strictObject({
-  schemaVersion: z.literal(REPORT_SCHEMA_VERSION),
+  schemaVersion: z.literal(GAUNTLET_STATUS_LIST_REPORT_VERSION),
   command: z.literal('gauntlet-status'),
   ok: z.literal(true),
   experiments: z.array(gauntletStatusSummarySchema),
@@ -636,6 +663,8 @@ export const gauntletStatusDetailReportSchema = z.strictObject({
   packId: z.string().min(1),
   experimentKey: z.string().min(1),
   status: z.string().min(1),
+  /** Effective collection mode of this experiment (see the list schema). */
+  collectionMode: gauntletEffectiveCollectionModeSchema,
   targetGamesPerArchetype: z.number().int().positive(),
   /**
    * Verified registered scenario count of the experiment's frozen plan.

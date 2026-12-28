@@ -22,6 +22,22 @@ import {
 
 export type GauntletExperimentStatus = 'active' | 'paused' | 'canceled';
 export type GauntletSlotState = 'pending' | 'leased' | 'resolved' | 'failed';
+/** Explicit collection modes recorded at enqueue (see the schema column). */
+export type GauntletCollectionMode = 'qualified' | 'exploratory';
+
+/**
+ * Effective collection mode a report displays for one experiment row,
+ * derived nonmutatively: null (ledger-era rows created before collection
+ * modes existed) reads as `ledger-era` — history, not qualification — and
+ * an unrecognized stored value reads as `unknown` instead of being
+ * silently relabeled. Never persisted back by a read.
+ */
+export type EffectiveCollectionMode = 'qualified' | 'exploratory' | 'ledger-era' | 'unknown';
+
+export function effectiveCollectionMode(mode: string | null): EffectiveCollectionMode {
+  if (mode === 'qualified' || mode === 'exploratory') return mode;
+  return mode === null ? 'ledger-era' : 'unknown';
+}
 
 /** Infrastructure retries per slot before it parks as `failed`. */
 export const MAX_SLOT_ATTEMPTS = 5;
@@ -41,6 +57,13 @@ export interface FindOrCreateExperimentInput {
   /** AI pilot era markers (ADR-0010); the key binds them, the row records them. */
   pilotProfile: string;
   pilotMc: string;
+  /**
+   * Explicit collection mode of the request. The experiment key already
+   * binds it (mode-bound keys never pool qualified and exploratory
+   * collections); the row records it so later reports can display the
+   * mode instead of relabeling exploration qualified.
+   */
+  collectionMode: GauntletCollectionMode;
   experimentKey: string;
   targetGamesPerArchetype: number;
   now: string;
@@ -88,6 +111,7 @@ export function findOrCreateExperiment(
     adapterVersion: input.adapterVersion,
     pilotProfile: input.pilotProfile,
     pilotMc: input.pilotMc,
+    collectionMode: input.collectionMode,
     experimentKey: input.experimentKey,
     targetGamesPerArchetype: input.targetGamesPerArchetype,
     priority: 0,

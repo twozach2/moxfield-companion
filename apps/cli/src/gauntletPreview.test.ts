@@ -1,0 +1,1082 @@
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  gauntletRunPreviewReportSchema,
+  gauntletStatusListReportSchema,
+  gauntletStatusDetailReportSchema,
+  GAUNTLET_PILOT_TAXONOMY_VERSION,
+  type GauntletReadinessReview,
+  type GauntletPackManifest,
+} from '@moxfield-companion/contracts';
+import { stableStringify } from '@moxfield-companion/domain';
+import {
+  catalogCards,
+  claimNextBatch,
+  closeDatabase,
+  completeBatch,
+  createComboDatasetImporter,
+  insertRevision,
+  insertRevisionCards,
+  listExperiments,
+  openDatabase,
+  setDeckCurrentRevision,
+  upsertDeck,
+  upsertDeckMetadata,
+} from '@moxfield-companion/storage';
+import { resetOutputWriters } from './io.js';
+import { cleanTempDirs, makeTempDir, runCli, stubHermeticGateDefaults } from './testSupport.js';
+
+/**
+ * VAL-QUAL-012 end-to-end evidence: the read-only `gauntlet preview`
+ * report (strict JSON + human output + unchanged archive), the explicit
+ * qualified-versus-exploratory `gauntlet enqueue` path (accepted/rejected/
+ * exploratory states, unchanged work on refusal), and the mode display in
+ * later reports. Everything runs on synthetic fixtures with a fake pinned
+ * engine home — no real engine, no network, no production archive.
+ */
+
+const ENGINE_VERSION = '2.0.17-SNAPSHOT';
+const ENGINE_BUILD = '2026-12-27 18:13:59';
+const RECIPES_EVIDENCE_DIGEST = 'r'.repeat(64);
+const FIXTURES_DIGEST = 'f'.repeat(64);
+const DATASET_DIGEST = 'cd16'.padEnd(64, '0');
+const ORACLE_FIXTURE = 'oracle-consultation (focal seat 1)';
+const ABSENT_NAME = 'Countryside Crusher';
+
+interface PreviewFixture {
+  dir: string;
+  dbPath: string;
+  packsDir: string;
+  reviewsDir: string;
+  evidencePath: string;
+  rulesetsDir: string;
+  forgeHome: string;
+  launcherJar: string;
+  recipesFile: string;
+  launcherSha: string;
+  recipesSha: string;
+  deckId: string;
+  revisionId: string;
+  functionalHash: string;
+  opponentIds: [string, string, string];
+}
+
+type RevisionCard = Parameters<typeof insertRevisionCards>[2][number];
+
+function revisionCard(
+  rawName: string,
+  oracleId: string | null,
+  board: 'mainboard' | 'commanders' = 'mainboard',
+): RevisionCard {
+  return {
+    board,
+    quantity: 1,
+    rawName,
+    canonicalName: rawName,
+    oracleId,
+    printingId: null,
+    sourceCardId: null,
+    setCode: null,
+    collectorNumber: null,
+    finish: 'nonfoil',
+    language: null,
+    tags: [],
+  };
+}
+
+function sha256File(file: string): string {
+  return createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+}
+
+function makeFakeForgeHome(dir: string): string {
+  const home = path.join(dir, 'forge-home');
+  fs.mkdirSync(path.join(home, 'res', 'cardsfolder'), { recursive: true });
+  fs.mkdirSync(path.join(home, 'res', 'editions'), { recursive: true });
+  fs.writeFileSync(path.join(home, 'build.txt'), `${ENGINE_BUILD}\n`);
+  fs.writeFileSync(
+    path.join(home, `forge-gui-desktop-${ENGINE_VERSION}-jar-with-dependencies.jar`),
+    'fake desktop jar bytes',
+  );
+  return home;
+}
+
+const GC_ORACLES = [
+  'a0000000-0000-4000-8000-000000000001',
+  'a0000000-0000-4000-8000-000000000002',
+  'a0000000-0000-4000-8000-000000000003',
+] as const;
+const BANNED_ORACLE = 'a0000000-0000-4000-8000-0000000000ff';
+
+function syntheticVerifiedRuleset(dir: string): string {
+  const ruleset = {
+    schemaVersion: 1,
+    id: 'synthetic-verified',
+    format: 'commander',
+    effectiveDate: '2026-12-01',
+    status: 'reviewed',
+    sources: ['https://synthetic.invalid/rules'],
+    reviewer: 'synthetic reviewer',
+    reviewedAt: '2026-12-02T00:00:00.000Z',
+    brackets: Object.fromEntries(
+      ['1', '2', '3', '4', '5'].map((bracket) => [
+        bracket,
+        {
+          name: `Bracket ${bracket}`,
+          maxGameChangers: 5,
+          maxPermanentFastManaGameChangers: 1,
+          twoCardCombos: 'allowed',
+          extraTurns: 'allowed',
+          massLandDenial: 'allowed',
+        },
+      ]),
+    ),
+    gameChangers: GC_ORACLES.map((oracleId, index) => ({
+      name: `Game Changer ${index + 1}`,
+      oracleId,
+      category: null,
+    })),
+    banned: [{ name: 'Banned Synthetic Card', oracleId: BANNED_ORACLE, scope: 'everywhere' }],
+    companionOnlyBans: [],
+    categoryBans: [],
+    quantityExceptions: [],
+    playPatterns: { extraTurns: [], massLandDenial: [], twoCardCombos: [] },
+    manualReviewRequired: false,
+    notes: 'synthetic verified ruleset for CLI admission fixtures',
+    digest: '',
+  };
+  ruleset.digest = createHash('sha256')
+    .update(stableStringify({ ...ruleset, digest: '' }), 'utf8')
+    .digest('hex');
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, `${ruleset.id}.json`);
+  fs.writeFileSync(file, JSON.stringify(ruleset, null, 2));
+  return ruleset.id;
+}
+
+function packManifest(
+  deckIds: [string, string, string],
+  revisionIds: string[],
+  hashes: string[],
+): GauntletPackManifest {
+  const [a, b, c] = deckIds;
+  return {
+    schemaVersion: 1,
+    packId: 'preview-pack',
+    name: 'Preview pack',
+    bracket: 3,
+    seatPolicy: 'trial-balanced-24-v2',
+    scenarios: [
+      {
+        slug: 'preview-pod',
+        archetype: 'combo',
+        opponents: [
+          { deckId: a, revisionId: revisionIds[0]!, functionalHash: hashes[0]! },
+          { deckId: b, revisionId: revisionIds[1]!, functionalHash: hashes[1]! },
+          { deckId: c, revisionId: revisionIds[2]!, functionalHash: hashes[2]! },
+        ],
+      },
+    ],
+  };
+}
+
+function reviewArtifact(fixture: {
+  deckId: string;
+  revisionId: string;
+  functionalHash: string;
+  launcherSha: string;
+  recipesSha: string;
+  variantId: string;
+}): GauntletReadinessReview {
+  return {
+    schemaVersion: 1,
+    kind: 'gauntlet-readiness-review',
+    reviewId: 'preview-review',
+    reviewedAt: '2026-12-28T00:00:00.000Z',
+    reviewer: 'alice',
+    strategy: { intent: 'combo', scope: 'oracle consultation terminal plan' },
+    target: {
+      deckId: fixture.deckId,
+      revisionId: fixture.revisionId,
+      functionalHash: fixture.functionalHash,
+    },
+    datasetDigest: DATASET_DIGEST,
+    taxonomyVersion: GAUNTLET_PILOT_TAXONOMY_VERSION,
+    runtime: {
+      engineVersion: ENGINE_VERSION,
+      engineBuild: ENGINE_BUILD,
+      engineJarSha256: 'e'.repeat(64),
+      launcherSha256: fixture.launcherSha,
+      recipesSha256: fixture.recipesSha,
+    },
+    recipesDigest: RECIPES_EVIDENCE_DIGEST,
+    fixturesDigest: FIXTURES_DIGEST,
+    podConditions: [
+      {
+        id: 'oracle-absent-named-card',
+        kind: 'absent-name',
+        name: ABSENT_NAME,
+        scope: 'requested-pod',
+        reason: 'Demonic Consultation must not exile into the named card',
+      },
+    ],
+    candidates: [
+      {
+        variantId: fixture.variantId,
+        role: 'required',
+        classification: {
+          loopFamily: 'L-UNIQUE',
+          payoffFamily: 'P-ORACLE',
+          handlerFamily: 'oracle-consultation',
+          capability: 'terminal',
+        },
+        ambiguous: false,
+        fixtures: [{ family: 'oracle-consultation', names: [ORACLE_FIXTURE] }],
+      },
+    ],
+  };
+}
+
+function writeReviews(
+  reviewsDir: string,
+  artifacts: Array<GauntletReadinessReview | string>,
+): void {
+  fs.rmSync(reviewsDir, { recursive: true, force: true });
+  fs.mkdirSync(reviewsDir, { recursive: true });
+  artifacts.forEach((artifact, index) => {
+    const body = typeof artifact === 'string' ? artifact : JSON.stringify(artifact);
+    fs.writeFileSync(path.join(reviewsDir, `r${String(index)}.json`), body);
+  });
+}
+
+function seedPreviewFixture(prefix: string): PreviewFixture {
+  const dir = makeTempDir(prefix);
+  const dbPath = path.join(dir, 'library.sqlite');
+  const handle = openDatabase(dbPath);
+  const now = '2026-12-28T00:00:00.000Z';
+  try {
+    // 100 colorless legal cards: one commander + 99 synthetic golems so the
+    // ruleset audit passes without any real-world card data.
+    const golemOracle = (n: number): string =>
+      `${String(n).padStart(8, '0')}-1111-4111-8111-${String(n).padStart(12, '0')}`;
+    for (let n = 1; n <= 100; n++) {
+      const name = n === 1 ? 'Synthetic Command Core' : `Synthetic Golem ${String(n)}`;
+      handle.db
+        .insert(catalogCards)
+        .values({
+          oracleId: golemOracle(n),
+          name,
+          nameKey: name.toLowerCase(),
+          colorIdentityJson: '[]',
+          typeLine: n === 1 ? 'Legendary Creature — Golem' : 'Artifact Creature — Golem',
+          oracleText: null,
+          layout: 'normal',
+          facesJson: '[]',
+          commanderLegality: 'legal',
+          scryfallGameChanger: false,
+          scryfallGameChangerCategory: null,
+        })
+        .run();
+    }
+    for (const [index, gcOracle] of GC_ORACLES.entries()) {
+      handle.db
+        .insert(catalogCards)
+        .values({
+          oracleId: gcOracle,
+          name: `Game Changer ${index + 1}`,
+          nameKey: `game changer ${index + 1}`,
+          colorIdentityJson: '[]',
+          typeLine: 'Artifact',
+          oracleText: null,
+          layout: 'normal',
+          facesJson: '[]',
+          commanderLegality: 'legal',
+          scryfallGameChanger: true,
+          scryfallGameChangerCategory: null,
+        })
+        .run();
+    }
+    const focalDeck = upsertDeck(handle.db, {
+      source: 'import',
+      externalId: 'alpha',
+      name: 'Alpha Deck',
+      format: 'commander',
+      visibility: 'public',
+      sourceUrl: null,
+      lastSeenAt: now,
+    });
+    const hash = 'aa11'.repeat(16);
+    const revision = insertRevision(handle.db, {
+      id: 'rev-alpha',
+      deckId: focalDeck.id,
+      contentHash: 'cc11'.repeat(16),
+      functionalHash: hash,
+      printingHash: 'pp11'.repeat(16),
+      sourceUpdatedAt: null,
+      observedAt: now,
+      normalizationVersion: '1',
+      rawRef: null,
+      completeness: 'complete',
+    });
+    insertRevisionCards(handle.db, revision.id, [
+      revisionCard('Synthetic Command Core', golemOracle(1), 'commanders'),
+      ...GC_ORACLES.map((gcOracle, index) => revisionCard(`Game Changer ${index + 1}`, gcOracle)),
+      ...Array.from({ length: 96 }, (_, index) =>
+        revisionCard(`Synthetic Golem ${String(index + 2)}`, golemOracle(index + 2)),
+      ),
+    ]);
+    setDeckCurrentRevision(handle.db, focalDeck.id, revision.id, now);
+    upsertDeckMetadata(handle.db, focalDeck.id, {
+      familyId: null,
+      targetBracket: 3,
+      buildStatus: 'unknown',
+      budgetCents: null,
+      notes: null,
+      labels: [],
+    });
+    const opponentExternalIds = ['opp-a', 'opp-b', 'opp-c'];
+    const opponentDeckIds: string[] = [];
+    const opponentRevisions: string[] = [];
+    const opponentHashes: string[] = [];
+    for (const [index, externalId] of opponentExternalIds.entries()) {
+      const deck = upsertDeck(handle.db, {
+        source: 'import',
+        externalId,
+        name: `Opponent ${externalId.toUpperCase()}`,
+        format: 'commander',
+        visibility: 'public',
+        sourceUrl: null,
+        lastSeenAt: now,
+      });
+      opponentDeckIds.push(deck.id);
+      const opponentHash = `bb${String(index).padStart(2, '0')}`.repeat(16);
+      const opponentRevision = insertRevision(handle.db, {
+        id: `rev-${externalId}`,
+        deckId: deck.id,
+        contentHash: `cc-${externalId}`.padEnd(64, '0'),
+        functionalHash: opponentHash,
+        printingHash: `pp-${externalId}`.padEnd(64, '0'),
+        sourceUpdatedAt: null,
+        observedAt: now,
+        normalizationVersion: '1',
+        rawRef: null,
+        completeness: 'complete',
+      });
+      insertRevisionCards(handle.db, opponentRevision.id, [
+        revisionCard('Synthetic Golem 2', golemOracle(2)),
+        revisionCard('Synthetic Golem 3', golemOracle(3)),
+        revisionCard('Synthetic Golem 4', golemOracle(4)),
+      ]);
+      opponentRevisions.push(opponentRevision.id);
+      opponentHashes.push(opponentHash);
+    }
+    const opponentIds: [string, string, string] = [
+      opponentDeckIds[0]!,
+      opponentDeckIds[1]!,
+      opponentDeckIds[2]!,
+    ];
+    const importer = createComboDatasetImporter(handle.db, {
+      source: 'spellbook',
+      version: '7.7.2',
+      datasetTimestamp: '2026-12-20T14:10:51.204144+00:00',
+      digest: DATASET_DIGEST,
+      sourceUrl: 'https://json.commanderspellbook.com/variants.json.gz',
+    });
+    importer.addVariant({
+      id: '100-1-2',
+      comboId: '100',
+      status: 'OK',
+      uses: [
+        {
+          cardId: 1,
+          cardName: 'Synthetic Golem 2',
+          oracleId: golemOracle(2),
+          quantity: 1,
+          zoneLocations: ['B'],
+          mustBeCommander: false,
+          usedFace: null,
+          battlefieldCardState: null,
+          exileCardState: null,
+          libraryCardState: null,
+          graveyardCardState: null,
+        },
+        {
+          cardId: 2,
+          cardName: 'Synthetic Golem 3',
+          oracleId: golemOracle(3),
+          quantity: 1,
+          zoneLocations: ['B'],
+          mustBeCommander: false,
+          usedFace: null,
+          battlefieldCardState: null,
+          exileCardState: null,
+          libraryCardState: null,
+          graveyardCardState: null,
+        },
+      ],
+      requires: [],
+      produces: [
+        { featureId: 5, name: 'Win the game', uncountable: false, status: 'S', quantity: 1 },
+      ],
+      ofIds: [],
+      includesIds: [],
+      identity: 'U',
+      manaNeeded: null,
+      manaValueNeeded: null,
+      easyPrerequisites: null,
+      notablePrerequisites: null,
+      description: null,
+      notes: null,
+      popularity: null,
+      salt: null,
+      saltVoteCount: null,
+      spoiler: false,
+      bracketTag: null,
+      commanderLegal: true,
+    });
+    importer.finish();
+
+    const packsDir = path.join(dir, 'packs');
+    fs.mkdirSync(packsDir, { recursive: true });
+    const manifest = packManifest(opponentIds, opponentRevisions, opponentHashes);
+    fs.writeFileSync(path.join(packsDir, `${manifest.packId}.json`), JSON.stringify(manifest));
+
+    const forgeHome = makeFakeForgeHome(dir);
+    const launcherJar = path.join(dir, 'companion-launcher.jar');
+    fs.writeFileSync(launcherJar, 'fake launcher bytes');
+    const recipesFile = path.join(dir, 'reviewed-recipes.tsv');
+    fs.writeFileSync(recipesFile, 'plan\tline\tplay\n1\tmana-loop\tfund\n');
+
+    const reviewsDir = path.join(dir, 'reviews');
+    fs.mkdirSync(reviewsDir, { recursive: true });
+    const evidencePath = path.join(dir, 'suite.json');
+    fs.writeFileSync(
+      evidencePath,
+      JSON.stringify({
+        schemaVersion: 1,
+        command: 'forge-pilot-fixtures',
+        group: 'all',
+        status: 'passed',
+        engine: { jarSha256: 'e'.repeat(64), buildStamp: ENGINE_BUILD },
+        launcher: { jarSha256: sha256File(launcherJar) },
+        fixtures: { digest: FIXTURES_DIGEST, recipesDigest: RECIPES_EVIDENCE_DIGEST },
+        results: [
+          {
+            fixture: ORACLE_FIXTURE,
+            expected: 'both casts resolve and the consultation line wins the table:',
+            status: 'passed',
+            durationMs: 100,
+            reason: null,
+          },
+        ],
+      }),
+    );
+    return {
+      dir,
+      dbPath,
+      packsDir,
+      reviewsDir,
+      evidencePath,
+      rulesetsDir: path.join(dir, 'rulesets'),
+      forgeHome,
+      launcherJar,
+      recipesFile,
+      launcherSha: sha256File(launcherJar),
+      recipesSha: sha256File(recipesFile),
+      deckId: focalDeck.id,
+      revisionId: revision.id,
+      functionalHash: hash,
+      opponentIds,
+    };
+  } finally {
+    closeDatabase(handle);
+  }
+}
+
+let fixture: PreviewFixture;
+
+beforeEach(() => {
+  fixture = seedPreviewFixture('mfc-preview-');
+  syntheticVerifiedRuleset(fixture.rulesetsDir);
+  stubHermeticGateDefaults();
+  vi.stubEnv('GAUNTLET_ENABLED', 'true');
+  vi.stubEnv('GAUNTLET_PACKS_DIR', fixture.packsDir);
+  vi.stubEnv('GAUNTLET_RUNS_DIR', path.join(fixture.dir, 'runs'));
+  vi.stubEnv('GAUNTLET_REVIEWS_DIR', fixture.reviewsDir);
+  vi.stubEnv('GAUNTLET_READINESS_EVIDENCE', fixture.evidencePath);
+  vi.stubEnv('FORGE_HOME', fixture.forgeHome);
+  vi.stubEnv('RULESETS_DIR', fixture.rulesetsDir);
+  vi.stubEnv('RULESET_ID', 'synthetic-verified');
+});
+
+afterEach(() => {
+  resetOutputWriters();
+  process.exitCode = 0;
+  vi.unstubAllEnvs();
+  cleanTempDirs();
+});
+
+afterAll(() => {
+  // Temp dirs are removed per test by cleanTempDirs; nothing survives here.
+});
+
+const run = runCli;
+
+function previewArgs(mode: string, extra: string[] = []): string[] {
+  return [
+    'gauntlet',
+    'preview',
+    '--deck',
+    fixture.deckId,
+    '--pack',
+    'preview-pack',
+    '--games',
+    '24',
+    '--mode',
+    mode,
+    ...extra,
+  ];
+}
+
+function enqueueArgs(mode: string, extra: string[] = []): string[] {
+  return [
+    'gauntlet',
+    'enqueue',
+    '--deck',
+    fixture.deckId,
+    '--pack',
+    'preview-pack',
+    '--games',
+    '24',
+    '--mode',
+    mode,
+    ...extra,
+  ];
+}
+
+function archiveCounts(): { experiments: number; slots: number; packs: number } {
+  const handle = openDatabase(fixture.dbPath);
+  try {
+    return {
+      experiments: listExperiments(handle.db).length,
+      slots: countSlots(handle),
+      packs: countPacks(handle),
+    };
+  } finally {
+    closeDatabase(handle);
+  }
+}
+
+function countSlots(handle: ReturnType<typeof openDatabase>): number {
+  const rows = handle.sqlite
+    .prepare('SELECT COUNT(*) AS n FROM gauntlet_experiment_slots')
+    .get() as { n: number } | undefined;
+  return rows?.n ?? 0;
+}
+
+function countPacks(handle: ReturnType<typeof openDatabase>): number {
+  const rows = handle.sqlite.prepare('SELECT COUNT(*) AS n FROM benchmark_packs').get() as
+    { n: number } | undefined;
+  return rows?.n ?? 0;
+}
+
+function fileSha(file: string): string {
+  return createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+}
+
+/** Reads the experiment rows with a properly closed handle (Windows cleanup). */
+function experimentRows(): Array<{ id: string; collectionMode: string | null }> {
+  const handle = openDatabase(fixture.dbPath);
+  try {
+    return listExperiments(handle.db).map((experiment) => ({
+      id: experiment.id,
+      collectionMode: experiment.collectionMode,
+    }));
+  } finally {
+    closeDatabase(handle);
+  }
+}
+
+describe('gauntlet preview is a read-only inspectable report (VAL-QUAL-012)', () => {
+  it('emits a schema-valid qualified preview with pod conditions resolved against the actual pod', async () => {
+    writeReviews(fixture.reviewsDir, [
+      reviewArtifact({
+        deckId: fixture.deckId,
+        revisionId: fixture.revisionId,
+        functionalHash: fixture.functionalHash,
+        launcherSha: fixture.launcherSha,
+        recipesSha: fixture.recipesSha,
+        variantId: '100-1-2',
+      }),
+    ]);
+    const result = await run(fixture.dbPath, previewArgs('qualified', ['--json']));
+    expect(result.exitCode).toBe(0);
+    const report = gauntletRunPreviewReportSchema.parse(JSON.parse(result.out));
+    expect(report.mode).toBe('qualified');
+    expect(report.pack.packId).toBe('preview-pack');
+    expect(report.allocation).toMatchObject({
+      requestedGamesPerArchetype: 24,
+      targetGamesPerArchetype: 24,
+      scenarios: 1,
+      plannedSlots: 24,
+      watchdogTimeLimitPerGameMs: 120_000,
+    });
+    expect(report.pilot.focalArm).toBe('default');
+    expect(report.opponents).toHaveLength(3);
+    expect(report.decks).toHaveLength(1);
+    const deck = report.decks[0]!;
+    expect(deck.revisionId).toBe(fixture.revisionId);
+    expect(deck.functionalHash).toBe(fixture.functionalHash);
+    expect(deck.eligibility.ok).toBe(true);
+    // The readiness record never assembles a pod, so the requested-pod
+    // condition stays pending there; admission rechecks it under the actual
+    // pod and reports the pod-resolved status.
+    expect(deck.readiness.status).toBe('partial');
+    expect(deck.admission.admitted).toBe(true);
+    expect(deck.admission.status).toBe('qualified');
+    expect(deck.admission.podConditions[0]).toMatchObject({
+      id: 'oracle-absent-named-card',
+      scope: 'requested-pod',
+      state: 'satisfied',
+    });
+    expect(deck.mirrorScenarios).toEqual([]);
+    expect(deck.estimate.measured).toBe(false);
+    expect(deck.estimate.etaHours).toBeNull();
+  });
+
+  it('leaves the archive byte-identical and never registers the pack', async () => {
+    const before = fileSha(fixture.dbPath);
+    const result = await run(fixture.dbPath, previewArgs('qualified', ['--json']));
+    expect(result.exitCode).toBe(0);
+    expect(fileSha(fixture.dbPath)).toBe(before);
+    // No pack registration happened either.
+    expect(archiveCounts().packs).toBe(0);
+  });
+
+  it('renders human output with identities, plan lines, pod conditions and admission verdict', async () => {
+    writeReviews(fixture.reviewsDir, [
+      reviewArtifact({
+        deckId: fixture.deckId,
+        revisionId: fixture.revisionId,
+        functionalHash: fixture.functionalHash,
+        launcherSha: fixture.launcherSha,
+        recipesSha: fixture.recipesSha,
+        variantId: '100-1-2',
+      }),
+    ]);
+    const result = await run(fixture.dbPath, previewArgs('qualified'));
+    expect(result.exitCode).toBe(0);
+    expect(result.out).toContain('gauntlet preview — qualified collection (deck scope)');
+    expect(result.out).toContain('Pack preview-pack');
+    expect(result.out).toContain('planned slots');
+    expect(result.out).toContain('watchdog 120000 ms/game');
+    expect(result.out).toContain('Opponents (pinned snapshots): 3');
+    // Readiness never assembles a pod, so the record stays partial with the
+    // pending requested-pod condition; admission rechecks it below.
+    expect(result.out).toContain('readiness: partial');
+    expect(result.out).toContain('- 100-1-2 required terminal (oracle-consultation → P-ORACLE)');
+    expect(result.out).toContain('mirrors: none');
+    expect(result.out).toContain('pod conditions (rechecked against the actual pinned pod)');
+    expect(result.out).toContain('oracle-absent-named-card');
+    expect(result.out).toContain('satisfied');
+    expect(result.out).toContain('admission (qualified): would be admitted');
+    expect(result.out).toContain('estimate: unavailable');
+  });
+
+  it('marks exploratory previews preliminary and still shows readiness blockers', async () => {
+    // No review artifact: readiness stays unreviewed; exploration is admitted.
+    const result = await run(fixture.dbPath, previewArgs('exploratory', ['--json']));
+    expect(result.exitCode).toBe(0);
+    const report = gauntletRunPreviewReportSchema.parse(JSON.parse(result.out));
+    expect(report.mode).toBe('exploratory');
+    const deck = report.decks[0]!;
+    expect(deck.readiness.status).toBe('unreviewed');
+    expect(deck.admission.admitted).toBe(true);
+    expect(report.warnings.some((warning) => warning.includes('exploratory collection'))).toBe(
+      true,
+    );
+    expect(deck.readiness.blockers.length).toBeGreaterThan(0);
+  });
+
+  it('refuses qualified previews on exploratory-only legality overrides', async () => {
+    const result = await run(fixture.dbPath, previewArgs('qualified', ['--allow-draft', '--json']));
+    expect(result.exitCode).toBe(2);
+    expect(result.err).toContain('exploratory fences');
+  });
+
+  it('shows mirrors as a qualified refusal, not a silent substitution', async () => {
+    // Rewrite the pack so the focal deck pins itself as an opponent.
+    const manifestPath = path.join(fixture.packsDir, 'preview-pack.json');
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as GauntletPackManifest;
+    manifest.scenarios[0]!.opponents[0] = {
+      deckId: fixture.deckId,
+      revisionId: fixture.revisionId,
+      functionalHash: fixture.functionalHash,
+    };
+    fs.writeFileSync(manifestPath, JSON.stringify(manifest));
+    writeReviews(fixture.reviewsDir, [
+      reviewArtifact({
+        deckId: fixture.deckId,
+        revisionId: fixture.revisionId,
+        functionalHash: fixture.functionalHash,
+        launcherSha: fixture.launcherSha,
+        recipesSha: fixture.recipesSha,
+        variantId: '100-1-2',
+      }),
+    ]);
+    const result = await run(fixture.dbPath, previewArgs('qualified', ['--json']));
+    expect(result.exitCode).toBe(0);
+    const report = gauntletRunPreviewReportSchema.parse(JSON.parse(result.out));
+    const deck = report.decks[0]!;
+    expect(deck.mirrorScenarios).toEqual(['preview-pod']);
+    expect(deck.admission.admitted).toBe(false);
+    expect(deck.admission.blockers.some((blocker) => blocker.code === 'mirror-pod')).toBe(true);
+  });
+
+  it('exposes an unreproducible pinned opponent snapshot instead of guessing the pod', async () => {
+    const manifestPath = path.join(fixture.packsDir, 'preview-pack.json');
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as GauntletPackManifest;
+    manifest.scenarios[0]!.opponents[0] = {
+      deckId: fixture.opponentIds[0],
+      revisionId: 'rev-missing',
+      functionalHash: 'fe'.repeat(32),
+    };
+    fs.writeFileSync(manifestPath, JSON.stringify(manifest));
+    const result = await run(fixture.dbPath, previewArgs('qualified', ['--json']));
+    const report = gauntletRunPreviewReportSchema.parse(JSON.parse(result.out));
+    expect(report.warnings.some((warning) => warning.includes('pinned opponent snapshot'))).toBe(
+      true,
+    );
+    const deck = report.decks[0]!;
+    expect(deck.admission.admitted).toBe(false);
+  });
+});
+
+describe('qualified collection refuses before any work commits (VAL-QUAL-012)', () => {
+  it('refuses an unreviewed deck without registering the pack or enqueuing slots', async () => {
+    const before = fileSha(fixture.dbPath);
+    const result = await run(fixture.dbPath, enqueueArgs('qualified', ['--json']));
+    expect(result.exitCode).toBe(2);
+    expect(result.err).toContain('qualified collection refused before any work committed');
+    expect(result.err).toContain('no pack, experiment or slot was written');
+    // Unchanged work: the archive is byte-identical (no pack row, no
+    // experiment, no slots; no schema/journal change either).
+    expect(fileSha(fixture.dbPath)).toBe(before);
+  });
+
+  it('refuses a stale launcher binding without enqueued slots', async () => {
+    const beforeSha = fileSha(fixture.dbPath);
+    writeReviews(fixture.reviewsDir, [
+      reviewArtifact({
+        deckId: fixture.deckId,
+        revisionId: fixture.revisionId,
+        functionalHash: fixture.functionalHash,
+        launcherSha: 'stale'.padEnd(64, '0'),
+        recipesSha: fixture.recipesSha,
+        variantId: '100-1-2',
+      }),
+    ]);
+    const result = await run(fixture.dbPath, enqueueArgs('qualified', ['--json']));
+    expect(result.exitCode).toBe(2);
+    expect(result.err).toContain('stale-launcher');
+    expect(fileSha(fixture.dbPath)).toBe(beforeSha);
+  });
+
+  it('refuses a requested recipes file that differs from the reviewed bytes', async () => {
+    writeReviews(fixture.reviewsDir, [
+      reviewArtifact({
+        deckId: fixture.deckId,
+        revisionId: fixture.revisionId,
+        functionalHash: fixture.functionalHash,
+        launcherSha: fixture.launcherSha,
+        recipesSha: 'stale'.padEnd(64, '0'),
+        variantId: '100-1-2',
+      }),
+    ]);
+    // The recipes-bytes gate binds the requested custom recipe file against
+    // the review's runtime.recipesSha256; it needs a requested binding.
+    const result = await run(
+      fixture.dbPath,
+      enqueueArgs('qualified', [
+        '--focal-arm',
+        'custom',
+        '--focal-launcher',
+        fixture.launcherJar,
+        '--focal-recipes',
+        fixture.recipesFile,
+        '--json',
+      ]),
+    );
+    expect(result.exitCode).toBe(2);
+    expect(result.err).toContain('stale-recipe');
+  });
+
+  it('refuses when a requested-pod condition fails against the actual pod', async () => {
+    writeReviews(fixture.reviewsDir, [
+      reviewArtifact({
+        deckId: fixture.deckId,
+        revisionId: fixture.revisionId,
+        functionalHash: fixture.functionalHash,
+        launcherSha: fixture.launcherSha,
+        recipesSha: fixture.recipesSha,
+        variantId: '100-1-2',
+      }),
+    ]);
+    // Put the named card into an opponent mainboard.
+    const handle = openDatabase(fixture.dbPath);
+    try {
+      insertRevisionCards(handle.db, 'rev-opp-a', [revisionCard(ABSENT_NAME, null)]);
+    } finally {
+      closeDatabase(handle);
+    }
+    const result = await run(fixture.dbPath, enqueueArgs('qualified', ['--json']));
+    expect(result.exitCode).toBe(2);
+    expect(result.err).toContain('pod-condition-unsatisfied');
+  });
+
+  it('rejects --allow-draft with qualified mode and invalid mode values', async () => {
+    const draft = await run(fixture.dbPath, enqueueArgs('qualified', ['--allow-draft', '--json']));
+    expect(draft.exitCode).toBe(2);
+    expect(draft.err).toContain('exploratory fences');
+    const badMode = await run(fixture.dbPath, enqueueArgs('hasty'));
+    expect(badMode.exitCode).toBe(2);
+    expect(badMode.err).toContain('must be "qualified" or "exploratory"');
+  });
+});
+
+describe('explicit exploratory collection stays visibly preliminary (VAL-QUAL-012)', () => {
+  it('enqueues unreviewed work as exploratory and status labels it, never qualified', async () => {
+    const result = await run(fixture.dbPath, enqueueArgs('exploratory', ['--json']));
+    expect(result.exitCode).toBe(0);
+    const summary = JSON.parse(result.out) as {
+      mode: string;
+      enqueued: Array<{ experimentId: string; slotsInserted: number; created: boolean }>;
+    };
+    expect(summary.mode).toBe('exploratory');
+    expect(summary.enqueued).toHaveLength(1);
+    expect(summary.enqueued[0]?.created).toBe(true);
+    expect(summary.enqueued[0]?.slotsInserted).toBe(24);
+    const experiments = experimentRows();
+    expect(experiments).toHaveLength(1);
+    expect(experiments[0]?.collectionMode).toBe('exploratory');
+    expect(experiments[0]?.id).toBe(summary.enqueued[0]?.experimentId);
+
+    const statusList = await run(fixture.dbPath, ['gauntlet', 'status', '--json']);
+    const listReport = gauntletStatusListReportSchema.parse(JSON.parse(statusList.out));
+    expect(listReport.experiments[0]?.collectionMode).toBe('exploratory');
+    const human = await run(fixture.dbPath, ['gauntlet', 'status']);
+    expect(human.out).toContain('mode:exploratory');
+    const detail = await run(fixture.dbPath, [
+      'gauntlet',
+      'status',
+      experiments[0]?.id ?? '',
+      '--json',
+    ]);
+    const detailReport = gauntletStatusDetailReportSchema.parse(JSON.parse(detail.out));
+    expect(detailReport.collectionMode).toBe('exploratory');
+    const detailHuman = await run(fixture.dbPath, ['gauntlet', 'status', experiments[0]?.id ?? '']);
+    expect(detailHuman.out).toContain('collection mode: exploratory');
+    expect(detailHuman.out).toContain('never qualification evidence');
+  });
+
+  it('reads legacy unlabeled experiments as ledger-era history, not qualification', async () => {
+    const enqueued = await run(fixture.dbPath, enqueueArgs('exploratory', ['--json']));
+    const experimentId = (JSON.parse(enqueued.out) as { enqueued: Array<{ experimentId: string }> })
+      .enqueued[0]?.experimentId;
+    // Simulate a ledger-era row by clearing the recorded mode (the pre-mode
+    // storage shape) and confirm the read projection derives the label.
+    const handle = openDatabase(fixture.dbPath);
+    try {
+      handle.sqlite
+        .prepare('UPDATE gauntlet_experiments SET collection_mode = NULL WHERE id = ?')
+        .run(experimentId);
+    } finally {
+      closeDatabase(handle);
+    }
+    const statusList = await run(fixture.dbPath, ['gauntlet', 'status', '--json']);
+    const listReport = gauntletStatusListReportSchema.parse(JSON.parse(statusList.out));
+    expect(listReport.experiments[0]?.collectionMode).toBe('ledger-era');
+    const human = await run(fixture.dbPath, ['gauntlet', 'status', experimentId ?? '']);
+    expect(human.out).toContain('collection mode: ledger-era');
+    expect(human.out).toContain('history, not pilot qualification');
+  });
+
+  it('keeps an exploratory enqueue from extending a qualified experiment (separate keys)', async () => {
+    writeReviews(fixture.reviewsDir, [
+      reviewArtifact({
+        deckId: fixture.deckId,
+        revisionId: fixture.revisionId,
+        functionalHash: fixture.functionalHash,
+        launcherSha: fixture.launcherSha,
+        recipesSha: fixture.recipesSha,
+        variantId: '100-1-2',
+      }),
+    ]);
+    const qualified = await run(fixture.dbPath, enqueueArgs('qualified', ['--json']));
+    expect(qualified.exitCode).toBe(0);
+    const qualifiedId = (JSON.parse(qualified.out) as { enqueued: Array<{ experimentId: string }> })
+      .enqueued[0]?.experimentId;
+    // Remove the review so the exploratory request is the contrasting one.
+    writeReviews(fixture.reviewsDir, []);
+    const exploratory = await run(fixture.dbPath, enqueueArgs('exploratory', ['--json']));
+    expect(exploratory.exitCode).toBe(0);
+    const exploratoryId = (
+      JSON.parse(exploratory.out) as { enqueued: Array<{ experimentId: string }> }
+    ).enqueued[0]?.experimentId;
+    expect(exploratoryId).not.toBe(qualifiedId);
+    const experiments = experimentRows();
+    expect(experiments).toHaveLength(2);
+    expect(experiments.map((experiment) => experiment.collectionMode).sort()).toEqual([
+      'exploratory',
+      'qualified',
+    ]);
+  });
+});
+
+describe('qualified admission accepts matching reviewed inputs end to end (VAL-QUAL-012)', () => {
+  it('enqueues a qualified experiment with mode persisted and slots materialized', async () => {
+    writeReviews(fixture.reviewsDir, [
+      reviewArtifact({
+        deckId: fixture.deckId,
+        revisionId: fixture.revisionId,
+        functionalHash: fixture.functionalHash,
+        launcherSha: fixture.launcherSha,
+        recipesSha: fixture.recipesSha,
+        variantId: '100-1-2',
+      }),
+    ]);
+    const result = await run(fixture.dbPath, enqueueArgs('qualified', ['--json']));
+    expect(result.exitCode).toBe(0);
+    const summary = JSON.parse(result.out) as { mode: string; enqueued: unknown[] };
+    expect(summary.mode).toBe('qualified');
+    const counts = archiveCounts();
+    expect(counts.experiments).toBe(1);
+    expect(counts.slots).toBe(24);
+    expect(counts.packs).toBe(1);
+    expect(experimentRows()[0]?.collectionMode).toBe('qualified');
+  });
+
+  it('estimates only from measured throughput once slots actually resolved', async () => {
+    writeReviews(fixture.reviewsDir, [
+      reviewArtifact({
+        deckId: fixture.deckId,
+        revisionId: fixture.revisionId,
+        functionalHash: fixture.functionalHash,
+        launcherSha: fixture.launcherSha,
+        recipesSha: fixture.recipesSha,
+        variantId: '100-1-2',
+      }),
+    ]);
+    const enqueued = await run(fixture.dbPath, enqueueArgs('qualified', ['--json']));
+    const experimentId = (JSON.parse(enqueued.out) as { enqueued: Array<{ experimentId: string }> })
+      .enqueued[0]?.experimentId;
+    // Resolve two slots through the real settlement path so the trailing
+    // hour has a measured rate; nothing else is simulated.
+    const handle = openDatabase(fixture.dbPath);
+    try {
+      for (let i = 0; i < 2; i++) {
+        const claim = claimNextBatch(handle.db, {
+          workerId: 'test-worker',
+          batchSize: 1,
+          leaseTtlMs: 60_000,
+          now: new Date().toISOString(),
+          pilotProfile: 'default',
+          pilotMc: 'off',
+        });
+        if (claim === null || claim.slots.length !== 1) throw new Error('expected one slot');
+        completeBatch(handle.db, {
+          leaseId: claim.lease.id,
+          now: new Date().toISOString(),
+          interruptionReason: null,
+          results: [
+            {
+              slotId: claim.slots[0]!.id,
+              outcome: 'win',
+              focalOutcome: 'win',
+              winnerSeat: claim.slots[0]!.focalSeat,
+              turns: 9,
+              durationMs: 60_000,
+              endReason: 'natural',
+              message: 'test settlement',
+            },
+          ],
+        });
+      }
+    } finally {
+      closeDatabase(handle);
+    }
+    const preview = await run(fixture.dbPath, previewArgs('qualified', ['--json']));
+    const report = gauntletRunPreviewReportSchema.parse(JSON.parse(preview.out));
+    const deck = report.decks[0]!;
+    expect(deck.estimate.measured).toBe(true);
+    expect(deck.estimate.measuredSlotsPerHour).toBe(2);
+    expect(deck.estimate.etaHours).toBe(12);
+    expect(deck.estimate.basis ?? '').toContain((experimentId ?? '').slice(0, 8));
+  });
+});
+
+describe('implemented syntax through the real CLI entry (subprocess)', () => {
+  const repoRoot = path.resolve(import.meta.dirname, '..', '..', '..');
+  const tsxCli = path.join(repoRoot, 'node_modules', 'tsx', 'dist', 'cli.mjs');
+  const entry = path.join(repoRoot, 'apps', 'cli', 'src', 'index.ts');
+
+  function runSubprocess(args: string[]): ReturnType<typeof spawnSync> {
+    return spawnSync(process.execPath, [tsxCli, entry, '--db', fixture.dbPath, ...args], {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        GAUNTLET_ENABLED: 'true',
+        GAUNTLET_PACKS_DIR: fixture.packsDir,
+        GAUNTLET_RUNS_DIR: path.join(fixture.dir, 'runs'),
+        GAUNTLET_REVIEWS_DIR: fixture.reviewsDir,
+        GAUNTLET_READINESS_EVIDENCE: fixture.evidencePath,
+        FORGE_HOME: fixture.forgeHome,
+        RULESETS_DIR: fixture.rulesetsDir,
+        RULESET_ID: 'synthetic-verified',
+        MOXFIELD_ENABLED: 'false',
+        SCRYFALL_ENABLED: 'false',
+        MCP_ENABLED: 'false',
+        SPELLBOOK_ENABLED: 'false',
+      },
+      timeout: 120_000,
+    });
+  }
+
+  it('emits schema-valid preview JSON from the source entry', () => {
+    writeReviews(fixture.reviewsDir, [
+      reviewArtifact({
+        deckId: fixture.deckId,
+        revisionId: fixture.revisionId,
+        functionalHash: fixture.functionalHash,
+        launcherSha: fixture.launcherSha,
+        recipesSha: fixture.recipesSha,
+        variantId: '100-1-2',
+      }),
+    ]);
+    const outcome = runSubprocess(previewArgs('qualified', ['--json']));
+    expect(outcome.status, `stderr: ${String(outcome.stderr ?? '')}`).toBe(0);
+    const report = gauntletRunPreviewReportSchema.parse(JSON.parse(String(outcome.stdout ?? '')));
+    expect(report.decks[0]?.admission.admitted).toBe(true);
+  });
+
+  it('shows the documented syntax in help output', () => {
+    const previewHelp = runSubprocess(['gauntlet', 'preview', '--help']);
+    expect(previewHelp.status).toBe(0);
+    expect(String(previewHelp.stdout ?? '')).toContain('--mode <mode>');
+    // The wrapped 80-column help carries the read-only promise across two
+    // lines; assert the stable prefix.
+    expect(String(previewHelp.stdout ?? '')).toContain('Never enqueues or starts the');
+    const enqueueHelp = runSubprocess(['gauntlet', 'enqueue', '--help']);
+    expect(enqueueHelp.status).toBe(0);
+    expect(String(enqueueHelp.stdout ?? '')).toContain('--mode <mode>');
+    expect(String(enqueueHelp.stdout ?? '')).toContain('exploratory');
+  });
+
+  it('refuses an unreviewed qualified collection through the source entry', () => {
+    const outcome = runSubprocess(enqueueArgs('qualified', ['--json']));
+    expect(outcome.status).toBe(2);
+    expect(outcome.stderr ?? '').toContain('refused before any work committed');
+  });
+});

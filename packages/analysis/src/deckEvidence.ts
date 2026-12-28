@@ -127,6 +127,9 @@ export interface EvidenceExperiment {
   adapterVersion: string;
   pilotProfile: string;
   pilotMc: string;
+  /** Effective collection mode of the experiment (qualified / exploratory /
+   * ledger-era / unknown), derived nonmutatively by the storage projection. */
+  collectionMode: 'qualified' | 'exploratory' | 'ledger-era' | 'unknown';
   rulesetId: string;
   rulesetStatus: string;
   slotsPending: number;
@@ -175,6 +178,8 @@ export interface EvidenceExperimentInput {
   adapterVersion: string;
   pilotProfile: string;
   pilotMc: string;
+  /** Effective collection mode derived by the caller from the stored column. */
+  collectionMode: 'qualified' | 'exploratory' | 'ledger-era' | 'unknown';
   rulesProfile: Record<string, unknown> | null;
   slotsPending: number;
   slotsLeased: number;
@@ -355,6 +360,7 @@ export function computeDeckEvidence(
         adapterVersion: experiment.adapterVersion,
         pilotProfile: experiment.pilotProfile,
         pilotMc: experiment.pilotMc,
+        collectionMode: experiment.collectionMode,
         rulesetId:
           typeof experiment.rulesProfile?.rulesetId === 'string'
             ? experiment.rulesProfile.rulesetId
