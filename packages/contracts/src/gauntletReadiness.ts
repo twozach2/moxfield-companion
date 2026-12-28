@@ -20,15 +20,8 @@ import {
  * contains with passing status. Readiness itself is read-only: it never
  * constructs a game, contacts providers, enqueues, or reviews anything.
  */
-
-/**
- * Version of the pilot combo classification taxonomy
- * (docs/gauntlet-pilot-taxonomy.md) that readiness binds reviews against.
- * A review recorded under a different taxonomy version is stale, not a
- * wildcard: classification semantics changed, so its judgments cannot be
- * reused silently.
- */
-export const GAUNTLET_PILOT_TAXONOMY_VERSION = 'pilot-taxonomy-draft-v1';
+// (GAUNTLET_PILOT_TAXONOMY_VERSION now lives in version.ts, shared with the
+// feature-ID classifier that stamps it on every classification output.)
 
 /** Overall readiness of one exact deck revision. */
 export const gauntletReadinessStatusSchema = z.enum([

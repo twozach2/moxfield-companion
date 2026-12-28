@@ -8,4 +8,5 @@ export * from './audit.js';
 export * from './scryfall.js';
 export * from './gauntlet.js';
 export * from './gauntletReadiness.js';
+export * from './gauntletBinding.js';
 export * from './combos.js';

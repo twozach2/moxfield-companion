@@ -61,6 +61,7 @@ import { estimateDeckBracket } from '@moxfield-companion/analysis';
 import { auditDeckRow, type DeckAuditOutcome } from './audit.js';
 import { registerGauntletCompare } from './gauntletCompare.js';
 import { registerGauntletEvidence } from './gauntletEvidence.js';
+import { registerGauntletProposals } from './gauntletProposals.js';
 import { registerGauntletReadiness } from './gauntletReadiness.js';
 import { formatCoverageLines, verifiedExperimentPlan } from './gauntletCoverage.js';
 import { resolveDeckRow } from '@moxfield-companion/sync';
@@ -1466,6 +1467,7 @@ export function registerGauntlet(program: Command): void {
   registerGauntletStandings(program, gauntlet);
   registerGauntletEvidence(program, gauntlet);
   registerGauntletReadiness(program, gauntlet);
+  registerGauntletProposals(program, gauntlet);
   registerGauntletCompare(program, gauntlet);
   registerGauntletExperimentCommands(program, gauntlet);
 }

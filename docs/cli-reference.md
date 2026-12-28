@@ -223,6 +223,22 @@ Options:
 - `--all` — inspect every deck at its current revision (deterministic order)
 - `--json` — machine-readable report on stdout
 
+### `companion gauntlet proposals`
+
+Read-only inspectable binding proposals for an exact deck revision: deterministic
+feature-ID classification plus the one typed allowlisted mana-loop-to-funded-counter-
+damage family (existing Java/strict-TSV handlers). Output is proposed/unreviewed and
+never executable or qualified: no recipe is written, review is unchanged, no engine
+or provider starts, nothing is enqueued
+
+Options:
+
+- `--deck <id>` — deck id (or external id) to inspect; selects its current revision
+- `--revision <id>` — exact revision id to inspect (requires --deck; must own it)
+- `--all` — inspect every deck at its current revision (deterministic order)
+- `--variant <id>` — restrict the report to one candidate variant (requires --deck)
+- `--json` — machine-readable report on stdout
+
 ### `companion gauntlet compare`
 
 Compare focal results from two experiments over the same planned allocation

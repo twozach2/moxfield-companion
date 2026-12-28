@@ -1,28 +1,16 @@
-import type {
-  DeckReadinessRecord,
-  GauntletReadinessReport,
-  ReadinessCandidateRecord,
-} from '@moxfield-companion/contracts';
+import type { DeckReadinessRecord, GauntletReadinessReport } from '@moxfield-companion/contracts';
 import { computeDeckReadiness } from '@moxfield-companion/analysis';
-import { matchComboRecipes } from '@moxfield-companion/domain';
 import {
   applyReadinessReviews,
   loadReadinessEvidence,
   loadReadinessReviewArtifacts,
   readinessEnvironment,
-  resolveReadinessRevision,
 } from '@moxfield-companion/simulation';
+import type { DatabaseHandle } from '@moxfield-companion/storage';
 import {
-  buildDeckSurface,
-  candidateComboVariantIds,
-  comboDatasetStatus,
-  getRevisionCards,
-  joinReadinessCandidates,
-  loadReadinessCandidates,
-  resolveCatalogSlots,
-  type DatabaseHandle,
-  type DeckRow,
-} from '@moxfield-companion/storage';
+  loadDeckCandidateInventory,
+  type ReadinessDeckSelection,
+} from './deckCandidateInventory.js';
 
 /**
  * Readiness assembly service (qualification milestone): orchestrates the
@@ -34,11 +22,7 @@ import {
  * nothing, and never reviews or mutates anything.
  */
 
-export interface ReadinessDeckSelection {
-  deck: DeckRow;
-  /** Explicit `--revision` (single-deck scope only); null selects current. */
-  requestedRevisionId: string | null;
-}
+export type { ReadinessDeckSelection };
 
 export interface ReadinessServiceOptions {
   /** Directory of explicit local review artifacts (read-only scan). */
@@ -92,61 +76,21 @@ function buildDeckReadinessRecord(
   environment: ReturnType<typeof readinessEnvironment>,
 ): DeckReadinessRecord {
   const { deck } = selection;
-  const revision = resolveReadinessRevision(handle.db, deck, selection.requestedRevisionId);
-  const datasetRow = comboDatasetStatus(handle.db).activeDataset;
-  const dataset =
-    datasetRow === null
-      ? null
-      : {
-          datasetId: datasetRow.id,
-          source: datasetRow.source,
-          version: datasetRow.version,
-          digest: datasetRow.digest,
-          variantCount: datasetRow.variantCount,
-        };
-  let candidates: ReadinessCandidateRecord[] = [];
-  let mainboardCardNames: string[] = [];
-  if (revision.revisionId !== null) {
-    const cards = getRevisionCards(handle.db, revision.revisionId);
-    const resolved = resolveCatalogSlots(
-      handle.db,
-      cards.map((row) => ({
-        board: row.board,
-        quantity: row.quantity,
-        rawName: row.rawName,
-        oracleId: row.oracleId,
-        printingId: row.printingId,
-        setCode: row.setCode,
-        collectorNumber: row.collectorNumber,
-        language: row.language,
-      })),
-    );
-    const surface = buildDeckSurface(cards, resolved);
-    mainboardCardNames = cards
-      .filter((row) => row.board === 'mainboard')
-      .map((row) => row.canonicalName ?? row.rawName);
-    const candidateIds = candidateComboVariantIds(handle.db, [...surface.snapshot.cards.keys()]);
-    const projections = loadReadinessCandidates(handle.db, candidateIds);
-    const matches = matchComboRecipes(
-      projections.map((projection) => projection.recipe),
-      surface.snapshot,
-    );
-    candidates = joinReadinessCandidates(projections, matches);
-  }
+  const inventory = loadDeckCandidateInventory(handle, deck, selection.requestedRevisionId);
   const reviewApplications = applyReadinessReviews(
     handle.db,
     deck.id,
-    revision.revisionId,
+    inventory.revisionId,
     reviewArtifacts,
   );
   return computeDeckReadiness({
     deckId: deck.id,
     deckName: deck.name,
-    revisionId: revision.revisionId,
-    functionalHash: revision.functionalHash,
-    mainboardCardNames,
-    dataset,
-    candidates,
+    revisionId: inventory.revisionId,
+    functionalHash: inventory.functionalHash,
+    mainboardCardNames: inventory.mainboardCardNames,
+    dataset: inventory.dataset,
+    candidates: inventory.candidates,
     reviewApplications,
     evidence,
     environment,

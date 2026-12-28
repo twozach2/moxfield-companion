@@ -1,14 +1,11 @@
 import type { Command } from 'commander';
 import type { DeckReadinessRecord, GauntletReadinessReport } from '@moxfield-companion/contracts';
-import { invalidInput, notFound } from '@moxfield-companion/domain';
-import {
-  closeDatabase,
-  listDecks,
-  openDatabaseReadOnly,
-  type DeckRow,
-} from '@moxfield-companion/storage';
-import { resolveDeckRow } from '@moxfield-companion/sync';
+import { closeDatabase, openDatabaseReadOnly } from '@moxfield-companion/storage';
 import { loadConfig } from '../config.js';
+import {
+  assertDeckReportSelectors,
+  resolveDeckReportSelections,
+} from '../deckCandidateInventory.js';
 import { print, printJson, runCommand } from '../io.js';
 import { buildReadinessReport } from '../readinessService.js';
 
@@ -121,37 +118,11 @@ export function registerGauntletReadiness(program: Command, gauntlet: Command): 
           all: boolean;
           json: boolean;
         };
-        if (opts.revision !== undefined && opts.deck === undefined) {
-          throw invalidInput(
-            '--revision requires --deck; a revision is always read through its owning deck',
-          );
-        }
-        if (opts.deck !== undefined && opts.all) {
-          throw invalidInput('--deck and --all are conflicting selectors; pass one scope');
-        }
-        if (opts.revision !== undefined && opts.all) {
-          throw invalidInput('--revision and --all are conflicting selectors; pass one scope');
-        }
-        if (opts.deck === undefined && !opts.all) {
-          throw invalidInput('pass --deck <id> (optionally --revision <id>) or --all');
-        }
+        assertDeckReportSelectors(opts);
         const config = loadConfig(program.opts<{ db?: string }>().db);
         const handle = openDatabaseReadOnly(config.databasePath);
         try {
-          const selections: Array<{ deck: DeckRow; requestedRevisionId: string | null }> = [];
-          if (opts.deck !== undefined) {
-            const deck = resolveDeckRow(handle, opts.deck);
-            if (deck === undefined) {
-              throw notFound(`deck not found: ${opts.deck}`);
-            }
-            selections.push({ deck, requestedRevisionId: opts.revision ?? null });
-          } else {
-            for (const deck of listDecks(handle.db).sort((a, b) =>
-              a.id < b.id ? -1 : a.id > b.id ? 1 : 0,
-            )) {
-              selections.push({ deck, requestedRevisionId: null });
-            }
-          }
+          const selections = resolveDeckReportSelections(handle, opts);
           const report: GauntletReadinessReport = buildReadinessReport(
             handle,
             selections,
