@@ -18,6 +18,7 @@ import {
   type RunBatchRequest,
   type SimulationEngineAdapter,
 } from './adapter.js';
+import { linkDirectory } from './dirLink.js';
 import type { EngineLocation } from './engineLocator.js';
 
 export type FocalArm = 'stock' | 'custom';
@@ -30,6 +31,15 @@ interface FocalOptions extends ForgeAdapterOptions {
 const MAX_OUTPUT_BYTES = 2 * 1024 * 1024;
 const MAX_RECIPES_BYTES = 16 * 1024;
 const ENTRY = 'companion.forgepilot.PilotMatch';
+
+/**
+ * The pinned candidate engine the focal launcher requires (mission-approved
+ * Forge 2.0.17-SNAPSHOT-12.27; the 12.17 pin this replaces survives only as
+ * history in ADR-0008 and phase-0 findings). Readiness binds reviews and
+ * evidence against these constants; the adapter refuses any other build.
+ */
+export const GAUNTLET_PINNED_ENGINE_VERSION = '2.0.17-SNAPSHOT';
+export const GAUNTLET_PINNED_ENGINE_BUILD = '2026-12-27 18:13:59';
 
 function fileDigest(file: string, buffer: Buffer): string {
   const hash = createHash('sha256');
@@ -58,27 +68,74 @@ function treeDigest(dir: string, buffer: Buffer): string {
   return sha256Hex(stableStringify(files.sort(([a], [b]) => compareStrings(a, b))));
 }
 
+/** Read and bound the same opened file for admission and focal execution. */
+export function readPilotRecipeBytes(file: string): Buffer {
+  const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile() || stat.size === 0 || stat.size > MAX_RECIPES_BYTES) {
+      throw invalidInput('the focal recipe file must be a nonempty TSV no larger than 16 KiB');
+    }
+    // Allow one sentinel byte to detect growth without following an unbounded write.
+    const bytes = Buffer.allocUnsafe(stat.size + 1);
+    let read = 0;
+    while (read < bytes.length) {
+      const count = fs.readSync(fd, bytes, read, bytes.length - read, null);
+      if (count === 0) break;
+      read += count;
+    }
+    if (read !== stat.size) throw invalidInput('the focal recipe file changed while being read');
+    return bytes.subarray(0, read);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 function readRecipes(file: string | undefined, arm: FocalArm): Buffer | undefined {
   if (file === undefined) return undefined;
   if (arm === 'stock') throw invalidInput('the focal stock arm does not take recipes');
-  const stat = fs.statSync(file);
-  if (!stat.isFile() || stat.size === 0 || stat.size > MAX_RECIPES_BYTES) {
-    throw invalidInput('the focal recipe file must be a nonempty TSV no larger than 16 KiB');
-  }
-  return fs.readFileSync(file);
+  return readPilotRecipeBytes(file);
 }
 
-function runtimeVersion(jar: string, launcher: string, resources: string): string {
-  const buffer = Buffer.allocUnsafe(1024 * 1024);
+/**
+ * Identity of a Forge install's resources tree (`res/`): sha256 over the
+ * canonical sorted relative-path/file-hash pairs. Shared by the focal
+ * adapter's runtime identity and by qualified admission so both bind the
+ * exact same resources bytes.
+ */
+export function resourcesTreeDigest(resourcesDir: string): string {
+  return treeDigest(resourcesDir, Buffer.allocUnsafe(1024 * 1024));
+}
+
+/**
+ * The focal adapter's composite runtime identity for one verified
+ * component set — exactly the string the durable ledger binds in
+ * experiment keys. Shared so admission and the adapter can never derive
+ * two different meanings of "the same runtime".
+ */
+export function focalRuntimeVersion(
+  engineJarSha256: string,
+  launcherSha256: string,
+  resourcesDigest: string,
+): string {
   return `forge-focal-v1:${sha256Hex(
     stableStringify({
-      engine: fileDigest(jar, buffer),
-      launcher: fileDigest(launcher, buffer),
-      resources: treeDigest(resources, buffer),
+      engine: engineJarSha256,
+      launcher: launcherSha256,
+      resources: resourcesDigest,
       opponentProfile: 'Default',
       opponentMonteCarlo: 'off',
     }),
   )}`;
+}
+
+function runtimeVersion(jar: string, launcher: string, resources: string): string {
+  const buffer = Buffer.allocUnsafe(1024 * 1024);
+  return focalRuntimeVersion(
+    fileDigest(jar, buffer),
+    fileDigest(launcher, buffer),
+    treeDigest(resources, buffer),
+  );
 }
 
 /** Require exactly one terminal marker from the selected arm and seat. */
@@ -170,11 +227,12 @@ export class ForgeFocalAdapter implements SimulationEngineAdapter {
     const resources = path.join(home, 'res');
     try {
       if (
-        jarVersion !== '2.0.17-SNAPSHOT' ||
-        fs.readFileSync(path.join(home, 'build.txt'), 'utf8').trim() !== '2026-12-17 18:13:41'
+        jarVersion !== GAUNTLET_PINNED_ENGINE_VERSION ||
+        fs.readFileSync(path.join(home, 'build.txt'), 'utf8').trim() !==
+          GAUNTLET_PINNED_ENGINE_BUILD
       ) {
         throw invalidInput(
-          'the focal launcher requires the pinned Forge 2.0.17-SNAPSHOT-12.17 build',
+          'the focal launcher requires the pinned Forge 2.0.17-SNAPSHOT-12.27 build',
         );
       }
       this.recipes = readRecipes(options.recipeFile, options.arm);
@@ -279,7 +337,8 @@ export class ForgeFocalAdapter implements SimulationEngineAdapter {
     try {
       const home = path.join(scratch, 'home');
       fs.mkdirSync(home);
-      fs.symlinkSync(path.join(runtime, 'res'), path.join(scratch, 'res'), 'dir');
+      // Directory symlinks need privileges on Windows; junctions do not.
+      linkDirectory(path.join(runtime, 'res'), path.join(scratch, 'res'));
       const args = [
         '-Djava.awt.headless=true',
         `-Duser.home=${home}`,

@@ -456,6 +456,17 @@ export const gauntletExperiments = sqliteTable(
      */
     pilotProfile: text('pilot_profile').notNull().default('default'),
     pilotMc: text('pilot_mc').notNull().default('off'),
+    /**
+     * Explicit collection mode recorded at enqueue: 'qualified' (admitted
+     * under the readiness/preflight gates before any work committed) or
+     * 'exploratory' (visibly preliminary, never qualification evidence).
+     * The mode is part of the experiment key, so an exploratory enqueue
+     * can never extend or relabel a qualified experiment. Null = ledger-era
+     * experiment created before collection modes existed; read projections
+     * derive its effective label nonmutatively instead of pretending it
+     * proves qualification.
+     */
+    collectionMode: text('collection_mode'),
     /** Allocation-independent compatibility identity; one row per key. */
     experimentKey: text('experiment_key').notNull(),
     /** Requested slot count per scenario; extendable without re-identifying. */

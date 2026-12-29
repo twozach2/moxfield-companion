@@ -1,5 +1,11 @@
 import { eq, sql } from 'drizzle-orm';
-import { invalidInput, newId, trialBalanced24SeatOrder } from '@moxfield-companion/domain';
+import {
+  classifyFocalResult,
+  invalidInput,
+  newId,
+  trialBalanced24SeatOrder,
+} from '@moxfield-companion/domain';
+import type { FocalResultClass } from '@moxfield-companion/domain';
 import type { DbExecutor } from '../db.js';
 import { asExecutor } from '../db.js';
 import type {
@@ -16,6 +22,22 @@ import {
 
 export type GauntletExperimentStatus = 'active' | 'paused' | 'canceled';
 export type GauntletSlotState = 'pending' | 'leased' | 'resolved' | 'failed';
+/** Explicit collection modes recorded at enqueue (see the schema column). */
+export type GauntletCollectionMode = 'qualified' | 'exploratory';
+
+/**
+ * Effective collection mode a report displays for one experiment row,
+ * derived nonmutatively: null (ledger-era rows created before collection
+ * modes existed) reads as `ledger-era` — history, not qualification — and
+ * an unrecognized stored value reads as `unknown` instead of being
+ * silently relabeled. Never persisted back by a read.
+ */
+export type EffectiveCollectionMode = 'qualified' | 'exploratory' | 'ledger-era' | 'unknown';
+
+export function effectiveCollectionMode(mode: string | null): EffectiveCollectionMode {
+  if (mode === 'qualified' || mode === 'exploratory') return mode;
+  return mode === null ? 'ledger-era' : 'unknown';
+}
 
 /** Infrastructure retries per slot before it parks as `failed`. */
 export const MAX_SLOT_ATTEMPTS = 5;
@@ -35,6 +57,13 @@ export interface FindOrCreateExperimentInput {
   /** AI pilot era markers (ADR-0010); the key binds them, the row records them. */
   pilotProfile: string;
   pilotMc: string;
+  /**
+   * Explicit collection mode of the request. The experiment key already
+   * binds it (mode-bound keys never pool qualified and exploratory
+   * collections); the row records it so later reports can display the
+   * mode instead of relabeling exploration qualified.
+   */
+  collectionMode: GauntletCollectionMode;
   experimentKey: string;
   targetGamesPerArchetype: number;
   now: string;
@@ -82,6 +111,7 @@ export function findOrCreateExperiment(
     adapterVersion: input.adapterVersion,
     pilotProfile: input.pilotProfile,
     pilotMc: input.pilotMc,
+    collectionMode: input.collectionMode,
     experimentKey: input.experimentKey,
     targetGamesPerArchetype: input.targetGamesPerArchetype,
     priority: 0,
@@ -161,7 +191,32 @@ export function listExperiments(db: DbExecutor, limit = 50): GauntletExperimentR
   return db
     .select()
     .from(gauntletExperiments)
-    .orderBy(sql`${gauntletExperiments.priority} DESC, ${gauntletExperiments.createdAt} ASC`)
+    .orderBy(
+      sql`${gauntletExperiments.priority} DESC, ${gauntletExperiments.createdAt} ASC, ${gauntletExperiments.id} ASC`,
+    )
+    .limit(limit)
+    .all();
+}
+
+/**
+ * One deck's experiments, scoped in SQL BEFORE the limit so a deck's work
+ * is never lost behind the global experiment pagination (assertion
+ * VAL-ACC-008). Every status is included: paused/canceled experiments are
+ * recorded work and provenance, not invisible. Ordering is deterministic
+ * even for tied priorities and identical timestamps (id tiebreak).
+ */
+export function listExperimentsForDeck(
+  db: DbExecutor,
+  focalDeckId: string,
+  limit = 50,
+): GauntletExperimentRow[] {
+  return db
+    .select()
+    .from(gauntletExperiments)
+    .where(eq(gauntletExperiments.focalDeckId, focalDeckId))
+    .orderBy(
+      sql`${gauntletExperiments.priority} DESC, ${gauntletExperiments.createdAt} ASC, ${gauntletExperiments.id} ASC`,
+    )
     .limit(limit)
     .all();
 }
@@ -584,11 +639,31 @@ export function abortLease(db: DbExecutor, leaseId: string, now: string, reason:
 export interface ExperimentProgress {
   experiment: GauntletExperimentRow;
   slots: { total: number; pending: number; leased: number; resolved: number; failed: number };
+  /**
+   * Resolved slots from the focal deck's perspective: the recorded focal
+   * outcome is authoritative, a global win resolves from the winner seat
+   * vs the slot's scheduled focal seat, and a raw global `loss` stays a
+   * recorded error under the existing ledger semantics. Unprovable
+   * provenance counts as a conservative error — never a natural loss and
+   * never a natural completion.
+   */
   outcomes: { wins: number; losses: number; draws: number; timeouts: number; errors: number };
   /** Resolved slot counts per (scenario, focal seat) — seat coverage. */
   seatCoverage: Array<{ scenarioId: string; focalSeat: number; resolved: number }>;
   resolvedLastHour: number;
 }
+
+/** Plural tally keys of the progress outcome record, by classified result. */
+const PROGRESS_OUTCOME_KEYS: Record<
+  FocalResultClass,
+  'wins' | 'losses' | 'draws' | 'timeouts' | 'errors'
+> = {
+  win: 'wins',
+  loss: 'losses',
+  draw: 'draws',
+  timeout: 'timeouts',
+  error: 'errors',
+};
 
 export function experimentProgress(
   db: DbExecutor,
@@ -613,20 +688,43 @@ export function experimentProgress(
     else if (row.state === 'failed') slots.failed += row.n;
   }
   const outcomeRows = db
-    .select({ outcome: gauntletExperimentSlots.outcome, n: sql<number>`COUNT(*)` })
+    .select({
+      outcome: gauntletExperimentSlots.outcome,
+      focalOutcome: gauntletExperimentSlots.focalOutcome,
+      winnerSeat: gauntletExperimentSlots.winnerSeat,
+      focalSeat: gauntletExperimentSlots.focalSeat,
+      endReason: gauntletExperimentSlots.endReason,
+      n: sql<number>`COUNT(*)`,
+    })
     .from(gauntletExperimentSlots)
     .where(
       sql`${gauntletExperimentSlots.experimentId} = ${experimentId} AND ${gauntletExperimentSlots.state} = 'resolved'`,
     )
-    .groupBy(gauntletExperimentSlots.outcome)
+    .groupBy(
+      gauntletExperimentSlots.outcome,
+      gauntletExperimentSlots.focalOutcome,
+      gauntletExperimentSlots.winnerSeat,
+      gauntletExperimentSlots.focalSeat,
+      gauntletExperimentSlots.endReason,
+    )
     .all();
   const outcomes = { wins: 0, losses: 0, draws: 0, timeouts: 0, errors: 0 };
   for (const row of outcomeRows) {
-    if (row.outcome === 'win') outcomes.wins += row.n;
-    else if (row.outcome === 'loss') outcomes.losses += row.n;
-    else if (row.outcome === 'draw') outcomes.draws += row.n;
-    else if (row.outcome === 'timeout') outcomes.timeouts += row.n;
-    else if (row.outcome === 'error') outcomes.errors += row.n;
+    // Raw global outcomes are not focal results: a global win only counts
+    // for the focal deck when the focal seat won, unprovable provenance
+    // stays a conservative error, never a natural loss, and the recorded
+    // end reason keeps censoring out of natural completions.
+    outcomes[
+      PROGRESS_OUTCOME_KEYS[
+        classifyFocalResult({
+          outcome: row.outcome ?? '',
+          focalOutcome: row.focalOutcome ?? null,
+          winnerSeat: row.winnerSeat ?? null,
+          focalSeat: row.focalSeat ?? null,
+          endReason: row.endReason ?? null,
+        })
+      ]
+    ] += row.n;
   }
   const seatCoverage = db.all<{ scenarioId: string; focalSeat: number; resolved: number }>(sql`
       SELECT scenario_id AS scenarioId, focal_seat AS focalSeat, COUNT(*) AS resolved
@@ -650,7 +748,13 @@ export function experimentProgress(
   return { experiment, slots, outcomes, seatCoverage, resolvedLastHour };
 }
 
-/** Focal outcomes and planned coverage from the common zero-based prefix. */
+/**
+ * Focal outcomes and planned coverage from the common zero-based prefix.
+ * The immutable raw global outcome and recorded winning seat travel with
+ * each row so coverage and comparison classification can reuse the shared
+ * focal-result policy (validated provenance derivation, raw `loss` as a
+ * recorded error) instead of a second slot-local one.
+ */
 export function listExperimentComparisonSlots(
   db: DbExecutor,
   experimentId: string,
@@ -663,8 +767,10 @@ export function listExperimentComparisonSlots(
       focalSeat: gauntletExperimentSlots.focalSeat,
       seatOrderJson: gauntletExperimentSlots.seatOrderJson,
       state: gauntletExperimentSlots.state,
-      endReason: gauntletExperimentSlots.endReason,
+      outcome: gauntletExperimentSlots.outcome,
       focalOutcome: gauntletExperimentSlots.focalOutcome,
+      winnerSeat: gauntletExperimentSlots.winnerSeat,
+      endReason: gauntletExperimentSlots.endReason,
     })
     .from(gauntletExperimentSlots)
     .where(
@@ -679,20 +785,40 @@ export function listExperimentComparisonSlots(
  * scenario definition (role 0 = focal, role r = scenario opponent r-1)
  * and the slot's recorded seat order; provenance columns mirror the
  * gauntlet_trials shape so the reporting layer can union both streams
- * without ever merging incompatible evidence. */
+ * without ever merging incompatible evidence. Tested revision/hash,
+ * pack/runtime/pilot identity and the recorded end reason travel with
+ * each row so watchdog-versus-engine-clock censoring stays inspectable
+ * outside storage. */
 export interface GauntletSlotJoin {
   slotId: string;
+  scenarioId: string;
   packId: string;
+  packDigest: string;
   focalDeckId: string | null;
+  /** Exact tested focal revision of the owning experiment. */
+  focalRevisionId: string | null;
+  focalFunctionalHash: string;
   seatsJson: string;
   outcome: string;
   focalOutcome: string | null;
   focalSeat: number | null;
   scheduleVersion: string | null;
+  /**
+   * End-reason provenance from the slot row (natural | engine_clock |
+   * adapter_watchdog | engine_crash | unknown); slots carry no quality
+   * flags column, so that side of the trial provenance stays null here.
+   */
+  endReason: string | null;
   qualityFlags: string | null;
   evidenceClass: string;
   experimentKey: string;
+  engineBuild: string;
+  adapterVersion: string;
+  pilotProfile: string;
+  pilotMc: string;
   winnerSeat: number | null;
+  /** Recorded duration; input to the effective legacy clock-suspect derivation. */
+  durationMs: number | null;
   resolvedAt: string | null;
 }
 
@@ -701,15 +827,23 @@ export function listGauntletSlotJoins(db: DbExecutor): GauntletSlotJoin[] {
     .select({
       slotId: gauntletExperimentSlots.id,
       packId: gauntletExperiments.packId,
+      packDigest: gauntletExperiments.packDigest,
       focalDeckId: gauntletExperiments.focalDeckId,
+      focalRevisionId: gauntletExperiments.focalRevisionId,
+      focalFunctionalHash: gauntletExperiments.focalFunctionalHash,
       scenarioId: gauntletExperimentSlots.scenarioId,
       seatOrderJson: gauntletExperimentSlots.seatOrderJson,
       outcome: gauntletExperimentSlots.outcome,
       focalOutcome: gauntletExperimentSlots.focalOutcome,
       focalSeat: gauntletExperimentSlots.focalSeat,
       scheduleVersion: gauntletExperiments.seatPolicy,
-      qualityFlags: sql<string | null>`NULL`,
+      endReason: gauntletExperimentSlots.endReason,
       experimentKey: gauntletExperiments.experimentKey,
+      engineBuild: gauntletExperiments.engineBuild,
+      adapterVersion: gauntletExperiments.adapterVersion,
+      pilotProfile: gauntletExperiments.pilotProfile,
+      pilotMc: gauntletExperiments.pilotMc,
+      durationMs: gauntletExperimentSlots.durationMs,
       winnerSeat: gauntletExperimentSlots.winnerSeat,
       resolvedAt: gauntletExperimentSlots.resolvedAt,
     })
@@ -743,16 +877,26 @@ export function listGauntletSlotJoins(db: DbExecutor): GauntletSlotJoin[] {
     }));
     joins.push({
       slotId: row.slotId,
+      scenarioId: row.scenarioId,
       packId: row.packId,
+      packDigest: row.packDigest,
       focalDeckId: row.focalDeckId,
+      focalRevisionId: row.focalRevisionId,
+      focalFunctionalHash: row.focalFunctionalHash,
       seatsJson: JSON.stringify(seats),
       outcome: row.outcome ?? '',
       focalOutcome: row.focalOutcome,
       focalSeat: row.focalSeat,
       scheduleVersion: row.scheduleVersion,
-      qualityFlags: row.qualityFlags,
+      endReason: row.endReason,
+      qualityFlags: null,
       evidenceClass: 'certified',
       experimentKey: row.experimentKey,
+      engineBuild: row.engineBuild,
+      adapterVersion: row.adapterVersion,
+      pilotProfile: row.pilotProfile,
+      pilotMc: row.pilotMc,
+      durationMs: row.durationMs,
       winnerSeat: row.winnerSeat,
       resolvedAt: row.resolvedAt,
     });

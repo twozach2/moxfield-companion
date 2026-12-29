@@ -151,7 +151,8 @@ describe('ForgeSimAdapter', () => {
     expect(call.args.slice(0, 4)).toEqual([
       '-Xmx4096m',
       '-jar',
-      `${home}/forge-gui-desktop-9.9.9-jar-with-dependencies.jar`,
+      // The locator resolves the jar with path.join, so expect native separators.
+      path.join(home, 'forge-gui-desktop-9.9.9-jar-with-dependencies.jar'),
       'sim',
     ]);
     expect(call.options.env).toEqual({});
@@ -183,7 +184,7 @@ describe('ForgeSimAdapter', () => {
       '-Xmx4096m',
       '-XX:ActiveProcessorCount=2',
       '-jar',
-      `${home}/forge-gui-desktop-9.9.9-jar-with-dependencies.jar`,
+      path.join(home, 'forge-gui-desktop-9.9.9-jar-with-dependencies.jar'),
       'sim',
     ]);
   });
@@ -209,7 +210,7 @@ describe('ForgeSimAdapter', () => {
     expect(call.args.slice(0, 4)).toEqual([
       '-Xmx4096m',
       '-jar',
-      `${home}/forge-gui-desktop-9.9.9-jar-with-dependencies.jar`,
+      path.join(home, 'forge-gui-desktop-9.9.9-jar-with-dependencies.jar'),
       'sim',
     ]);
   });

@@ -56,6 +56,9 @@ const BOUNDARY_FLAGS = {
   FORGE_JAR: 'pass-through: consumed as config.gauntlet.forgeJar (engine locator)',
   GAUNTLET_PACKS_DIR: 'pass-through: consumed as config.gauntlet.packsDir',
   GAUNTLET_RUNS_DIR: 'pass-through: consumed as config.gauntlet.runsDir',
+  GAUNTLET_REVIEWS_DIR: 'pass-through: consumed as config.gauntlet.reviewsDir (readiness)',
+  GAUNTLET_READINESS_EVIDENCE:
+    'pass-through: consumed as config.gauntlet.readinessEvidencePath (readiness)',
   GAUNTLET_GAMES_PER_BATCH: 'pass-through: consumed as config.gauntlet.gamesPerBatch',
   GAUNTLET_TIME_LIMIT_PER_GAME_MS: 'pass-through: consumed as config.gauntlet.timeLimitPerGameMs',
   FORGE_MEMORY_MB: 'pass-through: consumed as config.gauntlet.memoryMb',
@@ -125,12 +128,26 @@ const trackedFiles = execFileSync('git', ['ls-files'], { encoding: 'utf8' })
   .map((file) => file.trim())
   .filter((file) => /\.(ts|tsx|js|mjs|cjs)$/.test(file));
 
+/**
+ * Assignment targets (`env.FLAG = value`) are writes that provide a value to
+ * the environment (e.g. test fixtures seeding a child process); they are not
+ * gate consumption. The audit tracks reads only.
+ */
+function isAssignmentTarget(content, match) {
+  const rest = content.slice(match.index + match[0].length);
+  const assignment = /^\s*=(?!=)/.exec(rest);
+  return assignment !== null;
+}
+
 /** flag -> set of runtime files that access it. */
 const envAccessRefs = new Map();
 for (const file of trackedFiles) {
   const content = readFileSync(file, 'utf8');
   for (const pattern of ENV_ACCESS_PATTERNS) {
     for (const match of content.matchAll(pattern)) {
+      if (isAssignmentTarget(content, match)) {
+        continue;
+      }
       const flag = match[1];
       if (OS_STANDARD_ENV.has(flag)) {
         continue;

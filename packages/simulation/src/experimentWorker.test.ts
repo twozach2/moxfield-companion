@@ -165,6 +165,7 @@ function seedExperiment(handle: DatabaseHandle, options: SeedOptions): string {
     adapterVersion,
     pilotProfile,
     pilotMc: 'off',
+    collectionMode: 'exploratory',
     experimentKey: computeGauntletExperimentKey({
       packId: pack.id,
       packDigest: pack.digest,

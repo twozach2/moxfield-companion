@@ -177,11 +177,14 @@ executable code, not a deck data file.
 
 ```sh
 sh scripts/test-forge-pilot.sh --build-launcher /absolute/path/pilot.jar
-pnpm companion --db "$scratch_db" gauntlet enqueue \
-  --deck "$deck" --pack "$pack" --games 48 \
+pnpm companion --db "$scratch_db" gauntlet preview \
+  --deck "$deck" --pack "$pack" --games 48 --mode qualified \
   --focal-arm stock --focal-launcher /absolute/path/pilot.jar
 pnpm companion --db "$scratch_db" gauntlet enqueue \
-  --deck "$deck" --pack "$pack" --games 48 \
+  --deck "$deck" --pack "$pack" --games 48 --mode qualified \
+  --focal-arm stock --focal-launcher /absolute/path/pilot.jar
+pnpm companion --db "$scratch_db" gauntlet enqueue \
+  --deck "$deck" --pack "$pack" --games 48 --mode qualified \
   --focal-arm custom --focal-launcher /absolute/path/pilot.jar \
   --focal-recipes /absolute/path/recipes.tsv
 pnpm companion --db "$scratch_db" gauntlet worker \
@@ -189,6 +192,13 @@ pnpm companion --db "$scratch_db" gauntlet worker \
   --focal-recipes /absolute/path/recipes.tsv --parallel 2
 ```
 
+`--mode` is required at enqueue: `qualified` runs the full admission
+preflight (readiness, reviewed runtime/binding identities, actual-pod
+conditions, mirrors) on a read-only archive open and refuses before any
+pack, experiment or slot is written; `exploratory` enqueues visibly
+preliminary work that is never qualification evidence. `gauntlet preview`
+is a read-only report of the exact planned work and its blockers; it
+never enqueues, reviews or starts the engine.
 Repeat the worker command with `--focal-arm stock` and no recipe file
 for the control. `--focal-recipes` is optional for built-in reviewed
 lines. The launcher refuses custom games without a matching plan.

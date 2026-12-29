@@ -50,7 +50,13 @@ export function candidateComboVariantIds(db: DbExecutor, oracleIds: readonly str
   return [...found].sort(compareStrings);
 }
 
-function recipeFromRow(record: ComboRecordRow, cards: ComboCardRow[]): ComboRecipe {
+/**
+ * Reduced domain recipe for one stored variant. Shared by the matcher path
+ * and the rich readiness projection: cards with a null oracle id surface
+ * through `unverifiableCardCount` and force the `unresolved` match state
+ * downstream — never a silent pass.
+ */
+export function recipeFromRow(record: ComboRecordRow, cards: ComboCardRow[]): ComboRecipe {
   const templates = parseStoredJson<NormalizedComboTemplate[]>(record.requiresJson, 'requiresJson');
   const produces = parseStoredJson<NormalizedComboFeature[]>(record.producesJson, 'producesJson');
   return {

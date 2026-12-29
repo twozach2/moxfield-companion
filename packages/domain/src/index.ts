@@ -6,3 +6,4 @@ export * from './ids.js';
 export * from './errors.js';
 export * from './gauntlet.js';
 export * from './combos.js';
+export * from './focalOutcome.js';
