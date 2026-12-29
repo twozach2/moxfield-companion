@@ -780,6 +780,52 @@ export function listExperimentComparisonSlots(
     .all();
 }
 
+/**
+ * Read retained telemetry from the same prefix as comparison coverage.
+ * Keyset paging bounds retained message data using the unique slot position.
+ * Use inside the report's read transaction so coverage and telemetry see
+ * the same snapshot even if a worker commits results during the scan.
+ */
+export function* iterateExperimentDiagnosticSlots(
+  db: DbExecutor,
+  experimentId: string,
+  gamesPerScenario: number,
+) {
+  const slots = gauntletExperimentSlots;
+  const pageSize = 128;
+  let cursor: { scenarioId: string; slotIndex: number } | undefined;
+  while (true) {
+    const after =
+      cursor === undefined
+        ? sql``
+        : sql`AND (${slots.scenarioId}, ${slots.slotIndex}) > (${cursor.scenarioId}, ${cursor.slotIndex})`;
+    const page = db
+      .select({
+        scenarioId: slots.scenarioId,
+        slotIndex: slots.slotIndex,
+        focalSeat: slots.focalSeat,
+        state: slots.state,
+        outcome: slots.outcome,
+        focalOutcome: slots.focalOutcome,
+        winnerSeat: slots.winnerSeat,
+        endReason: slots.endReason,
+        turns: slots.turns,
+        message: slots.message,
+      })
+      .from(slots)
+      .where(
+        sql`${slots.experimentId} = ${experimentId}
+          AND ${slots.slotIndex} < ${gamesPerScenario} AND ${slots.state} = 'resolved' ${after}`,
+      )
+      .orderBy(slots.scenarioId, slots.slotIndex)
+      .limit(pageSize)
+      .all();
+    yield* page;
+    if (page.length < pageSize) return;
+    cursor = page.at(-1);
+  }
+}
+
 /** One resolved worker slot shaped like a trial for standings/evidence
  * aggregation. The pod composition is reconstructed from the pack's
  * scenario definition (role 0 = focal, role r = scenario opponent r-1)

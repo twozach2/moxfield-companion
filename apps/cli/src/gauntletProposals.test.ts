@@ -155,7 +155,7 @@ function evidenceDocument(): Record<string, unknown> {
     command: 'forge-pilot-fixtures',
     group: 'all',
     status: 'passed',
-    engine: { jarSha256: 'e'.repeat(64), buildStamp: '2026-12-27 18:13:59' },
+    engine: { jarSha256: 'e'.repeat(64), buildStamp: '2026-12-28 18:15:08' },
     launcher: { jarSha256: 'l'.repeat(64) },
     fixtures: { digest: 'f'.repeat(64), recipesDigest: 'r'.repeat(64) },
     results,

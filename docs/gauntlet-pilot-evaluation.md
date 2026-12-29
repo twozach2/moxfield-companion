@@ -101,6 +101,24 @@ Otherwise report descriptive differences and coverage, or run
 independently started one-game batches for the inference set. Never use a
 paired interval based on slot index alone.
 
+## Inspect recorded pilot activity
+
+```bash
+pnpm companion gauntlet diagnostics --experiment <experiment-id> --deck <deck-id> --json
+```
+
+This read-only report uses the experiment's verified planned allocation and
+recorded revision. Omit `--deck` if no deck identity check is needed and omit
+`--json` for a human summary. No Forge install or enabling flag is required.
+
+Natural terminal traces establish plan eligibility only for recorded plans.
+Watchdog snapshots show observed activity, not eligibility, wins, or evidence
+that an unobserved action never happened. Other timeouts and unknown telemetry
+are counted separately. Milestones, setup checks (including funding), and
+recast rejections count games with each observation; these bounded, latest-only
+traces cannot give first-occurrence turn distributions. Associations with
+natural wins do not establish causes.
+
 ## Gate for a custom pilot
 
 The [Forge pilot prototype](../tools/forge-pilot/README.md) supports

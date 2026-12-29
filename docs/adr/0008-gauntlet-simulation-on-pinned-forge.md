@@ -79,6 +79,19 @@ Date: 2026-12-17 · Status: accepted (Phase 1) · Plan: [GAUNTLET-PLAN.md](../..
 > no engine-clock flag). Until a future amendment says otherwise, the
 > 12.27 candidate is the only engine the gauntlet may run.
 
+> **Amendment (2026-12-28, replacement pin):** the 12.27 installer was
+> removed from the rotating upstream release. Its historical evidence is
+> retained above and does not qualify the replacement. Use
+> `2.0.17-SNAPSHOT-12.28` (build stamp `2026-12-28 18:15:08`). The
+> upstream installer archive SHA-256 is
+> `b7600131944791a612ef79146739b25554ca40da2542060232e501ba4d271f0a`;
+> the desktop jar SHA-256 is
+> `c449390080e4a276df312f21f1a76a58a7c98391ee893f80977aba29d84cbd5f`.
+> Retain the installer separately from Git. All three real fixture groups
+> passed with network access denied (default 281/281, stock-first 16/16,
+> recast 64/64). Deck reviews must bind to the new engine, resources, launcher
+> and recipe identities; do not pool results with either older pin.
+
 ## Context
 
 The companion records deck snapshots and audits them, but says nothing about

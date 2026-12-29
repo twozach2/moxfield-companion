@@ -123,7 +123,7 @@ function loadedEvidence(): ReadinessEvidenceInput {
     state: 'loaded',
     unavailableReason: null,
     identity: {
-      engineBuild: '2026-12-27 18:13:59',
+      engineBuild: '2026-12-28 18:15:08',
       engineJarSha256: 'e'.repeat(64),
       launcherSha256: 'l'.repeat(64),
       resourcesSha256: 'rs'.repeat(32),

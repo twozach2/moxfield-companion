@@ -79,12 +79,9 @@ import` validates every record (Zod schemas in `contracts/scryfall.ts`),
 
 ## Consequences
 
-- The committed rulesets are `draft` and `manualReviewRequired: true`; audits
-  need `--allow-draft` until a human reviews them against the official
-  sources and sets reviewer/reviewedAt. This is deliberate: the generator's
-  data was cross-checked (Scryfall's own `game_changer_category` field
-  confirms the 17/15/11/12/4 partition) but PLAN.md §10.1 requires human
-  review before verified output.
+- The December ruleset is human-reviewed. The historical February ruleset
+  remains a draft and needs `--allow-draft`. Cross-checking source data
+  does not replace the human review required by PLAN.md §10.1.
 - Scryfall's legality data is stored only as corroboration
   (`commander_legality`); the ruleset file is the sole authority for verdicts,
   so a lagging Scryfall field cannot silently change results.

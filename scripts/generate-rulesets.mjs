@@ -364,14 +364,14 @@ writeRuleset({
   id: 'commander-2026-12-14',
   format: 'commander',
   effectiveDate: '2026-12-14',
-  status: 'draft',
+  status: 'reviewed',
   sources: [
     'https://magic.wizards.com/en/news/announcements/commander-brackets-beta-update-december-14-2026',
     'https://magic.wizards.com/en/news/announcements/commander-banned-and-restricted-december-14-2026',
     'https://magic.wizards.com/en/formats/commander',
   ],
-  reviewer: null,
-  reviewedAt: null,
+  reviewer: 'Zachary',
+  reviewedAt: '2026-12-29T03:05:09Z',
   brackets: {
     1: {
       name: 'Exhibition',
@@ -427,7 +427,7 @@ writeRuleset({
   ],
   quantityExceptions: commonQuantityExceptions,
   playPatterns: commonPlayPatterns,
-  manualReviewRequired: true,
+  manualReviewRequired: false,
   notes:
     'Sol Ring is not a Game Changer as of this update. Bracket 3 bans Permanent Fast Mana Game Changers and two-card combos outright; Bracket 4 allows up to six Game Changers of which up to three may be Permanent Fast Mana, and still bars mass land denial. Extra-turn wording is intent-based ("do you intend to take more than one additional turn"); the >1 extra-turn card heuristic is a play-pattern review flag, not a legality check.',
 });

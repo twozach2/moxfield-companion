@@ -13,15 +13,16 @@ From the repository root, using a JDK and the pinned
 [Forge installation](../../docs/gauntlet-phase0-findings.md#pinned-engine):
 
 ```sh
-FORGE_HOME="$HOME/tools/forge/2.0.17-SNAPSHOT-12.27" sh scripts/test-forge-pilot.sh
+FORGE_HOME="$HOME/tools/forge/2.0.17-SNAPSHOT-12.28" sh scripts/test-forge-pilot.sh
 ```
 
-The pinned candidate is the verified `2.0.17-SNAPSHOT-12.27` build (build
-stamp `2026-12-27 18:13:59`); the earlier `2.0.17-SNAPSHOT-12.17` candidate
-that drove the Phase 0 evaluation remains documented in
-[ADR-0008](../../docs/adr/0008-gauntlet-simulation-on-pinned-forge.md) and the
-Phase 0 findings as history. The runner verifies the pinned build stamp and
-fails closed on any other engine.
+The runner requires the `2.0.17-SNAPSHOT-12.28` build (build stamp
+`2026-12-28 18:15:08`) and fails closed on other builds. Retain the exact
+installer: Forge rotates the daily snapshot assets. Earlier pins are
+historical in [ADR-0008](../../docs/adr/0008-gauntlet-simulation-on-pinned-forge.md).
+The runner also needs GNU `date` and `timeout`; on macOS, install
+Homebrew `coreutils` and put `$(brew --prefix coreutils)/libexec/gnubin`
+first on `PATH` when running the fixture suites.
 
 The runner uses a temporary working directory and Forge profile. It sets up
 four-player Commander positions from
@@ -103,7 +104,7 @@ seat (1–4) from the trial schedule and choose `stock` or `custom`. The
 other three seats always use Forge's `Default` profile, without Monte Carlo.
 
 ```sh
-FORGE_HOME="$HOME/tools/forge/2.0.17-SNAPSHOT-12.27" \
+FORGE_HOME="$HOME/tools/forge/2.0.17-SNAPSHOT-12.28" \
   sh scripts/test-forge-pilot.sh --game custom 2 \
   /absolute/deck1.dck /absolute/deck2.dck /absolute/deck3.dck /absolute/deck4.dck
 ```
@@ -517,7 +518,7 @@ Use the same Forge loader and plan selection as the game launcher, without
 starting a game or opening a ledger:
 
 ```sh
-FORGE_HOME="$HOME/tools/forge/2.0.17-SNAPSHOT-12.27" \
+FORGE_HOME="$HOME/tools/forge/2.0.17-SNAPSHOT-12.28" \
   sh scripts/test-forge-pilot.sh --check-recipes \
   /absolute/path/recipes.tsv /absolute/path/deck1.dck /absolute/path/deck2.dck
 ```
@@ -556,7 +557,7 @@ From the repository root:
 
 ```sh
 fixtures="$PWD/fixtures/synthetic/forge-pilot/shuffled"
-FORGE_HOME="$HOME/tools/forge/2.0.17-SNAPSHOT-12.27" \
+FORGE_HOME="$HOME/tools/forge/2.0.17-SNAPSHOT-12.28" \
   sh scripts/test-forge-pilot.sh --game custom 1 \
   "$fixtures/aura.dck" "$fixtures/white.dck" "$fixtures/green.dck" \
   "$fixtures/red.dck" "$fixtures/recipes.tsv"

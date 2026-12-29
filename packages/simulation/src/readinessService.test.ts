@@ -32,11 +32,11 @@ const SUITE_EVIDENCE = {
   group: 'all',
   status: 'passed',
   engine: {
-    home: '/e/Droid/tools/forge/2.0.17-SNAPSHOT-12.27',
+    home: '/e/Droid/tools/forge/2.0.17-SNAPSHOT-12.28',
     jarSha256: 'e'.repeat(64),
-    buildStamp: '2026-12-27 18:13:59',
+    buildStamp: '2026-12-28 18:15:08',
   },
-  launcher: { jarSha256: 'l'.repeat(64), freezeDate: '2026-12-27T18:14:00Z' },
+  launcher: { jarSha256: 'l'.repeat(64), freezeDate: '2026-12-28T18:15:10Z' },
   fixtures: {
     digest: 'f'.repeat(64),
     recipesDigest: 'r'.repeat(64),
@@ -73,7 +73,7 @@ function validReview(overrides: Partial<GauntletReadinessReview> = {}): Gauntlet
     taxonomyVersion: GAUNTLET_PILOT_TAXONOMY_VERSION,
     runtime: {
       engineVersion: '2.0.17-SNAPSHOT',
-      engineBuild: '2026-12-27 18:13:59',
+      engineBuild: '2026-12-28 18:15:08',
       engineJarSha256: 'e'.repeat(64),
       launcherSha256: 'l'.repeat(64),
     },
@@ -92,7 +92,7 @@ describe('readiness evidence loading', () => {
     const evidence = loadReadinessEvidence(file);
     expect(evidence.state).toBe('loaded');
     expect(evidence.identity).toEqual({
-      engineBuild: '2026-12-27 18:13:59',
+      engineBuild: '2026-12-28 18:15:08',
       engineJarSha256: 'e'.repeat(64),
       launcherSha256: 'l'.repeat(64),
       resourcesSha256: null,
@@ -467,7 +467,7 @@ describe('exact-revision selection', () => {
   it('exposes the pinned runtime and taxonomy as the readiness environment', () => {
     const environment = readinessEnvironment();
     expect(environment.currentEngineVersion).toBe('2.0.17-SNAPSHOT');
-    expect(environment.currentEngineBuild).toBe('2026-12-27 18:13:59');
+    expect(environment.currentEngineBuild).toBe('2026-12-28 18:15:08');
     expect(environment.currentTaxonomyVersion).toBe(GAUNTLET_PILOT_TAXONOMY_VERSION);
   });
 

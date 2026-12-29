@@ -1334,6 +1334,22 @@ public final class PilotFixtures {
             System.out.println("PASS " + scenario);
         }
 
+        for (String scenario : List.of("mana-counter-bloom-freed-pod", "mana-counter-bloom-pemmin-pod")) {
+            String aura = scenario.equals("mana-counter-bloom-freed-pod") ? "Freed from the Real" : "Pemmin's Aura";
+            var assembled = run(fixtures, scenario, 0, true);
+            require(assembled.decisions.stream().anyMatch(d -> d.kind() == ComboPilot.Kind.LOOP_DEPLOY_RESOLVED
+                            && d.card().equals(aura)) && assembled.focalWin
+                            && count(assembled, ComboPilot.Kind.LOOP_FUND_PAYOFF) == 1
+                            && count(assembled, ComboPilot.Kind.LOOP_PAYOFF_RESOLVED) == POD_SIZE - 1,
+                    scenario + " must attach the aura to Bloom Tender and fund Ballista against the full pod: " + assembled);
+
+            var disrupted = run(fixtures, scenario, 0, true, false, Map.of("removeDuringUntap", aura));
+            require(disrupted.graveyard.contains(aura) && !disrupted.focalWin
+                            && count(disrupted, ComboPilot.Kind.LOOP_PAYOFF_RESOLVED) == 0,
+                    scenario + " must abandon the Ballista finish when the aura is removed during untap: " + disrupted);
+            System.out.println("PASS " + scenario);
+        }
+
         var mana = run(fixtures, "coordinator-mana-tutor-chain", 0, true);
         var manaTargets = mana.decisions.stream().filter(d -> d.kind() == SELECT_TUTOR_TARGET).map(ComboPilot.Decision::card).toList();
         require(manaTargets.equals(List.of("Forensic Gadgeteer", "Walking Ballista")) && mana.focalWin
@@ -1484,7 +1500,8 @@ public final class PilotFixtures {
                 "mana-counter-aura", "mana-counter-forty", "mana-counter-over-cap", "mana-counter-no-receive",
                 "mana-discount-artifact", "mana-discount-land", "mana-discount-not-land",
                 "mana-discount-counter-cast", "mana-counter-irrelevant-reducer", "mana-activation-irrelevant-tax",
-                "mana-counter-cast-taxed", "mana-counter-untap-unpayable", "starting-toph")) {
+                "mana-counter-thorn", "mana-counter-flat-tax", "mana-counter-cast-taxed",
+                "mana-counter-untap-unpayable", "starting-toph")) {
             var data = new Properties();
             read(fixtures.resolve(scenario + ".properties"), data);
             Position result = run(fixtures, scenario, 0, true);

@@ -11,6 +11,7 @@ import {
   ensureExperimentSlots,
   experimentProgress,
   findOrCreateExperiment,
+  iterateExperimentDiagnosticSlots,
   listExperiments,
   listExperimentsForDeck,
   listGauntletSlotJoins,
@@ -89,7 +90,7 @@ function seedProgressPack(handle: DatabaseHandle): void {
   });
 }
 
-function seedExperiment(handle: DatabaseHandle): string {
+function seedExperiment(handle: DatabaseHandle, target = 8): string {
   const pack = registerBenchmarkPack(handle.db, {
     id: 'pack-progress',
     name: 'Progress pack',
@@ -126,7 +127,7 @@ function seedExperiment(handle: DatabaseHandle): string {
     collectionMode: 'exploratory',
     now: NOW,
     experimentKey: 'progress-key',
-    targetGamesPerArchetype: 8,
+    targetGamesPerArchetype: target,
   });
   ensureExperimentSlots(handle.db, experiment, listBenchmarkScenarios(handle.db, pack.id), NOW);
   return experiment.id;
@@ -617,6 +618,30 @@ describe('deck-scoped experiment reads', () => {
       handle.sqlite.close();
     }
   });
+});
+
+it('retains all resolved telemetry across page boundaries but not outside the requested prefix', () => {
+  const handle = openDatabase(':memory:');
+  try {
+    seedMinimalArchive(handle);
+    const experimentId = seedExperiment(handle, 270);
+    const slots = gauntletExperimentSlots;
+    handle.db
+      .update(slots)
+      .set({ state: 'resolved', turns: 7, message: sql`'trace-' || ${slots.slotIndex}` })
+      .where(and(eq(slots.experimentId, experimentId), sql`${slots.slotIndex} != 5`))
+      .run();
+
+    const observations = Array.from(iterateExperimentDiagnosticSlots(handle.db, experimentId, 265));
+    expect(observations.map(({ message }) => message)).toEqual(
+      Array.from({ length: 265 }, (_, index) => index)
+        .filter((index) => index !== 5)
+        .map((index) => `trace-${index}`),
+    );
+    expect(observations.find(({ message }) => message === 'trace-264')?.turns).toBe(7);
+  } finally {
+    handle.sqlite.close();
+  }
 });
 
 describe('slot join provenance', () => {

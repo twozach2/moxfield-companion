@@ -1,10 +1,9 @@
 #!/bin/sh
 # Focal Forge pilot qualification runner (single qualification entry).
 #
-# Engine pin: Forge 2.0.17-SNAPSHOT-12.27, build stamp 2026-12-27 18:13:59.
-# The previous 12.17 pin (build 2026-12-17 18:13:41) is retained as history in
-# docs/adr/0008 and docs/gauntlet-phase0-findings.md; old runtime lanes must
-# not pool into the 12.27 candidate.
+# Engine pin: Forge 2.0.17-SNAPSHOT-12.28, build stamp 2026-12-28 18:15:08.
+# Earlier pins are historical in ADR-0008; results from different engine
+# builds must not be pooled.
 #
 # Fixture suites (default, stock-first, recast) emit machine-readable results:
 # one PILOT_SUITE_RESULT line on stdout and, when FORGE_PILOT_RESULTS points at
@@ -41,9 +40,9 @@
 set -eu
 
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
-pin_label='2.0.17-SNAPSHOT-12.27'
-build_stamp='2026-12-27 18:13:59'
-launcher_freeze_date='2026-12-27T18:14:00Z'
+pin_label='2.0.17-SNAPSHOT-12.28'
+build_stamp='2026-12-28 18:15:08'
+launcher_freeze_date='2026-12-28T18:15:10Z'
 suite_watchdog_seconds=240
 
 if [ "$#" -eq 0 ] || { [ "$#" -eq 2 ] && [ "$1" = "--fixtures" ] && { [ "$2" = "stock-first" ] || [ "$2" = "recast" ]; }; }; then
@@ -290,6 +289,8 @@ expected_for() {
       'mana-discount-counter-cast') printf '%s' 'unexpected mana-loop trace:; unexpected draws:; unexpected eliminated seats:; did not skip the protected opponent:' ;;
       'mana-counter-irrelevant-reducer') printf '%s' 'unexpected mana-loop trace:; unexpected draws:; unexpected eliminated seats:; did not skip the protected opponent:' ;;
       'mana-activation-irrelevant-tax') printf '%s' 'unexpected mana-loop trace:; unexpected draws:; unexpected eliminated seats:; did not skip the protected opponent:' ;;
+      'mana-counter-thorn') printf '%s' 'unexpected mana-loop trace:; unexpected eliminated seats:' ;;
+      'mana-counter-flat-tax') printf '%s' 'unexpected mana-loop trace:; unexpected eliminated seats:' ;;
       'mana-counter-cast-taxed') printf '%s' 'unexpected mana-loop trace:; unexpected draws:; unexpected eliminated seats:; did not skip the protected opponent:' ;;
       'mana-counter-untap-unpayable') printf '%s' 'unexpected mana-loop trace:; unexpected draws:; unexpected eliminated seats:; did not skip the protected opponent:' ;;
       'starting-toph') printf '%s' 'unexpected mana-loop trace:; unexpected draws:; unexpected eliminated seats:; did not skip the protected opponent:' ;;
@@ -443,6 +444,8 @@ expected_for() {
       'mana-counter-funded-pod') printf '%s' 'score the native win using existing counters even with the producer tapped:' ;;
       'mana-counter-full-life-pod') printf '%s' 'must fund all three 40-life opponents in one X cast and resolve every shot:' ;;
       'mana-counter-low-yield-pod') printf '%s' 'must fund all three 40-life opponents in one X cast and resolve every shot:' ;;
+      'mana-counter-bloom-freed-pod') printf '%s' 'attach Freed from the Real to Bloom Tender, fund a Ballista pod win, and stop if the aura is removed during untap' ;;
+      'mana-counter-bloom-pemmin-pod') printf '%s' 'attach Pemmin'\''s Aura to Bloom Tender, fund a Ballista pod win, and stop if the aura is removed during untap' ;;
       'coordinator-mana-tutor-chain') printf '%s' 'two different legal tutors must find engine and payoff in the same main phase:' ;;
       'coordinator-recast-tutor-chain') printf '%s' 'two different legal tutors must assemble recast and resolve its native payoff:' ;;
       'persist-damage-full-pod') printf '%s' 'the persist route must finish a full-life pod in one turn, not stop after one elimination:' ;;
@@ -548,6 +551,8 @@ terminal_for() { # $1 = fixture name -> "yes" only for assertion-backed pod-win 
       'mana-counter-funded-pod') terminal=yes ;;
       'mana-counter-full-life-pod') terminal=yes ;;
       'mana-counter-low-yield-pod') terminal=yes ;;
+      'mana-counter-bloom-freed-pod') terminal=yes ;;
+      'mana-counter-bloom-pemmin-pod') terminal=yes ;;
       'coordinator-mana-tutor-chain') terminal=yes ;;
       'coordinator-recast-tutor-chain') terminal=yes ;;
       'persist-damage-full-pod') terminal=yes ;;
@@ -647,6 +652,8 @@ mana-discount-not-land
 mana-discount-counter-cast
 mana-counter-irrelevant-reducer
 mana-activation-irrelevant-tax
+mana-counter-thorn
+mana-counter-flat-tax
 mana-counter-cast-taxed
 mana-counter-untap-unpayable
 starting-toph
@@ -800,6 +807,8 @@ coordinator-recover-payoff-blocked
 mana-counter-funded-pod
 mana-counter-full-life-pod
 mana-counter-low-yield-pod
+mana-counter-bloom-freed-pod
+mana-counter-bloom-pemmin-pod
 coordinator-mana-tutor-chain
 coordinator-recast-tutor-chain
 persist-damage-full-pod
