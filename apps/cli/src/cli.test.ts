@@ -483,9 +483,9 @@ describe('companion CLI (end-to-end, in-process)', () => {
           rulesetVerified: boolean | null;
           catalogVersionId: string | null;
         };
-        expect(report.rulesetStatus).toBe('draft');
+        expect(report.rulesetStatus).toBe('reviewed');
         expect(report.rulesetId).toBe('commander-2026-12-14');
-        expect(report.rulesetVerified).toBe(false);
+        expect(report.rulesetVerified).toBe(true);
         expect(report.catalogVersionId).not.toBeNull();
       } finally {
         vi.unstubAllEnvs();
@@ -514,7 +514,6 @@ describe('companion CLI (end-to-end, in-process)', () => {
           'sunfall-vanguard',
           '--ruleset',
           'commander-2026-12-14',
-          '--allow-draft',
           '--json',
         ]);
         // The deck contains a functional duplicate, so the verdict is a
@@ -542,21 +541,16 @@ describe('companion CLI (end-to-end, in-process)', () => {
         expect(deck.numericBracketFit.bracket).toBe(4); // targetBracket from the manifest
         expect(deck.numericBracketFit.outcome).toBe('pass');
         expect(deck.declaredBracket).toBe(4);
-        // R03 + the official draft status are surfaced, not hidden.
-        expect(report.rulesetStatus).toBe('draft');
-        expect(report.warnings.some((w) => w.includes('not verified'))).toBe(true);
+        expect(report.rulesetStatus).toBe('reviewed');
 
-        // The human output names the violation and the MDFC note.
         const human = await run(dbPath, [
           'audit',
           '--deck',
           'sunfall-vanguard',
           '--ruleset',
           'commander-2026-12-14',
-          '--allow-draft',
         ]);
         expect(human.out).toContain('appears 2 times; singleton format allows 1');
-        expect(human.out).toContain('not verified');
       } finally {
         vi.unstubAllEnvs();
       }
@@ -582,7 +576,6 @@ describe('companion CLI (end-to-end, in-process)', () => {
           '--all',
           '--ruleset',
           'commander-2026-12-14',
-          '--allow-draft',
           '--json',
         ]);
         expect(auditRun.exitCode).toBe(3); // at least one failing deck
@@ -612,7 +605,7 @@ describe('companion CLI (end-to-end, in-process)', () => {
       vi.stubEnv('RULESETS_DIR', path.join(REPO_ROOT, 'rulesets'));
       try {
         await run(dbPath, ['import', '--manifest', path.join(FIXTURE_DIR, 'manifest.json')]);
-        const draft = await run(dbPath, ['audit', '--all', '--ruleset', 'commander-2026-12-14']);
+        const draft = await run(dbPath, ['audit', '--all', '--ruleset', 'commander-2026-02-09']);
         expect(draft.exitCode).toBe(2);
         expect(draft.err).toContain('awaiting human review');
 
@@ -620,12 +613,7 @@ describe('companion CLI (end-to-end, in-process)', () => {
         expect(unknown.exitCode).toBe(2);
         expect(unknown.err).toContain('not found');
 
-        const missingTarget = await run(dbPath, [
-          'audit',
-          '--ruleset',
-          'commander-2026-12-14',
-          '--allow-draft',
-        ]);
+        const missingTarget = await run(dbPath, ['audit', '--ruleset', 'commander-2026-12-14']);
         expect(missingTarget.exitCode).toBe(2);
         expect(missingTarget.err).toContain('--all or --deck');
       } finally {

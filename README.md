@@ -18,7 +18,7 @@ JSON snapshot. It never writes to Moxfield.
 | Milestone                                               | State                                                  |
 | ------------------------------------------------------- | ------------------------------------------------------ |
 | M1 — workspace, importer, revisions, CLI, export        | **done**                                               |
-| M2 — Scryfall catalog, rulesets, legality/bracket audit | **done** (rulesets are drafts pending human review)    |
+| M2 — Scryfall catalog, rulesets, legality/bracket audit | **done** (current ruleset reviewed)                    |
 | M3 — approved Moxfield sync                             | skeleton ready, live use blocked on written permission |
 | M5 — MCP read tools                                     | after M3                                               |
 
@@ -100,11 +100,11 @@ node apps/cli/dist/index.js catalog import \
   --printings ~/Downloads/default-cards-20261217220159.json
 node apps/cli/dist/index.js catalog status
 
-# 9. Audit decks against the reviewed dated ruleset. The shipped rulesets are
-#    drafts, so audits need --allow-draft until a human review is recorded.
-node apps/cli/dist/index.js audit --all --ruleset commander-2026-12-14 --allow-draft
+# 9. Audit decks against the reviewed dated ruleset. The historical February
+#    ruleset remains a draft and requires --allow-draft.
+node apps/cli/dist/index.js audit --all --ruleset commander-2026-12-14
 node apps/cli/dist/index.js audit --deck sunfall-vanguard --ruleset commander-2026-12-14 \
-  --bracket 4 --allow-draft --json
+  --bracket 4 --json
 ```
 
 Importing the same manifest twice is idempotent: revisions are deduplicated

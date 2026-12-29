@@ -58,7 +58,7 @@ describe('ruleset semantic validation (PLAN.md §10.1)', () => {
   });
 
   it('draft rulesets are not verified for audit output', () => {
-    const ruleset = loadRuleset('commander-2026-12-14');
+    const ruleset = loadRuleset('commander-2026-02-09');
     expect(ruleset.status).toBe('draft');
     expect(ruleset.manualReviewRequired).toBe(true);
     expect(isVerifiedRuleset(ruleset)).toBe(false);
@@ -80,7 +80,7 @@ describe('ruleset semantic validation (PLAN.md §10.1)', () => {
     } as unknown as RulesetFile;
     expect(codes(overlapRuleset)).toContain('game_changer_and_banned');
 
-    const reviewedNoReviewer = { ...base, status: 'reviewed' } as unknown as RulesetFile;
+    const reviewedNoReviewer = { ...base, status: 'reviewed', reviewer: null } as const;
     expect(codes(reviewedNoReviewer)).toContain('missing_reviewer');
 
     const reviewed = {
