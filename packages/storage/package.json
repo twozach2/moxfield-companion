@@ -17,8 +17,8 @@
   "dependencies": {
     "@moxfield-companion/contracts": "workspace:*",
     "@moxfield-companion/domain": "workspace:*",
-    "better-sqlite3": "^12.4.0",
-    "drizzle-orm": "^0.45.2"
+    "better-sqlite3": "^13.2.0",
+    "drizzle-orm": "^0.45.4"
   },
   "devDependencies": {
     "@types/better-sqlite3": "^7.6.13",
