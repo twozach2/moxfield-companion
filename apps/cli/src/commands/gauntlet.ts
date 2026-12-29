@@ -1,37 +1,41 @@
-import fs from 'node:fs';
 import path from 'node:path';
 import type { Command } from 'commander';
 import { providerBlocked, invalidInput } from '@moxfield-companion/domain';
 import type {
   GauntletBenchmarkReport,
-  GauntletEvidenceReport,
+  GauntletStatusDetailReport,
+  GauntletStatusListReport,
   GauntletOutcome,
-  GauntletPackManifest,
   GauntletPacksListReport,
   GauntletDoctorReport,
   GauntletPackSummary,
   GauntletStandingsReport,
 } from '@moxfield-companion/contracts';
-import { gauntletPackManifestSchema } from '@moxfield-companion/contracts';
+import {
+  GAUNTLET_STANDINGS_REPORT_VERSION,
+  GAUNTLET_STATUS_LIST_REPORT_VERSION,
+  GAUNTLET_STATUS_REPORT_VERSION,
+} from '@moxfield-companion/contracts';
 import { computeGauntletExperimentKey, nextSeatCycleCount } from '@moxfield-companion/domain';
 import {
   ForgeFocalAdapter,
   ForgeSimAdapter,
   loadGauntletDeck,
-  packManifestDigest,
   runBenchmark,
   runExperimentWorker,
   SIMULATION_ADAPTER_VERSION,
 } from '@moxfield-companion/simulation';
 import {
   closeDatabase,
+  deriveEffectiveGauntletEvidence,
+  effectiveCollectionMode,
   openDatabase,
+  openDatabaseReadOnly,
   catalogStatus,
   countPilotMismatchedExperiments,
   ensureExperimentSlots,
   findOrCreateExperiment,
   getBenchmarkPack,
-  getDeckMetadata,
   getExperiment,
   experimentProgress,
   listBenchmarkPacks,
@@ -45,65 +49,30 @@ import {
   setExperimentStatus,
   setExperimentTarget,
 } from '@moxfield-companion/storage';
-import type { DatabaseHandle, DeckRow } from '@moxfield-companion/storage';
-import { computeDeckEvidence, computeStandings } from '@moxfield-companion/analysis';
+import type { DatabaseHandle } from '@moxfield-companion/storage';
+import { computeStandings } from '@moxfield-companion/analysis';
 import { loadConfig } from '../config.js';
 import { diagnostic, print, printJson, runCommand } from '../io.js';
+import { listPackManifests, readPackManifest } from '../packManifest.js';
+import { evaluateDeckEligibility } from '../deckEligibility.js';
+import {
+  buildPodContext,
+  evaluateDeckCollectionAdmission,
+  loadAdmissionInputs,
+  loadRequestedPilotRecipes,
+  pilotRecipesRefusal,
+  resolveRequestedRuntimeIdentities,
+} from '../runAdmission.js';
 import { loadRuleset } from '../rulesets.js';
 import { estimateDeckBracket } from '@moxfield-companion/analysis';
 import { auditDeckRow, type DeckAuditOutcome } from './audit.js';
 import { registerGauntletCompare } from './gauntletCompare.js';
+import { registerGauntletEvidence } from './gauntletEvidence.js';
+import { registerGauntletPreview } from './gauntletPreview.js';
+import { registerGauntletProposals } from './gauntletProposals.js';
+import { registerGauntletReadiness } from './gauntletReadiness.js';
+import { formatCoverageLines, verifiedExperimentPlan } from './gauntletCoverage.js';
 import { resolveDeckRow } from '@moxfield-companion/sync';
-
-/** Read and validate one pack manifest file; returns parse errors as text. */
-function readPackManifest(
-  filePath: string,
-): { manifest: GauntletPackManifest; digest: string } | { error: string } {
-  let raw: string;
-  try {
-    raw = fs.readFileSync(filePath, 'utf8');
-  } catch (error) {
-    return { error: `cannot read manifest ${(error as Error).message}` };
-  }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch (error) {
-    return { error: `manifest is not valid JSON: ${(error as Error).message}` };
-  }
-  const check = gauntletPackManifestSchema.safeParse(parsed);
-  if (!check.success) {
-    return {
-      error: `manifest fails schema: ${check.error.issues.map((i) => i.path.join('.')).join(', ') || check.error.message}`,
-    };
-  }
-  return { manifest: check.data, digest: packManifestDigest(raw) };
-}
-
-function listPackManifests(
-  packsDir: string,
-): Array<
-  { file: string; manifest: GauntletPackManifest; digest: string } | { file: string; error: string }
-> {
-  const results: Array<
-    | { file: string; manifest: GauntletPackManifest; digest: string }
-    | { file: string; error: string }
-  > = [];
-  let entries: string[] = [];
-  if (fs.existsSync(packsDir)) {
-    entries = fs.readdirSync(packsDir).filter((name) => name.endsWith('.json'));
-  }
-  for (const name of entries) {
-    const filePath = path.join(packsDir, name);
-    const outcome = readPackManifest(filePath);
-    if ('error' in outcome) {
-      results.push({ file: filePath, error: outcome.error });
-    } else {
-      results.push({ file: filePath, ...outcome });
-    }
-  }
-  return results;
-}
 
 function formatGauntletDoctorReport(report: GauntletDoctorReport): string {
   const lines: string[] = [
@@ -507,20 +476,49 @@ function registerGauntletBenchmark(program: Command, gauntlet: Command): void {
 function registerGauntletStandings(program: Command, gauntlet: Command): void {
   gauntlet
     .command('standings')
-    .description('Per-deck W/L/D across all recorded trials, split by evidence class and pack')
+    .description(
+      'Per-deck focal W/L/D plus opponent-seat appearances across all recorded trials, partitioned by full producing-cohort provenance',
+    )
     .option('--json', 'machine-readable report on stdout', false)
     .action((options) =>
       runCommand(() => {
         const opts = options as { json: boolean };
         const config = loadConfig(program.opts<{ db?: string }>().db);
-        const handle = openDatabase(config.databasePath);
+        // Genuine read-only open: no creation, journal change, migration or
+        // classification backfill; legacy labels derive nonmutatively.
+        const handle = openDatabaseReadOnly(config.databasePath);
         try {
           // Union both evidence streams: benchmark-CLI trials (gauntlet_runs/
           // gauntlet_trials) and worker-recorded experiment slots. Each row
           // carries its own compatibility key and evidence class so the
           // aggregation never merges incompatible evidence.
           const rows = [
-            ...listGauntletTrialJoins(handle.db),
+            ...listGauntletTrialJoins(handle.db).map((row) => ({
+              packId: row.packId,
+              focalDeckId: row.focalDeckId,
+              seatsJson: row.seatsJson,
+              outcome: row.outcome,
+              focalOutcome: row.focalOutcome,
+              focalSeat: row.focalSeat,
+              scheduleVersion: row.scheduleVersion,
+              endReason: row.endReason,
+              experimentKey: row.experimentKey,
+              effective: deriveEffectiveGauntletEvidence({
+                scheduleVersion: row.scheduleVersion,
+                qualityFlags: row.qualityFlags,
+                evidenceClass: row.evidenceClass,
+                experimentKey: row.experimentKey,
+                outcome: row.outcome,
+                durationMs: row.durationMs,
+              }),
+              focalRevisionId: row.focalRevisionId,
+              focalFunctionalHash: row.focalFunctionalHash,
+              engineBuild: row.engineBuild,
+              adapterVersion: null,
+              pilotProfile: null,
+              pilotMc: null,
+              winnerSeat: row.winnerSeat,
+            })),
             ...listGauntletSlotJoins(handle.db).map((slot) => ({
               packId: slot.packId,
               focalDeckId: slot.focalDeckId,
@@ -529,9 +527,22 @@ function registerGauntletStandings(program: Command, gauntlet: Command): void {
               focalOutcome: slot.focalOutcome,
               focalSeat: slot.focalSeat,
               scheduleVersion: slot.scheduleVersion,
-              qualityFlags: slot.qualityFlags,
-              evidenceClass: slot.evidenceClass,
+              endReason: slot.endReason,
               experimentKey: slot.experimentKey,
+              effective: deriveEffectiveGauntletEvidence({
+                scheduleVersion: slot.scheduleVersion,
+                qualityFlags: slot.qualityFlags,
+                evidenceClass: slot.evidenceClass,
+                experimentKey: slot.experimentKey,
+                outcome: slot.outcome,
+                durationMs: slot.durationMs,
+              }),
+              focalRevisionId: slot.focalRevisionId,
+              focalFunctionalHash: slot.focalFunctionalHash,
+              engineBuild: slot.engineBuild,
+              adapterVersion: slot.adapterVersion,
+              pilotProfile: slot.pilotProfile,
+              pilotMc: slot.pilotMc,
               winnerSeat: slot.winnerSeat,
             })),
           ].filter((row) => row.focalDeckId !== null);
@@ -547,15 +558,24 @@ function registerGauntletStandings(program: Command, gauntlet: Command): void {
               focalOutcome: (row.focalOutcome ?? null) as GauntletOutcome | null,
               focalSeat: row.focalSeat,
               scheduleVersion: row.scheduleVersion,
+              endReason: row.endReason,
+              qualityFlags: row.effective.qualityFlags,
               compatibilityKey: row.experimentKey,
-              evidenceClass: row.evidenceClass,
+              evidenceClass: row.effective.evidenceClass,
+              focalRevisionId: row.focalRevisionId,
+              focalFunctionalHash: row.focalFunctionalHash,
+              engineBuild: row.engineBuild,
+              adapterVersion: row.adapterVersion,
+              pilotProfile: row.pilotProfile,
+              pilotMc: row.pilotMc,
             })),
           ).map((standing) => ({
             ...standing,
             deckName: names.get(standing.deckId) ?? standing.deckId,
           }));
-          // A deck with more than one partition under the same pack carries
-          // incompatible evidence; tag each row so readers never sum them.
+          // A deck with more than one provenance partition under the same
+          // pack carries incompatible evidence; tag each row so readers
+          // never sum them.
           const partitionsPerDeck = new Map<string, number>();
           for (const standing of standings) {
             const key = `${standing.packId}\u0000${standing.deckId}`;
@@ -564,17 +584,20 @@ function registerGauntletStandings(program: Command, gauntlet: Command): void {
           const legacyTrials = rows.filter((row) => row.scheduleVersion === null).length;
           const certifiedTrials = rows.length - legacyTrials;
           const suspectTrials = rows.filter((row) =>
-            (row.qualityFlags ?? '').includes('suspect_engine_clock'),
+            (row.effective.qualityFlags ?? '').includes('suspect_engine_clock'),
           ).length;
           const report: GauntletStandingsReport = {
-            schemaVersion: 1,
+            schemaVersion: GAUNTLET_STANDINGS_REPORT_VERSION,
             command: 'gauntlet-standings',
             ok: true,
             standings,
             warnings: [],
+            legacyTrials,
+            certifiedTrials,
+            suspectTrials,
           };
           if (opts.json) {
-            printJson({ ...report, legacyTrials, certifiedTrials, suspectTrials });
+            printJson(report);
           } else {
             const lines: string[] = [
               `Decks with recorded evidence: ${standings.length}`,
@@ -586,6 +609,13 @@ function registerGauntletStandings(program: Command, gauntlet: Command): void {
                 '  NOTE: all evidence below is historical pilot data — unbalanced seat',
                 '  rotation (focal pinned to seat 1) and pre-classification clock handling.',
                 '  Treat rankings as screening signals, not certified measurements.',
+              );
+            }
+            if (standings.some((standing) => standing.opponent.games > 0)) {
+              lines.push(
+                '  NOTE: provenance labels (class · key · tested revision · runtime · pilot era)',
+                '  identify the producing focal cohort that played each game. An opponent',
+                "  deck's appearances never carry its own revision as a tested identity.",
               );
             }
             let currentPack = '';
@@ -600,9 +630,9 @@ function registerGauntletStandings(program: Command, gauntlet: Command): void {
                   ? '  —'
                   : `${((tally.wins / resolved) * 100).toFixed(0)}% of ${resolved}`;
               };
-              // A deck with more than one partition under the same pack
-              // carries incompatible evidence; tag each row so readers
-              // never sum across them.
+              // A deck with more than one provenance partition under the
+              // same pack carries incompatible evidence; tag each row so
+              // readers never sum across them.
               const split =
                 (partitionsPerDeck.get(`${standing.packId}\u0000${standing.deckId}`) ?? 0) > 1;
               const tag = split
@@ -610,13 +640,18 @@ function registerGauntletStandings(program: Command, gauntlet: Command): void {
                     standing.compatibilityKey === null
                       ? ''
                       : ` · key …${standing.compatibilityKey.slice(-6)}`
+                  }${
+                    standing.focalRevisionId === null
+                      ? ''
+                      : ` · tested rev ${standing.focalRevisionId.slice(0, 8)}`
                   }]`
                 : '';
               lines.push(
                 `  ${standing.deckName}${tag}\n` +
                   `    as focal:    ${standing.focal.wins}W/${standing.focal.losses}L/${standing.focal.draws}D` +
                   ` (${rate(standing.focal)}) · ${standing.focal.timeouts} timeouts · ${standing.focal.errors} errors\n` +
-                  `    as opponent: ${standing.opponent.wins}W/${standing.opponent.losses}L/${standing.opponent.draws}D` +
+                  `    as opponent (appearances, not focal games): ` +
+                  `${standing.opponent.wins}W/${standing.opponent.losses}L/${standing.opponent.draws}D` +
                   ` (${rate(standing.opponent)})`,
               );
             }
@@ -628,261 +663,6 @@ function registerGauntletStandings(program: Command, gauntlet: Command): void {
         }
       }),
     );
-}
-
-function registerGauntletEvidence(program: Command, gauntlet: Command): void {
-  gauntlet
-    .command('evidence')
-    .description(
-      "One deck's evidence: tallies by evidence class and compatibility key, matchup outcomes, remaining work",
-    )
-    .argument('<deck-id>', 'deck id, "import:<localKey>", or local key')
-    .option('--json', 'machine-readable report on stdout', false)
-    .action((deckIdArg, options) =>
-      runCommand(() => {
-        const opts = options as { json: boolean };
-        const deckIdArgTyped = (deckIdArg ?? '') as string;
-        const config = loadConfig(program.opts<{ db?: string }>().db);
-        const handle = openDatabase(config.databasePath);
-        try {
-          const deck = resolveDeckRow(handle, deckIdArgTyped);
-          if (deck == null) {
-            throw invalidInput(`deck not found: ${deckIdArgTyped}`);
-          }
-          const names = new Map(listDecks(handle.db).map((row) => [row.id, row.name]));
-          const trials = [
-            ...listGauntletTrialJoins(handle.db),
-            ...listGauntletSlotJoins(handle.db).map((slot) => ({
-              packId: slot.packId,
-              focalDeckId: slot.focalDeckId,
-              seatsJson: slot.seatsJson,
-              outcome: slot.outcome,
-              focalOutcome: slot.focalOutcome,
-              focalSeat: slot.focalSeat,
-              scheduleVersion: slot.scheduleVersion,
-              qualityFlags: slot.qualityFlags,
-              evidenceClass: slot.evidenceClass,
-              experimentKey: slot.experimentKey,
-              winnerSeat: slot.winnerSeat,
-            })),
-          ].filter((row) => row.focalDeckId === deck.id);
-          const evidence = computeDeckEvidence(
-            deck.id,
-            trials.map((row) => {
-              const seats = JSON.parse(row.seatsJson) as Array<{ deckId: string }>;
-              const focalSeat = row.focalSeat ?? seats.findIndex((s) => s.deckId === deck.id) + 1;
-              return {
-                outcome: row.outcome as GauntletOutcome,
-                opponentDeckIds: seats
-                  .filter((seat) => seat.deckId !== deck.id)
-                  .map((seat) => seat.deckId),
-                focalOutcome: (row.focalOutcome ?? null) as GauntletOutcome | null,
-                focalSeat,
-                winnerSeat: row.winnerSeat,
-                seats,
-                compatibilityKey: row.experimentKey,
-                evidenceClass: row.evidenceClass,
-              };
-            }),
-            listExperiments(handle.db)
-              .filter((experiment) => experiment.focalDeckId === deck.id)
-              .map((experiment) => {
-                const progress = experimentProgress(handle.db, experiment.id);
-                return {
-                  experimentId: experiment.id,
-                  experimentKey: experiment.experimentKey,
-                  status: experiment.status,
-                  priority: experiment.priority,
-                  targetGamesPerArchetype: experiment.targetGamesPerArchetype,
-                  packId: experiment.packId,
-                  engineBuild: experiment.engineBuild,
-                  seatPolicy: experiment.seatPolicy,
-                  timeLimitPerGameMs: experiment.timeLimitPerGameMs,
-                  adapterVersion: experiment.adapterVersion,
-                  rulesProfile: JSON.parse(experiment.rulesProfileJson) as Record<string, unknown>,
-                  slotsPending: progress?.slots.pending ?? 0,
-                  slotsLeased: progress?.slots.leased ?? 0,
-                  slotsResolved: progress?.slots.resolved ?? 0,
-                  slotsFailed: progress?.slots.failed ?? 0,
-                };
-              }),
-          );
-          const warnings: string[] = [];
-          if (evidence.tallies.some((tally) => tally.evidenceClass === 'historical_pilot')) {
-            warnings.push(
-              'includes legacy-pilot evidence (seat-unbalanced rotation, pre-classification clock handling); certified and legacy tallies are reported separately and must not be summed',
-            );
-          }
-          const report: GauntletEvidenceReport = {
-            schemaVersion: 1,
-            command: 'gauntlet-evidence',
-            ok: true,
-            deckId: deck.id,
-            deckName: deck.name,
-            tallies: evidence.tallies,
-            matchups: evidence.matchups.map((matchup) => ({
-              ...matchup,
-              opponentDeckName: names.get(matchup.opponentDeckId) ?? matchup.opponentDeckId,
-            })),
-            experiments: evidence.experiments,
-            warnings,
-          };
-          if (opts.json) {
-            printJson(report);
-            return 0;
-          }
-          const lines: string[] = [`Evidence for ${deck.name} (${deck.id.slice(0, 8)})`];
-          for (const tally of evidence.tallies) {
-            const resolved = tally.wins + tally.losses + tally.draws;
-            const rate = resolved === 0 ? '—' : `${((tally.wins / resolved) * 100).toFixed(0)}%`;
-            lines.push(
-              `  [${tally.evidenceClass ?? 'legacy'}${
-                tally.compatibilityKey === null ? '' : ` · key …${tally.compatibilityKey.slice(-6)}`
-              }] ${tally.wins}W/${tally.losses}L/${tally.draws}D (${rate} of ${String(resolved)})` +
-                ` · ${String(tally.timeouts)} timeouts · ${String(tally.errors)} errors`,
-            );
-          }
-          if (evidence.matchups.length > 0) {
-            lines.push('  matchups (focal perspective, per class partition):');
-            for (const matchup of evidence.matchups) {
-              lines.push(
-                `    vs ${names.get(matchup.opponentDeckId) ?? matchup.opponentDeckId}` +
-                  ` [${matchup.evidenceClass ?? 'legacy'}]: ` +
-                  `${String(matchup.wins)}W/${String(matchup.losses)}L/${String(matchup.draws)}D` +
-                  ` · ${String(matchup.timeouts)} timeouts`,
-              );
-            }
-          }
-          if (evidence.experiments.length > 0) {
-            lines.push('  durable experiments:');
-            for (const experiment of evidence.experiments) {
-              lines.push(
-                `    ${experiment.experimentId.slice(0, 8)} [${experiment.status}] p${String(experiment.priority)}` +
-                  ` pack ${experiment.packId} target ${String(experiment.targetGamesPerArchetype)}/arch — ` +
-                  `${String(experiment.slotsResolved)} resolved, ${String(experiment.slotsPending)} pending, ` +
-                  `${String(experiment.slotsLeased)} leased, ${String(experiment.slotsFailed)} failed\n` +
-                  `      engine ${experiment.engineBuild} · seats ${experiment.seatPolicy}` +
-                  ` · rules ${experiment.rulesetId} (${experiment.rulesetStatus})` +
-                  ` · adapter ${experiment.adapterVersion} · time limit ${String(experiment.timeLimitPerGameMs ?? 0)}ms`,
-              );
-            }
-          }
-          for (const warning of warnings) lines.push(`  NOTE: ${warning}`);
-          print(lines.join('\n'));
-          return 0;
-        } finally {
-          closeDatabase(handle);
-        }
-      }),
-    );
-}
-
-/** Label marking a deck as benchmark instrumentation rather than a subject. */
-const BENCHMARK_REFERENCE_LABEL = 'benchmark-reference';
-
-interface DeckEligibilityDecision {
-  deckId: string;
-  deckName: string;
-  ok: boolean;
-  /** Why the deck was excluded (audit, bracket, lifecycle, or label). */
-  reason: string | null;
-}
-
-/**
- * Shared eligibility preflight for collection enqueue: ruleset audit (fail
- * closed), bracket-label gate (hard mismatch refuses; unlabeled decks warn
- * and run on their numeric estimate), lifecycle and benchmark-
- * instrumentation exclusions. Mirrors the cycle driver's ledger semantics
- * so enqueued collections refuse exactly what it refuses.
- */
-function evaluateDeckEligibility(
-  handle: DatabaseHandle,
-  deckRow: DeckRow,
-  loaded: ReturnType<typeof loadRuleset>,
-  packBracket: number | null,
-  options: { allowDraft: boolean; allowBracketMismatch: boolean; packId: string },
-): DeckEligibilityDecision {
-  const refuse = (reason: string): DeckEligibilityDecision => ({
-    deckId: deckRow.id,
-    deckName: deckRow.name,
-    ok: false,
-    reason,
-  });
-  if (deckRow.status !== 'active') {
-    return refuse(`deck status is "${deckRow.status}", not active`);
-  }
-  const metadata = getDeckMetadata(handle.db, deckRow.id);
-  const labels = JSON.parse(metadata?.labelsJson ?? '[]') as string[];
-  if (labels.includes(BENCHMARK_REFERENCE_LABEL)) {
-    return refuse('deck is benchmark instrumentation (labeled benchmark-reference), not a subject');
-  }
-  const catalogVersion = catalogStatus(handle.db).activeVersion?.id ?? null;
-  const audit: DeckAuditOutcome = auditDeckRow(handle, deckRow, loaded, null, catalogVersion);
-  if (audit.report === null) {
-    return refuse(`deck cannot be audited: ${audit.skippedReason}`);
-  }
-  if (!audit.report.ok) {
-    const report = audit.report;
-    const findings: string[] = [];
-    if (report.deckSize.outcome !== 'pass') {
-      findings.push(
-        `deck-size ${report.deckSize.outcome} (${report.deckSize.count}/${report.deckSize.expected} cards)`,
-      );
-    }
-    if (report.singletonViolations.length > 0) {
-      findings.push(`${String(report.singletonViolations.length)} singleton violation(s)`);
-    }
-    if (report.banViolations.length > 0) {
-      findings.push(`${String(report.banViolations.length)} ban violation(s)`);
-    }
-    if (report.formatLegality !== 'pass') {
-      findings.push(`legality ${report.formatLegality}`);
-    }
-    if (report.companionIssue !== null) {
-      findings.push(`companion: ${report.companionIssue.message}`);
-    }
-    if (report.colorIdentity.violations.length > 0) {
-      findings.push(
-        `${String(report.colorIdentity.violations.length)} color-identity violation(s)`,
-      );
-    }
-    const detail = findings.length > 0 ? ` (${findings.join('; ')})` : '';
-    return refuse(
-      `deck fails its ruleset audit${detail}; fix the deck or pass --allow-draft deliberately`,
-    );
-  }
-  const mismatches: string[] = [];
-  const label = audit.report.declaredBracket;
-  if (label !== null && packBracket !== null && label !== packBracket) {
-    mismatches.push(
-      `deck is labeled bracket ${label} but pack "${options.packId}" is bracket ${packBracket}`,
-    );
-  }
-  if (label === null) {
-    if (audit.auditedDeck === null) {
-      mismatches.push('deck bracket could not be evaluated');
-    } else {
-      const estimate = estimateDeckBracket(audit.auditedDeck, loaded.ruleset);
-      if (estimate.bracket === null) {
-        mismatches.push(
-          'deck bracket could not be estimated (numeric audit incomplete); label the deck with `companion deck label --target-bracket`',
-        );
-      } else if (packBracket !== null && estimate.bracket !== packBracket) {
-        diagnostic(
-          `warning: deck "${deckRow.name}" estimates bracket ${estimate.bracket} against pack bracket ${packBracket} ` +
-            `(${estimate.reasons.join('; ')}); results may be skewed — label the deck with ` +
-            '`companion deck label --target-bracket` if this is wrong',
-        );
-      }
-    }
-  }
-  if (mismatches.length > 0 && !options.allowBracketMismatch) {
-    return refuse(
-      `deck does not match the benchmark bracket: ${mismatches.join('; ')}; ` +
-        'pass --allow-bracket-mismatch to run it anyway',
-    );
-  }
-  return { deckId: deckRow.id, deckName: deckRow.name, ok: true, reason: null };
 }
 
 function registerGauntletExperimentCommands(program: Command, gauntlet: Command): void {
@@ -933,18 +713,29 @@ function registerGauntletExperimentCommands(program: Command, gauntlet: Command)
     gauntlet
       .command('enqueue')
       .description(
-        'Create or extend durable experiments (slot ledger; the worker pool executes them)',
+        'Create or extend durable experiments (slot ledger; the worker pool executes them).\n' +
+          'Explicit collection mode: qualified admission runs the readiness/preflight gates and\n' +
+          'refuses before any work commits; exploratory enqueues visibly preliminary work that is\n' +
+          'never qualification evidence',
       )
       .option('--all', 'enqueue every eligible personal deck in the archive', false)
       .option('--deck <id>', 'enqueue one deck (deck id, "import:<localKey>", or local key)')
       .requiredOption('--pack <packId>', 'benchmark pack id (manifest in the packs directory)')
       .requiredOption('--games <n>', 'target games per archetype (allocation; extendable later)')
+      .requiredOption(
+        '--mode <mode>',
+        "explicit collection mode: 'qualified' (readiness/preflight gates) or 'exploratory' (visibly preliminary)",
+      )
       .option(
         '--allow-bracket-mismatch',
-        'enqueue decks whose label mismatches the pack bracket',
+        'enqueue decks whose label mismatches the pack bracket (exploratory only)',
         false,
       )
-      .option('--allow-draft', 'accept a draft-ruleset audit for eligibility', false)
+      .option(
+        '--allow-draft',
+        'accept a draft-ruleset audit for eligibility (exploratory only)',
+        false,
+      )
       .option('--json', 'machine-readable report on stdout', false),
   ).action((options) =>
     runCommand(() => {
@@ -953,10 +744,20 @@ function registerGauntletExperimentCommands(program: Command, gauntlet: Command)
         deck?: string;
         pack: string;
         games: string;
+        mode: string;
         allowBracketMismatch: boolean;
         allowDraft: boolean;
         json: boolean;
       };
+      const mode = opts.mode;
+      if (mode !== 'qualified' && mode !== 'exploratory') {
+        throw invalidInput(`--mode must be "qualified" or "exploratory", got "${opts.mode}"`);
+      }
+      if (mode === 'qualified' && (opts.allowDraft || opts.allowBracketMismatch)) {
+        throw invalidInput(
+          '--allow-draft/--allow-bracket-mismatch are exploratory fences; a qualified collection requires verified legality and a matching bracket',
+        );
+      }
       if (!opts.all && opts.deck === undefined) {
         throw invalidInput('enqueue needs --all or --deck <id>');
       }
@@ -997,16 +798,132 @@ function registerGauntletExperimentCommands(program: Command, gauntlet: Command)
           `pack "${opts.pack}" uses legacy seat policy "${manifestOutcome.manifest.seatPolicy}"; enqueue needs a trial-balanced-24-v2 pack`,
         );
       }
-      const handle = openDatabase(config.databasePath);
-      try {
-        const loaded = loadRuleset(config.rulesetsDir, config.rulesetId);
-        if (!loaded.verified && !opts.allowDraft) {
+      const loaded = loadRuleset(config.rulesetsDir, config.rulesetId);
+      // Custom-binding syntax is validated before ANY handle is opened, in
+      // both modes: a garbage recipe TSV must refuse at enqueue time, never
+      // materialize work whose rejection waits for Java worker startup
+      // (QUAL-SCR-014).
+      const requestedRecipes = loadRequestedPilotRecipes(
+        (opts.focalArm as 'stock' | 'custom' | undefined) ?? null,
+        opts.focalRecipes ?? null,
+      );
+      if (mode === 'qualified') {
+        if (!loaded.verified) {
           throw invalidInput(
-            `ruleset "${loaded.ruleset.id}" is a ${loaded.ruleset.status} ruleset awaiting human review; pass --allow-draft to proceed anyway`,
+            `qualified collection requires a verified ruleset; "${loaded.ruleset.id}" is a ${loaded.ruleset.status} ruleset awaiting human review`,
           );
         }
-        const { adapter, focal: focalAdapter } = configureAdapter(config, opts);
-        const binding = focalAdapter?.focalExecution;
+        // Qualified admission runs entirely on the genuine read-only
+        // boundary: eligibility, exact-revision readiness, the actual pod
+        // and the requested runtime/binding identities are all checked
+        // BEFORE any write handle is opened, so a refused request commits
+        // no pack registration, experiment or slot.
+        const readOnly = openDatabaseReadOnly(config.databasePath);
+        let admissionSummaries: string[] = [];
+        try {
+          const focalArm = opts.focalArm as 'stock' | 'custom' | undefined;
+          // One identity resolution for the whole invocation: the requested
+          // install's actual bytes are bound before any deck is evaluated
+          // and before any write handle is opened, so a refusal commits
+          // nothing and no fresh ledger identity can repair the fence.
+          const requested = resolveRequestedRuntimeIdentities({
+            forgeHome: config.gauntlet.forgeHome || undefined,
+            forgeJar: config.gauntlet.forgeJar || undefined,
+            focalArm: focalArm ?? null,
+            launcherJar: opts.focalLauncher ?? null,
+            recipesDigest: requestedRecipes?.digest ?? null,
+            bindQualifiedIdentities: true,
+          });
+          const deckNames = new Map(listDecks(readOnly.db).map((deck) => [deck.id, deck.name]));
+          const pod = buildPodContext(readOnly, manifestOutcome.manifest, deckNames);
+          const inputs = loadAdmissionInputs(
+            config.gauntlet.reviewsDir,
+            config.gauntlet.readinessEvidencePath,
+          );
+          const candidateRows = opts.all
+            ? listDecks(readOnly.db).filter((deck) => deck.currentRevisionId !== null)
+            : [resolveDeckRow(readOnly, opts.deck ?? '')].filter(
+                (row): row is NonNullable<typeof row> => row !== null,
+              );
+          if (candidateRows.length === 0) {
+            throw invalidInput(`deck not found: ${opts.deck ?? '(no candidates)'}`);
+          }
+          const refusals: string[] = [];
+          for (const deckRow of candidateRows) {
+            const evaluated = evaluateDeckCollectionAdmission(readOnly, deckRow, pod, inputs, {
+              mode: 'qualified',
+              loaded,
+              manifest: manifestOutcome.manifest,
+              packDigest: manifestOutcome.digest,
+              allowDraft: false,
+              allowBracketMismatch: false,
+              focalArm: focalArm ?? null,
+              requestedLauncherSha256: requested.launcherSha256,
+              requestedRecipesDigest: requested.recipesDigest,
+              requestedEngineJarSha256: requested.engineJarSha256,
+              requestedResourcesDigest: requested.resourcesDigest,
+              requestedAdapterVersion: requested.adapterVersion,
+              requestedEngineBuildMatchesPin: requested.engineBuildMatchesPin,
+            });
+            admissionSummaries = [
+              ...admissionSummaries,
+              `${deckRow.name}: ${evaluated.admission.admitted ? 'admitted' : 'refused'} ` +
+                `(readiness ${evaluated.readiness.status}, pod-resolved ${evaluated.admission.effectiveStatus})`,
+            ];
+            if (!evaluated.eligibility.ok) {
+              refusals.push(`${deckRow.name}: ${evaluated.eligibility.reason ?? 'ineligible'}`);
+            }
+            if (!evaluated.admission.admitted) {
+              for (const blocker of evaluated.admission.blockers) {
+                refusals.push(`${deckRow.name}: [${blocker.code}] ${blocker.detail}`);
+              }
+            }
+            // Focal applicability of the requested custom binding, checked
+            // on the read-only open like every other qualified gate: a
+            // focal-unmatched TSV refuses here instead of materializing
+            // slots the Java worker would reject at startup.
+            if (requestedRecipes !== null) {
+              const focalDeck = loadGauntletDeck(readOnly.db, deckRow.id);
+              const refusal = pilotRecipesRefusal(requestedRecipes, focalDeck);
+              if (refusal !== null) {
+                refusals.push(`${deckRow.name}: ${refusal}`);
+              }
+            }
+          }
+          for (const warning of pod.snapshotWarnings) {
+            refusals.push(warning);
+          }
+          if (refusals.length > 0) {
+            throw invalidInput(
+              `qualified collection refused before any work committed (${String(refusals.length)} gate failure(s); no pack, experiment or slot was written):\n` +
+                refusals.map((refusal) => `  - ${refusal}`).join('\n'),
+            );
+          }
+        } finally {
+          closeDatabase(readOnly);
+        }
+        if (!opts.json) {
+          for (const summary of admissionSummaries) {
+            print(`  admission: ${summary}`);
+          }
+        }
+      } else if (!loaded.verified && !opts.allowDraft) {
+        throw invalidInput(
+          `ruleset "${loaded.ruleset.id}" is a ${loaded.ruleset.status} ruleset awaiting human review; pass --allow-draft to proceed anyway`,
+        );
+      }
+      const { adapter, focal: focalAdapter } = configureAdapter(config, opts);
+      const binding = focalAdapter?.focalExecution;
+      if (
+        requestedRecipes !== null &&
+        binding?.pilotProfile !== `focal:custom:${requestedRecipes.digest}`
+      ) {
+        throw invalidInput(
+          'the focal recipe file changed after validation; retry with a stable file',
+        );
+      }
+      const handle = openDatabase(config.databasePath);
+      try {
         const adapterVersion = binding?.adapterVersion ?? SIMULATION_ADAPTER_VERSION;
         const pilotProfile = binding?.pilotProfile ?? (config.gauntlet.aiProfile || 'default');
         const candidates = opts.all
@@ -1016,6 +933,20 @@ function registerGauntletExperimentCommands(program: Command, gauntlet: Command)
             );
         if (candidates.length === 0) {
           throw invalidInput(`deck not found: ${opts.deck ?? '(no candidates)'}`);
+        }
+        // Exploratory enqueues get the same pre-write custom-binding check:
+        // the refusal lands before any pack/experiment/slot write, so no
+        // slots exist whose rejection waits for Java worker startup.
+        if (requestedRecipes !== null) {
+          for (const deckRow of candidates) {
+            const focalDeck = loadGauntletDeck(handle.db, deckRow.id);
+            const refusal = pilotRecipesRefusal(requestedRecipes, focalDeck);
+            if (refusal !== null) {
+              throw invalidInput(
+                `custom focal collection refused before any work committed (${deckRow.name}: ${refusal})`,
+              );
+            }
+          }
         }
         registerBenchmarkPack(handle.db, {
           id: manifestOutcome.manifest.packId,
@@ -1056,6 +987,9 @@ function registerGauntletExperimentCommands(program: Command, gauntlet: Command)
               packId: opts.pack,
             },
           );
+          for (const warning of decision.warnings) {
+            diagnostic(warning);
+          }
           if (!decision.ok) {
             skipped.push({ deckId: deckRow.id, name: deckRow.name, reason: decision.reason });
             continue;
@@ -1072,9 +1006,14 @@ function registerGauntletExperimentCommands(program: Command, gauntlet: Command)
             adapterVersion,
             pilotProfile,
             pilotMonteCarlo: config.gauntlet.aiMonteCarlo,
-            ...(binding === undefined
-              ? {}
-              : { focalIdentity: { deckId: focal.deckId, revisionId: focal.revisionId } }),
+            collectionMode: mode,
+            // Qualified collections freeze the exact owned subject even on
+            // the default arm: a same-hash deck must never extend another
+            // frozen experiment (QUAL-SCR-016). Focal launcher eras keep
+            // their v4-era subject binding; exploratory keys are unchanged.
+            ...(mode === 'qualified' || binding !== undefined
+              ? { focalIdentity: { deckId: focal.deckId, revisionId: focal.revisionId } }
+              : {}),
           });
           const { experiment, created } = findOrCreateExperiment(handle.db, {
             packId: manifestOutcome.manifest.packId,
@@ -1090,6 +1029,7 @@ function registerGauntletExperimentCommands(program: Command, gauntlet: Command)
             adapterVersion,
             pilotProfile,
             pilotMc: config.gauntlet.aiMonteCarlo,
+            collectionMode: mode,
             experimentKey,
             targetGamesPerArchetype: targetGames,
             now,
@@ -1109,6 +1049,10 @@ function registerGauntletExperimentCommands(program: Command, gauntlet: Command)
           command: 'gauntlet-enqueue',
           ok: true,
           packId: manifestOutcome.manifest.packId,
+          // The explicit collection mode travels with the request, the
+          // experiment key and the persisted row: exploratory work can
+          // never be silently relabeled qualified.
+          mode,
           targetGamesPerArchetype: targetGames,
           enqueued,
           skipped,
@@ -1117,7 +1061,8 @@ function registerGauntletExperimentCommands(program: Command, gauntlet: Command)
           printJson(summary);
         } else {
           const lines = [
-            `Pack ${summary.packId}: target ${String(targetGames)} games/archetype`,
+            `Pack ${summary.packId}: target ${String(targetGames)} games/archetype · mode ${mode}` +
+              (mode === 'exploratory' ? ' (preliminary; never qualification evidence)' : ''),
             ...enqueued.map(
               (row) =>
                 `  ✓ ${String(row.deckName)} — experiment ${String(row.experimentId).slice(0, 8)} ` +
@@ -1261,7 +1206,9 @@ function registerGauntletExperimentCommands(program: Command, gauntlet: Command)
 
   gauntlet
     .command('status')
-    .description('Experiment progress: slot ledger counts, seat coverage, throughput, ETA')
+    .description(
+      'Experiment progress: verified planned-versus-natural coverage, materialized ledger counts, focal-perspective outcomes, throughput, ETA',
+    )
     .argument('[experiment-id]', 'experiment id (omit for a list of all experiments)')
     .option('--json', 'machine-readable report on stdout', false)
     .action((experimentIdArg, options) =>
@@ -1269,7 +1216,9 @@ function registerGauntletExperimentCommands(program: Command, gauntlet: Command)
         const opts = options as { json: boolean };
         const experimentId = (experimentIdArg ?? '') as string;
         const config = loadConfig(program.opts<{ db?: string }>().db);
-        const handle = openDatabase(config.databasePath);
+        // Genuine read-only open: no creation, journal change, migration or
+        // classification backfill.
+        const handle = openDatabaseReadOnly(config.databasePath);
         try {
           if (experimentId === undefined || experimentId === '') {
             const experiments = listExperiments(handle.db);
@@ -1281,6 +1230,7 @@ function registerGauntletExperimentCommands(program: Command, gauntlet: Command)
                 deckName: names.get(experiment.focalDeckId ?? '') ?? experiment.focalDeckId,
                 packId: experiment.packId,
                 status: experiment.status,
+                collectionMode: effectiveCollectionMode(experiment.collectionMode),
                 priority: experiment.priority,
                 target: experiment.targetGamesPerArchetype,
                 resolved: progress?.slots.resolved ?? 0,
@@ -1289,18 +1239,21 @@ function registerGauntletExperimentCommands(program: Command, gauntlet: Command)
               };
             });
             if (opts.json) {
-              printJson({
-                schemaVersion: 1,
+              const report: GauntletStatusListReport = {
+                schemaVersion: GAUNTLET_STATUS_LIST_REPORT_VERSION,
                 command: 'gauntlet-status',
                 ok: true,
                 experiments: rows,
-              });
+                warnings: [],
+              };
+              printJson(report);
             } else {
               print(
                 rows
                   .map(
                     (row) =>
-                      `${row.experimentId.slice(0, 8)} ${String(row.deckName)} [${row.status}] p${String(row.priority)} — ` +
+                      `${row.experimentId.slice(0, 8)} ${String(row.deckName)} [${row.status}] ` +
+                      `mode:${row.collectionMode} p${String(row.priority)} — ` +
                       `${String(row.resolved)}/${String(row.target)} resolved/archetype ` +
                       `(+${String(row.pending)} pending, ${String(row.failed)} failed)`,
                   )
@@ -1313,18 +1266,24 @@ function registerGauntletExperimentCommands(program: Command, gauntlet: Command)
           if (progress === null) {
             throw invalidInput(`experiment not found: ${experimentId}`);
           }
-          const scenarioCount = Math.max(
-            1,
-            Math.round(
-              progress.slots.total / Math.max(1, progress.experiment.targetGamesPerArchetype),
-            ),
-          );
+          // Planned allocation comes from the persisted registered pack and
+          // scenario metadata, verified against the recorded digest/seat
+          // policy — never from rounding materialized rows over the target.
+          const plan = verifiedExperimentPlan(handle.db, progress.experiment);
+          const warnings: string[] = [];
+          if (plan.coverage === null) {
+            warnings.push(
+              `planned allocation unknown: ${plan.unknownReason ?? 'unverified'}; ` +
+                'the scenario count is not guessed from materialized rows',
+            );
+          }
           const etaHours =
             progress.resolvedLastHour > 0
               ? Math.round((progress.slots.pending / progress.resolvedLastHour) * 10) / 10
               : null;
-          const report = {
-            schemaVersion: 1,
+          const collectionMode = effectiveCollectionMode(progress.experiment.collectionMode);
+          const report: GauntletStatusDetailReport = {
+            schemaVersion: GAUNTLET_STATUS_REPORT_VERSION,
             command: 'gauntlet-status',
             ok: true,
             experimentId: progress.experiment.id,
@@ -1332,28 +1291,61 @@ function registerGauntletExperimentCommands(program: Command, gauntlet: Command)
             packId: progress.experiment.packId,
             experimentKey: progress.experiment.experimentKey,
             status: progress.experiment.status,
+            collectionMode,
             targetGamesPerArchetype: progress.experiment.targetGamesPerArchetype,
-            scenarios: scenarioCount,
+            scenarios: plan.scenarioCount,
             slots: progress.slots,
+            coverage: plan.coverage,
             outcomes: progress.outcomes,
             seatCoverage: progress.seatCoverage,
             resolvedLastHour: progress.resolvedLastHour,
             etaHours,
+            warnings,
           };
           if (opts.json) {
             printJson(report);
           } else {
-            print(
-              `experiment ${progress.experiment.id.slice(0, 8)} [${progress.experiment.status}]\n` +
-                `  slots: ${String(progress.slots.resolved)} resolved / ${String(progress.slots.total)} planned ` +
-                `(${String(progress.slots.pending)} pending, ${String(progress.slots.leased)} leased, ${String(progress.slots.failed)} failed)\n` +
-                `  outcomes: ${String(progress.outcomes.wins)}W/${String(progress.outcomes.losses)}L/${String(progress.outcomes.draws)}D` +
+            const lines = [
+              `experiment ${progress.experiment.id.slice(0, 8)} [${progress.experiment.status}]`,
+              `  collection mode: ${collectionMode}` +
+                (collectionMode === 'exploratory'
+                  ? ' — preliminary work; results are never qualification evidence'
+                  : collectionMode === 'qualified'
+                    ? ' — admitted under the readiness/preflight gates at enqueue'
+                    : collectionMode === 'ledger-era'
+                      ? ' — created before collection modes existed; ledger-era labels are history, not pilot qualification'
+                      : ' — recorded mode is unrecognized; treated as unknown, never as qualification'),
+            ];
+            if (plan.coverage === null || plan.scenarioCount === null) {
+              lines.push(
+                '  planned allocation: unknown — ' +
+                  (plan.unknownReason ?? 'unverified') +
+                  '; the scenario count is not guessed from materialized rows',
+              );
+            } else {
+              lines.push(
+                `  planned allocation: ${String(plan.coverage.totals.planned)} planned slots` +
+                  ` over ${String(plan.scenarioCount)} registered scenario(s),` +
+                  ' verified against the pack digest/seat policy',
+              );
+              lines.push(...formatCoverageLines(plan.coverage, '  '));
+            }
+            lines.push(
+              `  materialized ledger rows: ${String(progress.slots.total)}` +
+                ` (${String(progress.slots.resolved)} resolved, ${String(progress.slots.pending)} pending,` +
+                ` ${String(progress.slots.leased)} leased, ${String(progress.slots.failed)} failed)` +
+                ' — materialized rows are never called planned work',
+            );
+            lines.push(
+              `  outcomes (focal perspective): ${String(progress.outcomes.wins)}W/${String(progress.outcomes.losses)}L/${String(progress.outcomes.draws)}D` +
                 ` · ${String(progress.outcomes.timeouts)} timeouts · ${String(progress.outcomes.errors)} errors\n` +
                 `  throughput: ${String(progress.resolvedLastHour)} resolved/hour` +
                 (etaHours === null
                   ? ' (no recent throughput; ETA unknown)'
                   : ` · ETA ~${String(etaHours)}h`),
             );
+            for (const warning of report.warnings) lines.push(`  NOTE: ${warning}`);
+            print(lines.join('\n'));
           }
           return 0;
         } finally {
@@ -1501,6 +1493,9 @@ export function registerGauntlet(program: Command): void {
   registerGauntletBenchmark(program, gauntlet);
   registerGauntletStandings(program, gauntlet);
   registerGauntletEvidence(program, gauntlet);
+  registerGauntletPreview(program, gauntlet);
+  registerGauntletReadiness(program, gauntlet);
+  registerGauntletProposals(program, gauntlet);
   registerGauntletCompare(program, gauntlet);
   registerGauntletExperimentCommands(program, gauntlet);
 }

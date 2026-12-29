@@ -30,6 +30,19 @@ interface GauntletConfig {
   forgeJar: string;
   packsDir: string;
   runsDir: string;
+  /**
+   * Directory holding explicit local readiness review artifacts (JSON).
+   * Read-only input for `gauntlet readiness`; reviews are hand-authored —
+   * generated classifications or proposals never constitute review.
+   */
+  reviewsDir: string;
+  /**
+   * Path to the real Forge fixture-suite evidence artifact (the machine
+   * report scripts/test-forge-pilot.sh writes). Read-only input for
+   * `gauntlet readiness`; empty means no evidence is loaded, which keeps
+   * every reviewed qualification fixture-pending instead of assuming it.
+   */
+  readinessEvidencePath: string;
   gamesPerBatch: number;
   timeLimitPerGameMs: number;
   memoryMb: number;
@@ -60,7 +73,8 @@ interface GauntletConfig {
 
 /**
  * AI profiles shipped in res/ai on the pinned engine build
- * (2.0.17-SNAPSHOT-12.17). The engine loads profiles from that directory at
+ * (2.0.17-SNAPSHOT-12.27; the 12.17 pin this replaces is retained as history
+ * in ADR-0008). The engine loads profiles from that directory at
  * runtime; this list is the fail-closed validation surface for FORGE_AI_PROFILE.
  */
 const FORGE_AI_PROFILES = [
@@ -99,6 +113,8 @@ function resolveGauntletConfig(): GauntletConfig {
     forgeJar: (process.env.FORGE_JAR ?? '').trim(),
     packsDir: (process.env.GAUNTLET_PACKS_DIR ?? '').trim() || 'data/gauntlet/packs',
     runsDir: (process.env.GAUNTLET_RUNS_DIR ?? '').trim() || 'data/gauntlet/runs',
+    reviewsDir: (process.env.GAUNTLET_REVIEWS_DIR ?? '').trim() || 'data/gauntlet/reviews',
+    readinessEvidencePath: (process.env.GAUNTLET_READINESS_EVIDENCE ?? '').trim(),
     gamesPerBatch: envInt('GAUNTLET_GAMES_PER_BATCH', 50),
     timeLimitPerGameMs: envInt('GAUNTLET_TIME_LIMIT_PER_GAME_MS', 120_000),
     memoryMb: envInt('FORGE_MEMORY_MB', 4096),

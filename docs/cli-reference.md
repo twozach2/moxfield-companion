@@ -196,7 +196,7 @@ Options:
 
 ### `companion gauntlet standings`
 
-Per-deck W/L/D across all recorded trials, split by evidence class and pack
+Per-deck focal W/L/D plus opponent-seat appearances across all recorded trials, partitioned by full producing-cohort provenance
 
 Options:
 
@@ -204,10 +204,59 @@ Options:
 
 ### `companion gauntlet evidence`
 
-One deck's evidence: tallies by evidence class and compatibility key, matchup outcomes, remaining work
+One deck's evidence: provenance-partitioned focal tallies with natural rates, per-opponent seat exposures, and planned-versus-natural coverage of every durable experiment
 
 Options:
 
+- `--json` — machine-readable report on stdout
+
+### `companion gauntlet preview`
+
+Read-only preview of a planned collection: focal/opponent exact identities, pack,
+launcher/policy/recipe, plan lines, readiness blockers, mirror/bracket/pod assumptions,
+watchdog, allocation and measured-only estimates. Never enqueues or starts the engine
+
+Options:
+
+- `--deck <id>` — preview one deck (deck id, "import:<localKey>", or local key)
+- `--all` — preview every eligible deck in the archive
+- `--pack <packId>` — benchmark pack id (manifest in the packs directory)
+- `--games <n>` — requested games per archetype (allocation)
+- `--mode <mode>` — explicit collection mode the preview evaluates: 'qualified' or 'exploratory'
+- `--focal-arm <arm>` — preview the isolated focal launcher: stock or custom
+- `--focal-launcher <jar>` — compiled companion launcher jar (required with --focal-arm)
+- `--focal-recipes <tsv>` — frozen reviewed recipe file (custom arm only)
+- `--allow-bracket-mismatch` — evaluate eligibility with the bracket override (exploratory only)
+- `--allow-draft` — evaluate eligibility with the draft-ruleset override (exploratory only)
+- `--json` — machine-readable report on stdout
+
+### `companion gauntlet readiness`
+
+Read-only readiness for an exact deck revision or every deck: rich local candidates,
+explicit strategy/candidate review, real fixture evidence, identity staleness and pod
+conditions. Never starts the engine, contacts providers, enqueues, or reviews anything
+
+Options:
+
+- `--deck <id>` — deck id (or external id) to inspect; selects its current revision
+- `--revision <id>` — exact revision id to inspect (requires --deck; must own it)
+- `--all` — inspect every deck at its current revision (deterministic order)
+- `--json` — machine-readable report on stdout
+
+### `companion gauntlet proposals`
+
+Read-only inspectable binding proposals for an exact deck revision: deterministic
+feature-ID classification plus the one typed allowlisted mana-loop-to-funded-counter-
+damage family (existing Java/strict-TSV handlers). Output is proposed/unreviewed and
+never executable or qualified: no recipe is written, review is unchanged, no engine
+or provider starts, nothing is enqueued
+
+Options:
+
+- `--deck <id>` — deck id (or external id) to inspect; selects its current revision
+- `--revision <id>` — exact revision id to inspect (requires --deck; must own it)
+- `--all` — inspect every deck at its current revision (deterministic order)
+- `--variant <id>` — restrict the report to one candidate variant (requires --deck)
 - `--json` — machine-readable report on stdout
 
 ### `companion gauntlet compare`
@@ -221,7 +270,10 @@ Options:
 
 ### `companion gauntlet enqueue`
 
-Create or extend durable experiments (slot ledger; the worker pool executes them)
+Create or extend durable experiments (slot ledger; the worker pool executes them).
+Explicit collection mode: qualified admission runs the readiness/preflight gates and
+refuses before any work commits; exploratory enqueues visibly preliminary work that is
+never qualification evidence
 
 Options:
 
@@ -229,8 +281,9 @@ Options:
 - `--deck <id>` — enqueue one deck (deck id, "import:<localKey>", or local key)
 - `--pack <packId>` — benchmark pack id (manifest in the packs directory)
 - `--games <n>` — target games per archetype (allocation; extendable later)
-- `--allow-bracket-mismatch` — enqueue decks whose label mismatches the pack bracket
-- `--allow-draft` — accept a draft-ruleset audit for eligibility
+- `--mode <mode>` — explicit collection mode: 'qualified' (readiness/preflight gates) or 'exploratory' (visibly preliminary)
+- `--allow-bracket-mismatch` — enqueue decks whose label mismatches the pack bracket (exploratory only)
+- `--allow-draft` — accept a draft-ruleset audit for eligibility (exploratory only)
 - `--json` — machine-readable report on stdout
 - `--focal-arm <arm>` — use the isolated focal launcher: stock or custom
 - `--focal-launcher <jar>` — compiled companion launcher jar (required with --focal-arm)
@@ -253,7 +306,7 @@ Options:
 
 ### `companion gauntlet status`
 
-Experiment progress: slot ledger counts, seat coverage, throughput, ETA
+Experiment progress: verified planned-versus-natural coverage, materialized ledger counts, focal-perspective outcomes, throughput, ETA
 
 Options:
 

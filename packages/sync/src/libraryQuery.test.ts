@@ -14,11 +14,16 @@ import {
 } from './libraryQuery.js';
 
 const tempDirs: string[] = [];
+// File-based handles must be closed before scratch deletion: SQLite keeps the
+// database file locked on Windows until every handle is closed.
+const openFileHandles: DatabaseHandle[] = [];
 
 function makeDb(): DatabaseHandle {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mfc-ref-'));
   tempDirs.push(dir);
-  return openDatabase(path.join(dir, 'test.sqlite'));
+  const handle = openDatabase(path.join(dir, 'test.sqlite'));
+  openFileHandles.push(handle);
+  return handle;
 }
 
 /**
@@ -37,11 +42,15 @@ afterEach(() => {
   for (const handle of openMemoryHandles.splice(0)) {
     closeDatabase(handle);
   }
+  for (const handle of openFileHandles.splice(0)) {
+    closeDatabase(handle);
+  }
   for (const dir of tempDirs.splice(0)) {
     for (const suffix of ['', '-wal', '-shm']) {
       fs.rmSync(path.join(dir, 'test.sqlite' + suffix), { force: true });
     }
     fs.rmSync(dir, { recursive: true, force: true });
+    expect(fs.existsSync(dir)).toBe(false);
   }
 });
 

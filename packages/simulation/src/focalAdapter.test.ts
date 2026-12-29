@@ -1,4 +1,5 @@
 import type { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -22,7 +23,103 @@ const terminal = (patch: Record<string, unknown> = {}) =>
     ...patch,
   })}`;
 
+/** Stable digest over relative paths + file bytes of a directory tree. */
+function treeFingerprint(dir: string): string {
+  const entries: Array<[string, string]> = [];
+  const walk = (relative: string): void => {
+    for (const entry of fs.readdirSync(path.join(dir, relative), { withFileTypes: true })) {
+      const key = relative === '' ? entry.name : `${relative}/${entry.name}`;
+      if (entry.isDirectory()) walk(key);
+      else {
+        entries.push([
+          key,
+          createHash('sha256')
+            .update(fs.readFileSync(path.join(dir, key)))
+            .digest('hex'),
+        ]);
+      }
+    }
+  };
+  walk('');
+  return JSON.stringify(entries.sort(([a], [b]) => (a < b ? -1 : 1)));
+}
+
 describe('Forge focal launcher', () => {
+  it('survives a failure after link creation and preserves the frozen resource target identity', async () => {
+    vi.useFakeTimers();
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'companion-focal-test-'));
+    fs.mkdirSync(path.join(root, 'res', 'cardsfolder'), { recursive: true });
+    fs.mkdirSync(path.join(root, 'res', 'editions'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'res', 'cardsfolder', 'sample'), 'engine resource');
+    fs.writeFileSync(path.join(root, 'res', 'editions', 'sets.zip'), 'editions payload');
+    fs.writeFileSync(path.join(root, 'build.txt'), '2026-12-27 18:13:59\n');
+    fs.writeFileSync(
+      path.join(root, 'forge-gui-desktop-2.0.17-SNAPSHOT-jar-with-dependencies.jar'),
+      'engine',
+    );
+    const launcherJar = path.join(root, 'pilot.jar');
+    fs.writeFileSync(launcherJar, 'launcher');
+    const fingerprintBefore = treeFingerprint(path.join(root, 'res'));
+    let scratchCwd = '';
+    let runtimeRes = '';
+
+    const spawnFn = vi.fn(
+      (
+        _command: string,
+        _args: string[],
+        options: { cwd: string; env: Record<string, string> },
+      ) => {
+        // The scratch resource link exposes the complete frozen resources by
+        // the time the engine launches.
+        expect(
+          fs.readFileSync(path.join(options.cwd, 'res', 'cardsfolder', 'sample'), 'utf8'),
+        ).toBe('engine resource');
+        expect(fs.lstatSync(path.join(options.cwd, 'res')).isSymbolicLink()).toBe(true);
+        scratchCwd = options.cwd;
+        runtimeRes = fs.realpathSync(path.join(options.cwd, 'res'));
+        const child = Object.assign(new EventEmitter(), {
+          stdout: new PassThrough(),
+          stderr: new PassThrough(),
+          kill: vi.fn(() => true),
+        });
+        // Deterministic launch failure after the link was created.
+        queueMicrotask(() => child.emit('error', new Error('spawn failed')));
+        return child;
+      },
+    );
+    const adapter = new ForgeFocalAdapter({
+      forgeHome: root,
+      launcherJar,
+      arm: 'stock',
+      spawnFn: spawnFn as unknown as typeof spawn,
+    });
+    try {
+      adapter.prepare();
+      const request = {
+        deckDir: root,
+        deckFiles: ['a.dck', 'b.dck', 'c.dck', 'd.dck'],
+        format: 'Commander',
+        games: 1,
+        seed: 1,
+        timeoutMs: 1000,
+        timeLimitPerGameMs: 300,
+        focalSeat: 1,
+      };
+      await expect(adapter.runBatch(request)).rejects.toThrow(/spawn failed/);
+      // Cleanup removed the failed scratch directory and its owned link only.
+      expect(fs.existsSync(scratchCwd)).toBe(false);
+      // The frozen resource target survives the failed game byte-identical.
+      expect(treeFingerprint(runtimeRes)).toBe(fingerprintBefore);
+      expect(fs.readFileSync(path.join(runtimeRes, 'cardsfolder', 'sample'), 'utf8')).toBe(
+        'engine resource',
+      );
+    } finally {
+      adapter.dispose();
+      fs.rmSync(root, { recursive: true, force: true });
+      vi.useRealTimers();
+    }
+  });
+
   it('uses the actual winner seat even when the focal pilot loses', () => {
     expect(
       parseFocalResult(
@@ -471,7 +568,7 @@ describe('Forge focal launcher', () => {
     fs.mkdirSync(path.join(root, 'res', 'cardsfolder'), { recursive: true });
     fs.mkdirSync(path.join(root, 'res', 'editions'));
     fs.writeFileSync(path.join(root, 'res', 'cardsfolder', 'sample'), 'engine resource');
-    fs.writeFileSync(path.join(root, 'build.txt'), '2026-12-17 18:13:41\n');
+    fs.writeFileSync(path.join(root, 'build.txt'), '2026-12-27 18:13:59\n');
     fs.writeFileSync(
       path.join(root, 'forge-gui-desktop-2.0.17-SNAPSHOT-jar-with-dependencies.jar'),
       'engine',
@@ -491,6 +588,11 @@ describe('Forge focal launcher', () => {
         expect(args.filter((arg) => arg === '-c' || arg === '-S')).toEqual([]);
         expect(args.slice(-7, -4)).toEqual(['custom', '3', path.join(root, 'a.dck')]);
         expect(fs.readFileSync(args.at(-1)!, 'utf8')).toBe('original recipes');
+        // The scratch res link resolves to the frozen runtime resources.
+        expect(
+          fs.readFileSync(path.join(options.cwd, 'res', 'cardsfolder', 'sample'), 'utf8'),
+        ).toBe('engine resource');
+        expect(fs.lstatSync(path.join(options.cwd, 'res')).isSymbolicLink()).toBe(true);
         return Object.assign(child, {
           kill: vi.fn(() => {
             child.emit('close', null);
@@ -532,7 +634,11 @@ describe('Forge focal launcher', () => {
       for (const exit of ['success', 'failure', 'watchdog'] as const) {
         const result = adapter.runBatch(request);
         const call = spawnFn.mock.results.at(-1);
-        if (call?.type !== 'return') throw new Error('focal child was not started');
+        if (call?.type !== 'return') {
+          // Surface the batch failure here instead of as an unhandled rejection.
+          await result.catch(() => undefined);
+          throw new Error('focal child was not started');
+        }
         const child = call.value;
         child.stdout.write(`${terminal()}\n`);
         if (exit === 'watchdog') await vi.advanceTimersByTimeAsync(300);
@@ -542,6 +648,14 @@ describe('Forge focal launcher', () => {
         expect(batch.slotWatchdogExpired).toBe(exit === 'watchdog');
       }
       expect(new Set(spawned.map(({ cwd }) => cwd)).size).toBe(3);
+      // Scratch cleanup removed the per-game res links, not the frozen
+      // runtime resources they pointed at.
+      const firstArgs = spawned[0]?.args;
+      if (!firstArgs) throw new Error('focal child was not started');
+      const runtimeDir = path.dirname(
+        firstArgs[firstArgs.indexOf('-cp') + 1]!.split(path.delimiter)[0]!,
+      );
+      expect(fs.existsSync(path.join(runtimeDir, 'res', 'cardsfolder', 'sample'))).toBe(true);
       for (const { cwd, env } of spawned) {
         expect(env.HOME).toBe(path.join(cwd, 'home'));
         expect(Object.keys(env).sort()).toEqual([

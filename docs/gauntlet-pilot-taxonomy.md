@@ -1,10 +1,11 @@
 # Gauntlet Pilot — Combo Classification Taxonomy
 
-**Status:** Draft v1. Grounded in the handlers that exist today
-(`tools/forge-pilot/`, recipe TSVs in `data/gauntlet/`). No code yet.
-**Purpose:** Give every combo found in a deck a stable classification so
-the pilot can bind it to an executable strategy family — without
-hand-authoring a per-deck recipe bundle.
+**Status:** Implemented as `pilot-taxonomy-classifier-v2` (the deterministic
+multilabel feature-ID classifier and the one allowlisted binding family live
+in code; see §3.1 and §5.1 below). Draft v1 was the pre-code design and is
+retained below as history. **Purpose:** Give every combo found in a deck a
+stable classification so the pilot can bind it to an executable strategy family —
+without hand-authoring a per-deck recipe bundle.
 
 ## 1. Principles
 
@@ -83,14 +84,14 @@ stable `featureId`) plus `prerequisites`, `manaNeeded`, `templates`,
 and `required` cards. Mapping is a **curated, versioned table**:
 
 ```
-featureId  →  (L, P)         e.g. "Infinite Mana" → (L-MANA, P-MANA)
+featureId  →  labels          (refined; see §3.1)
 ```
 
 Rules:
 
 1. Key on `featureId`, never on outcome text alone (names drift).
-2. A variant may map to several `(L, P)` pairs; the binding step picks
-   the pair whose payoff the deck actually contains.
+2. A variant may map to several labels; the binding step picks the
+   labels whose roles the deck actually contains.
 3. `prerequisites` and `manaNeeded` are carried through unchanged and
    enforced at binding time. A mapping that ignores a prerequisite is
    a bug, not an optimization.
@@ -101,6 +102,37 @@ Rules:
    (`estimate-bracket`) verification is an opt-in import-time
    enrichment, cached locally, and is what upgrades template slots
    from `X-REVIEW` to bindable (§5).
+
+### 3.1 Implemented classifier (`pilot-taxonomy-classifier-v2`)
+
+The draft's per-feature `(L, P)` pair mapping is refined by the shipped
+deterministic classifier
+(`packages/analysis/src/comboClassification.ts`, table in
+`packages/contracts/src/gauntletBinding.ts`):
+
+- **Keyed on the stable numeric `featureId`, never on prose.** Renaming an
+  outcome's display text cannot change its classification, and an unknown
+  ID carrying familiar prose stays unclassified.
+- **Multilabel.** One feature ID can carry several labels across kinds
+  (`loop`, `payoff`, `resource`, `outcome`); a variant's label set is the
+  sorted union over its features. Unknown feature IDs are retained with
+  their original display names as `unclassifiedFeatures`.
+- **Outcomes are not mechanisms.** The draft's example
+  `"Infinite Mana" → (L-MANA, P-MANA)` is superseded: `Infinite Mana`
+  (feature 12 in the repo's synthetic convention) maps to the outcome
+  `O-INFINITE-MANA` and the resource `R-MANA` only. An outcome/resource
+  label never proves a mechanism, a payoff, legality or review — the loop
+  label attaches only through the binder's separately validated roles.
+- **Versioned and explicit.** Every classification output stamps
+  `taxonomyVersion`; the table change from the draft bumped the shared
+  `GAUNTLET_PILOT_TAXONOMY_VERSION` from `pilot-taxonomy-draft-v1` to
+  `pilot-taxonomy-classifier-v2`, so readiness reviews recorded under the
+  draft are stale rather than silently reused. Extending the table is a
+  reviewed change; nothing is downloaded to extend it, and the shipped
+  seed covers the repo's documented synthetic feature IDs only.
+
+The classifier is exposed through the read-only `gauntlet proposals`
+surface together with the binding family below.
 
 ## 4. From classification to a pilot line
 
@@ -145,6 +177,49 @@ family fixture on the pinned Forge build before it may appear in a
 custom-arm recipe file. The recipe row keeps its origin
 (`spellbook:<id>` / `local:<id>`) and the family fixture digest, so a
 screen result is traceable to the exact evidence that admitted it.
+
+### 5.1 Implemented binding family (`mana-loop-counter-damage`)
+
+The first allowlisted family is implemented
+(`packages/analysis/src/comboBinding.ts`, definition in
+`packages/contracts/src/gauntletBinding.ts`) and exposed read-only via
+`gauntlet proposals`:
+
+- **One representation, two supported combinations.** The family's role
+  schema mirrors the existing strict TSV `ManaLoopRecipe` rows
+  (`producer`, `untapper`, `payoff`, ≤4 optional `supports`) consumed by
+  the existing Java `CounterDamagePayoff`; no Java is generated and there
+  is no universal graph interpreter. The two supported combinations are
+  Basalt Monolith (producer + self-untapper) with Kinnan, Bonder Prodigy
+  (support) into Walking Ballista, and Faeburrow Elder (producer) with
+  Freed from the Real (aura untapper) into Walking Ballista.
+- **Reviewed role registry.** Only Oracle-ID-resolved deck pieces whose
+  canonical names are in the registry may fill a role; role facts come
+  from the pinned engine's own card data ({C}-only Basalt production, the
+  `{3}` self-untap, Freed's `{U}` activation, Elder's
+  colors-among-controlled-permanents production, Ballista's generic-only
+  funding).
+- **Legal placement.** Engine roles must be mainboard permanents; supports
+  may also sit in the command zone. Quantities must cover the variant's
+  requirement and the registry floor.
+- **Funding.** The bound loop must be able to pay its own activations and
+  the payoff's cost class; Elder-funded colored untaps are recorded as
+  board-dependent rather than asserted.
+- **Inspectable proposals only.** Output is always
+  `status: 'proposed'`, `executable: false`, `reviewed: false`; proposals
+  carry identity, roles/zones/quantities/resources, prerequisites verbatim
+  and the real fixture references for their shape (or an explicit
+  `pending` evidence state). They never write an admitted recipe, never
+  change review, and never start a game.
+
+Named rejection/review reasons: `ambiguous-template` and
+`unverified-prerequisite` (explicit review); `wrong-zone`,
+`disallowed-commander-zone`, `violated-commander-requirement`,
+`missing-engine`, `missing-payoff`, `missing-support`, `missing-piece`,
+`insufficient-quantity`, `restricted-mana-unfundable`,
+`unresolved-identity`, `unallowlisted-piece`, `unallowlisted-family`,
+`conflicting-binding`, `unsupported-handler-shape` (rejection);
+`not-in-family` for candidates with no registry overlap.
 
 ## 7. Known gaps (from the alternate-line review)
 
@@ -194,10 +269,18 @@ Interpretation, in order of importance:
 
 ## 9. Versioning
 
-- `TAXONOMY_VERSION` lives with the classification table. Changing a
-  feature mapping or adding a loop/payoff class bumps it; generated
-  bindings record the version they were generated under.
+- `TAXONOMY_VERSION` (`GAUNTLET_PILOT_TAXONOMY_VERSION` in
+  `packages/contracts/src/version.ts`) lives with the classification
+  table. Changing a feature mapping or adding a loop/payoff class bumps
+  it; generated classifications and proposals record the version they
+  were produced under. The implemented table moved the version from
+  `pilot-taxonomy-draft-v1` (pre-code draft, retained above as history)
+  to `pilot-taxonomy-classifier-v2`; reviews recorded under the draft
+  become stale rather than silently reused.
 - Handler changes are separate: a family handler bump invalidates
-  only that family's evidence, not the whole taxonomy.
+  only that family's evidence, not the whole taxonomy. The binding
+  family additionally records its own allowlist version
+  (`GAUNTLET_BINDING_FAMILY_ALLOWLIST_VERSION`) for role-registry
+  changes.
 - Historical screen results are never reclassified silently; they
   stay bound to the taxonomy version that produced them.

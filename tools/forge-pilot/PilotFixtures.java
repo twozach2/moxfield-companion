@@ -22,6 +22,7 @@ import forge.game.player.RegisteredPlayer;
 import forge.game.zone.ZoneType;
 import forge.gui.GuiBase;
 import forge.model.FModel;
+import forge.util.MyRandom;
 import forge.util.ThreadUtil;
 
 import java.nio.file.Files;
@@ -33,6 +34,7 @@ import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 
 import static companion.forgepilot.ComboPilot.Kind.NAME_CARD;
@@ -48,6 +50,8 @@ import static companion.forgepilot.PainterGrindstoneLine.GRINDSTONE;
 /** Fixed Commander positions run with the pinned engine's regular priority loop. */
 public final class PilotFixtures {
     private static final int POD_SIZE = 4;
+    /** Fixed harness RNG seed: reproducible fixtures, unchanged assertions. */
+    private static final long FIXTURE_RANDOM_SEED = 20261227L;
     private static final ComboPlan ORACLE_PLAN = OracleConsultationPilot.PLAN;
     private static final ComboPlan PAINTER_PLAN = PainterGrindstoneLine.PLAN;
     private static final List<ComboPilot.Decision> ORACLE_WIN = List.of(
@@ -80,8 +84,30 @@ public final class PilotFixtures {
             });
             done.get(45, TimeUnit.SECONDS);
         } catch (Exception | AssertionError failure) {
-            failure.printStackTrace(System.err);
-            System.exit(1);
+            Throwable reported = failure;
+            if (failure instanceof ExecutionException wrapped && wrapped.getCause() != null) {
+                // done.get wraps the game-thread outcome; classify by the cause.
+                reported = wrapped.getCause();
+            }
+            if (reported instanceof AssertionError) {
+                // Explicit assertion-abort evidence: the runner labels a
+                // fixture failed only when this marker is on the captured
+                // stderr, so a JVM/startup exit 1 that never reached this
+                // handler (unresolvable main class, unrecognized option,
+                // pre-main linkage failure, VM crash) can never masquerade
+                // as a pilot assertion failure.
+                System.err.println("PILOT_ASSERTION_ABORT " + reported.getClass().getName()
+                        + (reported.getMessage() == null ? "" : ": " + reported.getMessage()));
+            } else {
+                // Initialization/resource-I/O/internal-deadline aborts are
+                // infrastructure, never pilot assertion failures: the runner
+                // maps exit 3 to blocked and keeps unexecuted fixtures
+                // unverified. AssertionError (require()) stays exit 1.
+                System.err.println("PILOT_INFRASTRUCTURE_ABORT " + reported.getClass().getName()
+                        + (reported.getMessage() == null ? "" : ": " + reported.getMessage()));
+            }
+            reported.printStackTrace(System.err);
+            System.exit(reported instanceof AssertionError ? 1 : 3);
         }
         System.exit(0);
     }
@@ -2174,6 +2200,13 @@ public final class PilotFixtures {
     private static Game newGame(int focalSeat, List<ComboPilot.Registration> plans, List<ManaLoopRecipe> recipes,
                                 List<ComboPilot.Decision> trace, PilotProgress progress, boolean ringInDeck,
                                 boolean stockFirst) {
+        // Fixture positions are injected, not rolled; pin the game-thread RNG so
+        // the harness is reproducible. Forge never reseeds its thread-local
+        // MyRandom, so unseeded runs start from different stream offsets and
+        // stock-AI tiebreaks can flip between otherwise identical runs. Fixed
+        // positions and every assertion are unchanged. Shuffled --game runs do
+        // not go through this harness and keep real shuffling.
+        MyRandom.setRandom(new java.util.Random(FIXTURE_RANDOM_SEED));
         GameRules rules = new GameRules(GameType.Commander);
         rules.setAppliedVariants(Set.of(GameType.Commander));
         List<RegisteredPlayer> registered = new ArrayList<>();

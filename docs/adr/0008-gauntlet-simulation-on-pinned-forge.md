@@ -61,6 +61,24 @@ Date: 2026-12-17 · Status: accepted (Phase 1) · Plan: [GAUNTLET-PLAN.md](../..
 > (see docs/gauntlet-phase0-findings.md); 36/37 synced decks are now fully
 > supported (only Big Butts/Baldin remains unimplemented).
 
+> **Amendment (2026-12-28, qualification milestone):** the pinned engine
+> moved from `2.0.17-SNAPSHOT-12.17` (sha-256 `614a6923…149ae4`, build.txt
+> `2026-12-17 18:13:41`) to the verified dated snapshot
+> `2.0.17-SNAPSHOT-12.27` (sha-256
+> `f7f9ad60e89ede2d8ec2edf1866fbed418dae2297c6173ba4b10021d8f69ac3a`,
+> build.txt `2026-12-27 18:13:59`, jar name unchanged). The 12.17 pin and
+> its Phase 0 evidence above remain the historical record for that build;
+> nothing in them is reinterpreted. The migration was explicit: the
+> launcher/adapter build-stamp checks, the qualification runner
+> (`scripts/test-forge-pilot.sh`), and the documented `FORGE_HOME` paths all
+> pin `2026-12-27 18:13:59` and fail closed on any other engine. All three
+> real fixture groups (default 281/281, stock-first 16/16, recast 64/64)
+> passed on the new candidate with a freshly frozen launcher, and the
+> initialized-headless startup inspection re-confirmed offline/no-telemetry
+> behavior (0 TCP connections across 27 samples, empty isolated home,
+> no engine-clock flag). Until a future amendment says otherwise, the
+> 12.27 candidate is the only engine the gauntlet may run.
+
 ## Context
 
 The companion records deck snapshots and audits them, but says nothing about

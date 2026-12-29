@@ -22,6 +22,27 @@ export interface LoadedManifest {
   entries: ResolvedManifestEntry[];
 }
 
+/**
+ * Require a resolved real path to stay beneath the manifest directory.
+ *
+ * This is the symlink-security boundary: on hosts that can create file
+ * symlinks, an escaping link resolves here and is rejected; the deterministic
+ * boundary tests and the available-native escape integrations both exercise
+ * exactly this comparison. Exported for those tests.
+ */
+export function assertResolvesInsideDir(
+  real: string,
+  dirPrefix: string,
+  label: string,
+  relativeFile: string,
+): void {
+  if (!real.startsWith(dirPrefix)) {
+    throw invalidInput(
+      `${label}: file "${relativeFile}" resolves outside the manifest directory (symlink escape rejected)`,
+    );
+  }
+}
+
 function resolveSafeFile(
   dir: string,
   relativeFile: string,
@@ -35,12 +56,7 @@ function resolveSafeFile(
   if (!fs.existsSync(absolute)) {
     throw invalidInput(`${label}: deck file not found: ${relativeFile}`);
   }
-  const real = fs.realpathSync(absolute);
-  if (!real.startsWith(dirPrefix)) {
-    throw invalidInput(
-      `${label}: file "${relativeFile}" resolves outside the manifest directory (symlink escape rejected)`,
-    );
-  }
+  assertResolvesInsideDir(fs.realpathSync(absolute), dirPrefix, label, relativeFile);
   return { absolutePath: absolute, relativePath: path.relative(dir, absolute) };
 }
 

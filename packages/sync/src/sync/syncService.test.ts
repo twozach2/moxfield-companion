@@ -7,6 +7,7 @@ import type { DeckProvider, DiscoveryPage, SourceDeckRef } from '@moxfield-compa
 import { ProviderError } from '@moxfield-companion/providers';
 import type { DatabaseHandle } from '@moxfield-companion/storage';
 import {
+  closeDatabase,
   insertSyncRun,
   listDecks,
   listObservations,
@@ -18,16 +19,25 @@ import { dryRunSyncReport, runSync, type SyncRunOptions } from './syncService.js
 import type { Clock } from './rateLimiter.js';
 
 const tempDirs: string[] = [];
+// SQLite keeps the database file locked on Windows until every handle is
+// closed, so cleanup must close handles before deleting scratch files.
+const openHandles: DatabaseHandle[] = [];
 
 function makeDb(): DatabaseHandle {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mfc-sync-'));
   tempDirs.push(dir);
-  return openDatabase(path.join(dir, 'test.sqlite'));
+  const handle = openDatabase(path.join(dir, 'test.sqlite'));
+  openHandles.push(handle);
+  return handle;
 }
 
 afterEach(() => {
+  for (const handle of openHandles.splice(0)) {
+    closeDatabase(handle);
+  }
   for (const dir of tempDirs.splice(0)) {
     fs.rmSync(dir, { recursive: true, force: true });
+    expect(fs.existsSync(dir)).toBe(false);
   }
 });
 
