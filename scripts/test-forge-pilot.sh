@@ -1,10 +1,9 @@
 #!/bin/sh
 # Focal Forge pilot qualification runner (single qualification entry).
 #
-# Engine pin: Forge 2.0.17-SNAPSHOT-12.27, build stamp 2026-12-27 18:13:59.
-# The previous 12.17 pin (build 2026-12-17 18:13:41) is retained as history in
-# docs/adr/0008 and docs/gauntlet-phase0-findings.md; old runtime lanes must
-# not pool into the 12.27 candidate.
+# Engine pin: Forge 2.0.17-SNAPSHOT-12.28, build stamp 2026-12-28 18:15:08.
+# Earlier pins are historical in ADR-0008; results from different engine
+# builds must not be pooled.
 #
 # Fixture suites (default, stock-first, recast) emit machine-readable results:
 # one PILOT_SUITE_RESULT line on stdout and, when FORGE_PILOT_RESULTS points at
@@ -41,9 +40,9 @@
 set -eu
 
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
-pin_label='2.0.17-SNAPSHOT-12.27'
-build_stamp='2026-12-27 18:13:59'
-launcher_freeze_date='2026-12-27T18:14:00Z'
+pin_label='2.0.17-SNAPSHOT-12.28'
+build_stamp='2026-12-28 18:15:08'
+launcher_freeze_date='2026-12-28T18:15:10Z'
 suite_watchdog_seconds=240
 
 if [ "$#" -eq 0 ] || { [ "$#" -eq 2 ] && [ "$1" = "--fixtures" ] && { [ "$2" = "stock-first" ] || [ "$2" = "recast" ]; }; }; then

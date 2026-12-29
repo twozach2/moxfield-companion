@@ -44,7 +44,7 @@ import { cleanTempDirs, makeTempDir, runCli, stubHermeticGateDefaults } from './
  */
 
 const ENGINE_VERSION = '2.0.17-SNAPSHOT';
-const ENGINE_BUILD = '2026-12-27 18:13:59';
+const ENGINE_BUILD = '2026-12-28 18:15:08';
 const RECIPES_EVIDENCE_DIGEST = 'r'.repeat(64);
 const FIXTURES_DIGEST = 'f'.repeat(64);
 const DATASET_DIGEST = 'cd16'.padEnd(64, '0');

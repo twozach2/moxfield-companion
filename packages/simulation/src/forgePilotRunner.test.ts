@@ -19,9 +19,9 @@ const adapterSource = fs.readFileSync(
 
 const shPath = process.platform === 'win32' ? 'C:\\Program Files\\Git\\bin\\sh.exe' : 'sh';
 
-const PIN_BUILD_STAMP = '2026-12-27 18:13:59';
-const PIN_LABEL = '2.0.17-SNAPSHOT-12.27';
-const LAUNCHER_FREEZE_DATE = '2026-12-27T18:14:00Z';
+const PIN_BUILD_STAMP = '2026-12-28 18:15:08';
+const PIN_LABEL = '2.0.17-SNAPSHOT-12.28';
+const LAUNCHER_FREEZE_DATE = '2026-12-28T18:15:10Z';
 
 function makeFakeForgeHome(buildStamp: string | null, withJar: boolean): string {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'companion-forge-fake-'));
@@ -139,23 +139,23 @@ function expectedCaseNames(): Set<string> {
 }
 
 describe('forge pilot qualification runner', () => {
-  it('pins the verified 12.27 candidate and launcher freeze identity', () => {
+  it('pins the replacement Forge candidate and launcher freeze identity', () => {
     expect(runnerScript).toContain(`build_stamp='${PIN_BUILD_STAMP}'`);
     expect(runnerScript).toContain(`pin_label='${PIN_LABEL}'`);
     expect(runnerScript).toContain(`launcher_freeze_date='${LAUNCHER_FREEZE_DATE}'`);
     // The TS adapter pins the same build stamp, so runner and worker lanes
     // cannot drift apart.
     expect(adapterSource).toContain(`'${PIN_BUILD_STAMP}'`);
-    expect(adapterSource).toContain('2.0.17-SNAPSHOT-12.27 build');
+    expect(adapterSource).toContain('2.0.17-SNAPSHOT-12.28 build');
   });
 
   it('fails closed on a wrong pinned build and reports the block machine-readably', () => {
-    const home = makeFakeForgeHome('2026-12-17 18:13:41', true);
+    const home = makeFakeForgeHome('2026-12-27 18:13:59', true);
     try {
       const outcome = runRunner(['--fixtures', 'stock-first'], home);
       expect(outcome.status).toBe(2);
       expect(outcome.stderr).toContain('INFRASTRUCTURE_BLOCKED');
-      expect(outcome.stderr).toContain('not the pinned 2.0.17-SNAPSHOT-12.27 build');
+      expect(outcome.stderr).toContain('not the pinned 2.0.17-SNAPSHOT-12.28 build');
       expect(outcome.result).not.toBeNull();
       expect(outcome.result?.status).toBe('blocked');
       expect(outcome.result?.stage).toBe('pin');

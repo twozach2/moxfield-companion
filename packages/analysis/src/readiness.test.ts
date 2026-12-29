@@ -20,7 +20,7 @@ const VARIANT_AMBIGUOUS = 'var-ambig-1';
 const VARIANT_UNREVIEWED = 'var-other-1';
 
 const ENGINE_VERSION = '2.0.17-SNAPSHOT';
-const ENGINE_BUILD = '2026-12-27 18:13:59';
+const ENGINE_BUILD = '2026-12-28 18:15:08';
 const ENGINE_JAR = 'e'.repeat(64);
 const LAUNCHER = 'l'.repeat(64);
 const RECIPES_DIGEST = 'r'.repeat(64);

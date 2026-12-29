@@ -52,7 +52,7 @@ describe('Forge focal launcher', () => {
     fs.mkdirSync(path.join(root, 'res', 'editions'), { recursive: true });
     fs.writeFileSync(path.join(root, 'res', 'cardsfolder', 'sample'), 'engine resource');
     fs.writeFileSync(path.join(root, 'res', 'editions', 'sets.zip'), 'editions payload');
-    fs.writeFileSync(path.join(root, 'build.txt'), '2026-12-27 18:13:59\n');
+    fs.writeFileSync(path.join(root, 'build.txt'), '2026-12-28 18:15:08\n');
     fs.writeFileSync(
       path.join(root, 'forge-gui-desktop-2.0.17-SNAPSHOT-jar-with-dependencies.jar'),
       'engine',
@@ -568,7 +568,7 @@ describe('Forge focal launcher', () => {
     fs.mkdirSync(path.join(root, 'res', 'cardsfolder'), { recursive: true });
     fs.mkdirSync(path.join(root, 'res', 'editions'));
     fs.writeFileSync(path.join(root, 'res', 'cardsfolder', 'sample'), 'engine resource');
-    fs.writeFileSync(path.join(root, 'build.txt'), '2026-12-27 18:13:59\n');
+    fs.writeFileSync(path.join(root, 'build.txt'), '2026-12-28 18:15:08\n');
     fs.writeFileSync(
       path.join(root, 'forge-gui-desktop-2.0.17-SNAPSHOT-jar-with-dependencies.jar'),
       'engine',
