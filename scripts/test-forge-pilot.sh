@@ -289,6 +289,8 @@ expected_for() {
       'mana-discount-counter-cast') printf '%s' 'unexpected mana-loop trace:; unexpected draws:; unexpected eliminated seats:; did not skip the protected opponent:' ;;
       'mana-counter-irrelevant-reducer') printf '%s' 'unexpected mana-loop trace:; unexpected draws:; unexpected eliminated seats:; did not skip the protected opponent:' ;;
       'mana-activation-irrelevant-tax') printf '%s' 'unexpected mana-loop trace:; unexpected draws:; unexpected eliminated seats:; did not skip the protected opponent:' ;;
+      'mana-counter-thorn') printf '%s' 'unexpected mana-loop trace:; unexpected eliminated seats:' ;;
+      'mana-counter-flat-tax') printf '%s' 'unexpected mana-loop trace:; unexpected eliminated seats:' ;;
       'mana-counter-cast-taxed') printf '%s' 'unexpected mana-loop trace:; unexpected draws:; unexpected eliminated seats:; did not skip the protected opponent:' ;;
       'mana-counter-untap-unpayable') printf '%s' 'unexpected mana-loop trace:; unexpected draws:; unexpected eliminated seats:; did not skip the protected opponent:' ;;
       'starting-toph') printf '%s' 'unexpected mana-loop trace:; unexpected draws:; unexpected eliminated seats:; did not skip the protected opponent:' ;;
@@ -650,6 +652,8 @@ mana-discount-not-land
 mana-discount-counter-cast
 mana-counter-irrelevant-reducer
 mana-activation-irrelevant-tax
+mana-counter-thorn
+mana-counter-flat-tax
 mana-counter-cast-taxed
 mana-counter-untap-unpayable
 starting-toph

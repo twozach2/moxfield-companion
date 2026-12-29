@@ -60,8 +60,8 @@ final class CounterDamagePayoff {
                     required - targets.get(last).life(), counters, unitPrice);
         }
 
-        ManaBudget.Price totalPrice() {
-            int mana = cast() ? required * 2 : Math.max(0, required - counters) * unitPrice.generic();
+        ManaBudget.Price totalPrice(int castSurcharge) {
+            int mana = cast() ? required * 2 + castSurcharge : Math.max(0, required - counters) * unitPrice.generic();
             return ManaBudget.Price.of(ManaCost.get(mana));
         }
 

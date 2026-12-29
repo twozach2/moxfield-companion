@@ -42,7 +42,8 @@ final class ManaLoopPilot {
     private static final Set<String> DRAW_PARAMS = Set.of("Defined", "NumCards");
     private static final Set<String> DAMAGE_PARAMS = Set.of("ValidTgts", "NumDmg");
     private static final Set<String> COMMON_PARAMS = Set.of("AB", "Cost", "SpellDescription", "AILogic", "AIManaPref");
-    private static final List<ZoneType> MODIFIER_ZONES = List.of(ZoneType.Battlefield, ZoneType.Command);
+    private static final List<ZoneType> MODIFIER_ZONES = List.of(ZoneType.Battlefield, ZoneType.Stack, ZoneType.Command);
+    private static final Set<String> FLAT_SPELL_TAX_PARAMS = Set.of("Mode", "Type", "Activator", "ValidCard", "Amount", "Description");
     private static final String BATTLEFIELD_SELECTOR =
             "(?:Card|Permanent|Artifact|Creature|Enchantment|Land|Planeswalker|Battle)(?:\\.(?:YouCtrl|OppCtrl))?";
     private static final Pattern SIMPLE_BATTLEFIELD_SELECTOR =
@@ -79,8 +80,11 @@ final class ManaLoopPilot {
 
     record Step(Action action, ManaBudget before, boolean tapped) {}
     private record PricedActions(SpellAbility tap, SpellAbility untap, SpellAbility funding, SpellAbility shot) {}
+    private record CostQuote(Card blocker, int castSurcharge) {
+        private static final CostQuote UNMODIFIED = new CostQuote(null, 0);
+    }
     private record Plan(ManaLoopRecipe recipe, Source producer, Source untapper, Source payoff, Player target,
-                        CounterDamagePayoff.Goal counterGoal, PricedActions pricedActions,
+                        CounterDamagePayoff.Goal counterGoal, PricedActions pricedActions, int castSurcharge,
                         ManaBudget production, ManaBudget.Price untapPrice, ManaBudget.Price payoffPrice,
                         Iterator<Step> steps) {
         boolean genericPayments() {
@@ -200,9 +204,17 @@ final class ManaLoopPilot {
             if (plan == null) return prepareUntap(pilot, position, pool, turn, focus);
             attempted.add(plan.recipe.id());
             plannedPhase = phases.getPhase();
-        } else if (costBlocked(player, plan.recipe, plan.pricedActions)) {
-            abandon();
-            return null;
+        } else {
+            var quote = quoteCosts(player, plan.pricedActions);
+            if (costBlocked(plan.recipe, quote, true)) {
+                abandon();
+                return null;
+            }
+            if (quote.castSurcharge != plan.castSurcharge) {
+                rejectPayoff(plan.recipe, ComboSetup.Status.PLAN_INVALIDATED);
+                abandon();
+                return null;
+            }
         }
 
         Plan active = plan;
@@ -327,7 +339,7 @@ final class ManaLoopPilot {
         int counters = CounterDamagePayoff.counters(card);
         if (current.charging && counters < goal.required()) {
             var updated = goal.afterCharge(card);
-            if (!pool.covers(updated.totalPrice())) {
+            if (!pool.covers(updated.totalPrice(0))) {
                 rejectPayoff(current.recipe, ComboSetup.Status.PLAN_INVALIDATED);
                 return null;
             }
@@ -444,12 +456,14 @@ final class ManaLoopPilot {
         }
         var funding = goal.funded() ? null : CounterDamagePayoff.fundingShape(payoff, goal.cast());
         var shot = CounterDamagePayoff.shotShape(payoff);
-        if (priceBlocker(player, new PricedActions(tap, untap, funding, shot)) != null) return null;
-        int goalMana = goal.totalPrice().generic();
+        var quote = quoteCosts(player, new PricedActions(tap, untap, funding, shot));
+        if (quote.blocker != null) return null;
+        var goalPrice = goal.totalPrice(quote.castSurcharge);
+        int goalMana = goalPrice.generic();
         var empty = ManaBudget.pool(player);
         if (empty == null || !empty.isEmpty()) return null;
         int cycles = cycleLimit(player, producer, funding, goalMana);
-        if (goalMana > 0 && (cycles < 0 || projectSteps(empty, gain, price, goal.totalPrice(), cycles).isEmpty())) return null;
+        if (goalMana > 0 && (cycles < 0 || projectSteps(empty, gain, price, goalPrice, cycles).isEmpty())) return null;
 
         ManaCost cast = ManaCost.ZERO;
         if (!newPayoff) {
@@ -531,7 +545,7 @@ final class ManaLoopPilot {
         }
         if (stockFirst || !allowEngine) return null;
         var funding = find(payoff, ApiType.Draw, ApiType.DealDamage);
-        return projectEngine(recipe, battlefield, player, pool, funding, null, null, null, report);
+        return projectEngine(recipe, battlefield, player, pool, funding, null, null, report);
     }
 
     private Plan projectCounter(ManaLoopRecipe recipe, Map<String, Card> battlefield, Player player, ManaBudget pool,
@@ -542,23 +556,23 @@ final class ManaLoopPilot {
         }
         var funding = goal.funded() ? null : CounterDamagePayoff.fundingShape(goal.card(), goal.cast());
         var shot = CounterDamagePayoff.shotShape(goal.card());
-        var price = goal.totalPrice();
-        if (pool.covers(price)) {
+        var basePrice = goal.totalPrice(0);
+        if (pool.covers(basePrice)) {
             var actions = new PricedActions(null, null, funding, shot);
-            var blocker = priceBlocker(player, actions);
-            if (blocker != null) {
-                if (report) reject(recipe, ComboSetup.Status.UNSUPPORTED_COST_MODIFIER, blocker.getName());
-                return null;
+            var quote = quoteCosts(player, actions);
+            if (costBlocked(recipe, quote, report)) return null;
+            var price = quote.castSurcharge == 0 ? basePrice : goal.totalPrice(quote.castSurcharge);
+            if (pool.covers(price)) {
+                return new Plan(recipe, null, null, null, null, goal, actions, quote.castSurcharge, null, null, price,
+                        List.of(new Step(Action.PAYOFF, pool, false)).iterator());
             }
-            return new Plan(recipe, null, null, null, null, goal, actions, null, null, price,
-                    List.of(new Step(Action.PAYOFF, pool, false)).iterator());
         }
-        return allowEngine ? projectEngine(recipe, battlefield, player, pool, funding, shot, goal, price, report) : null;
+        return allowEngine ? projectEngine(recipe, battlefield, player, pool, funding, shot, goal, report) : null;
     }
 
     private Plan projectEngine(ManaLoopRecipe recipe, Map<String, Card> battlefield, Player player, ManaBudget pool,
                                SpellAbility funding, SpellAbility shot, CounterDamagePayoff.Goal counterGoal,
-                               ManaBudget.Price goalPrice, boolean report) {
+                               boolean report) {
         var producer = battlefield.get(recipe.producer());
         var tap = find(producer, ApiType.Mana);
         var untap = find(battlefield.get(recipe.untapper()), ApiType.Untap);
@@ -567,11 +581,8 @@ final class ManaLoopPilot {
             return null;
         }
         var actions = new PricedActions(tap, untap, funding, shot);
-        var blocker = priceBlocker(player, actions);
-        if (blocker != null) {
-            if (report) reject(recipe, ComboSetup.Status.UNSUPPORTED_COST_MODIFIER, blocker.getName());
-            return null;
-        }
+        var quote = quoteCosts(player, actions);
+        if (costBlocked(recipe, quote, report)) return null;
         var gain = production(tap.copy(player), player, !producer.isTapped());
         if (gain == null) {
             if (report) reject(recipe, ComboSetup.Status.ENGINE_ACTION_UNAVAILABLE, recipe.producer());
@@ -584,7 +595,10 @@ final class ManaLoopPilot {
         }
         boolean counter = counterGoal != null;
         Player target = null;
-        if (!counter) {
+        ManaBudget.Price goalPrice;
+        if (counter) {
+            goalPrice = counterGoal.totalPrice(quote.castSurcharge);
+        } else {
             var ability = funding == null ? null : funding.copy(player);
             target = target(ability, player);
             goalPrice = payoffPrice(ability, target, player);
@@ -607,7 +621,7 @@ final class ManaLoopPilot {
             return null;
         }
         return new Plan(recipe, new Source(tap), new Source(untap), counter ? null : new Source(funding),
-                target, counterGoal, actions, gain, untapPrice, goalPrice, steps.iterator());
+                target, counterGoal, actions, quote.castSurcharge, gain, untapPrice, goalPrice, steps.iterator());
     }
 
     private static int cycleLimit(Player player, Card producer, SpellAbility funding, int ceiling) {
@@ -823,37 +837,62 @@ final class ManaLoopPilot {
     }
 
     private boolean costBlocked(Player player, ManaLoopRecipe recipe, PricedActions actions) {
-        var blocker = priceBlocker(player, actions);
-        if (blocker == null) return false;
-        reject(recipe, ComboSetup.Status.UNSUPPORTED_COST_MODIFIER, blocker.getName());
+        return costBlocked(recipe, quoteCosts(player, actions), true);
+    }
+
+    private boolean costBlocked(ManaLoopRecipe recipe, CostQuote quote, boolean report) {
+        if (quote.blocker == null) return false;
+        if (report) reject(recipe, ComboSetup.Status.UNSUPPORTED_COST_MODIFIER, quote.blocker.getName());
         return true;
     }
 
-    private static Card priceBlocker(Player player, PricedActions actions) {
-        // Quotes can miss applicable modifiers at payment. Rule out only known
-        // mismatches; Forge still owns the actual cost and payment of each offer.
+    private static CostQuote quoteCosts(Player player, PricedActions actions) {
+        // Mirror only deterministic generic spell surcharges. Forge still owns
+        // the actual cost and payment, and other applicable modifiers fail closed.
+        int surcharge = 0;
         for (var card : player.getGame().getCardsIn(MODIFIER_ZONES)) {
-            if (blocksPrices(card, player, actions)) return card;
+            int extra = cardSurcharge(card, player, actions);
+            if (extra < 0) return new CostQuote(card, 0);
+            surcharge += extra;
         }
         if (actions.funding != null && actions.funding.isSpell()) {
             var host = actions.funding.getHostCard();
-            if (blocksPrices(host, player, actions)) return host;
+            int extra = cardSurcharge(host, player, actions);
+            if (extra < 0) return new CostQuote(host, 0);
+            surcharge += extra;
         }
-        return null;
+        return surcharge == 0 ? CostQuote.UNMODIFIED : new CostQuote(null, surcharge);
     }
 
-    private static boolean blocksPrices(Card card, Player player, PricedActions actions) {
-        if (card.isPhasedOut()) return false;
+    private static int cardSurcharge(Card card, Player player, PricedActions actions) {
+        if (card.isPhasedOut()) return 0;
+        int surcharge = 0;
         for (var modifier : card.getStaticAbilities()) {
-            boolean reduction = modifier.checkConditions(StaticAbilityMode.ReduceCost);
-            boolean increase = modifier.checkConditions(StaticAbilityMode.RaiseCost)
-                    || modifier.checkConditions(StaticAbilityMode.SetCost);
-            if (!increase && (!reduction || supportedReduction(modifier, card, player))) continue;
+            boolean raise = modifier.checkConditions(StaticAbilityMode.RaiseCost);
+            boolean increase = raise || modifier.checkConditions(StaticAbilityMode.SetCost);
+            if (!increase && (!modifier.checkConditions(StaticAbilityMode.ReduceCost) || supportedReduction(modifier, card, player))) continue;
             if (couldModify(modifier, actions.tap, player, !increase) || couldModify(modifier, actions.untap, player, !increase)
-                    || couldModify(modifier, actions.funding, player, !increase)
-                    || couldModify(modifier, actions.shot, player, !increase)) return true;
+                    || couldModify(modifier, actions.shot, player, !increase)) return -1;
+            if (!couldModify(modifier, actions.funding, player, !increase)) continue;
+            if (!raise || !actions.funding.isSpell()) return -1;
+            int extra = flatSpellSurcharge(modifier, actions.funding.getHostCard());
+            if (extra < 0) return -1;
+            surcharge += extra;
         }
-        return false;
+        return surcharge;
+    }
+
+    private static int flatSpellSurcharge(StaticAbility modifier, Card spell) {
+        if (!"Spell".equals(modifier.getParam("Type"))
+                || !FLAT_SPELL_TAX_PARAMS.containsAll(modifier.getMapParams().keySet())) return -1;
+        // Only type selectors that can be read on a normal, face-up creature cast.
+        // Do not infer zone, target, or timing predicates at payment.
+        var selector = modifier.getParamOrDefault("ValidCard", "Card");
+        if (!"Card".equals(selector) && !"Card.nonCreature".equals(selector) && !"Creature".equals(selector)) return -1;
+        if (!modifier.matchesValidParam("ValidCard", spell)) return 0;
+        var amount = modifier.getParamOrDefault("Amount", "1");
+        if (amount.length() != 1 || amount.charAt(0) < '1' || amount.charAt(0) > '9') return -1;
+        return amount.charAt(0) - '0';
     }
 
     private static boolean supportedReduction(StaticAbility modifier, Card card, Player player) {

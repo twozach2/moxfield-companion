@@ -1500,7 +1500,8 @@ public final class PilotFixtures {
                 "mana-counter-aura", "mana-counter-forty", "mana-counter-over-cap", "mana-counter-no-receive",
                 "mana-discount-artifact", "mana-discount-land", "mana-discount-not-land",
                 "mana-discount-counter-cast", "mana-counter-irrelevant-reducer", "mana-activation-irrelevant-tax",
-                "mana-counter-cast-taxed", "mana-counter-untap-unpayable", "starting-toph")) {
+                "mana-counter-thorn", "mana-counter-flat-tax", "mana-counter-cast-taxed",
+                "mana-counter-untap-unpayable", "starting-toph")) {
             var data = new Properties();
             read(fixtures.resolve(scenario + ".properties"), data);
             Position result = run(fixtures, scenario, 0, true);
