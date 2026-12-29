@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.1](https://github.com/twozach2/moxfield-companion/compare/v0.2.0...v0.2.1) (2026-12-29)
+
+
+### Bug Fixes
+
+* **deps:** resolve dotenv 18 against current main ([042ef6f](https://github.com/twozach2/moxfield-companion/commit/042ef6fb891f13c3eb9ab5e542462ab5e36600ee))
+
 ## [0.2.0](https://github.com/twozach2/moxfield-companion/compare/v0.1.0...v0.2.0) (2026-12-28)
 
 
