@@ -268,6 +268,16 @@ Options:
 - `--games <n>` — common slots per scenario, a positive multiple of 24
 - `--json` — machine-readable report on stdout
 
+### `companion gauntlet diagnostics`
+
+Summarize recorded pilot activity in an experiment without running games
+
+Options:
+
+- `--experiment <id>` — experiment ID
+- `--deck <id>` — require the experiment to belong to this deck
+- `--json` — machine-readable report on stdout
+
 ### `companion gauntlet enqueue`
 
 Create or extend durable experiments (slot ledger; the worker pool executes them).

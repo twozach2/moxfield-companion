@@ -6,6 +6,7 @@ export * from './standings.js';
 export * from './deckEvidence.js';
 export * from './experimentCoverage.js';
 export * from './gauntletCompare.js';
+export * from './gauntletDiagnostics.js';
 export * from './readiness.js';
 export * from './runPreflight.js';
 export * from './comboClassification.js';

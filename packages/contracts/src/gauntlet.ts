@@ -530,7 +530,7 @@ const gauntletSlotCoverageSchema = z.strictObject({
 });
 
 /** Per-experiment coverage: totals always equal the scenario/seat sums. */
-const gauntletSlotCoverageBlockSchema = z.strictObject({
+export const gauntletSlotCoverageBlockSchema = z.strictObject({
   totals: gauntletSlotCoverageSchema,
   scenarios: z.array(
     z.strictObject({
