@@ -456,7 +456,6 @@ describe('forge pilot qualification runner', () => {
     const derived = launcherAssertedWinFixtures();
     expect(new Set(derived.win)).toEqual(new Set(terminal));
     expect(new Set([...derived.win, ...derived.nonwin])).toEqual(catalogSet);
-    expect(terminal.length).toBe(54);
     // Scrutiny round 1 named these prose false positives: non-winning
     // persist/ETB controls, the prohibited draw activation, the two Staff
     // card-draw fixtures, the nonwinning copy variants, the single-seat

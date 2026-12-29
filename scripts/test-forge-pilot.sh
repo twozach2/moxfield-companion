@@ -442,6 +442,8 @@ expected_for() {
       'mana-counter-funded-pod') printf '%s' 'score the native win using existing counters even with the producer tapped:' ;;
       'mana-counter-full-life-pod') printf '%s' 'must fund all three 40-life opponents in one X cast and resolve every shot:' ;;
       'mana-counter-low-yield-pod') printf '%s' 'must fund all three 40-life opponents in one X cast and resolve every shot:' ;;
+      'mana-counter-bloom-freed-pod') printf '%s' 'attach Freed from the Real to Bloom Tender, fund a Ballista pod win, and stop if the aura is removed during untap' ;;
+      'mana-counter-bloom-pemmin-pod') printf '%s' 'attach Pemmin'\''s Aura to Bloom Tender, fund a Ballista pod win, and stop if the aura is removed during untap' ;;
       'coordinator-mana-tutor-chain') printf '%s' 'two different legal tutors must find engine and payoff in the same main phase:' ;;
       'coordinator-recast-tutor-chain') printf '%s' 'two different legal tutors must assemble recast and resolve its native payoff:' ;;
       'persist-damage-full-pod') printf '%s' 'the persist route must finish a full-life pod in one turn, not stop after one elimination:' ;;
@@ -547,6 +549,8 @@ terminal_for() { # $1 = fixture name -> "yes" only for assertion-backed pod-win 
       'mana-counter-funded-pod') terminal=yes ;;
       'mana-counter-full-life-pod') terminal=yes ;;
       'mana-counter-low-yield-pod') terminal=yes ;;
+      'mana-counter-bloom-freed-pod') terminal=yes ;;
+      'mana-counter-bloom-pemmin-pod') terminal=yes ;;
       'coordinator-mana-tutor-chain') terminal=yes ;;
       'coordinator-recast-tutor-chain') terminal=yes ;;
       'persist-damage-full-pod') terminal=yes ;;
@@ -799,6 +803,8 @@ coordinator-recover-payoff-blocked
 mana-counter-funded-pod
 mana-counter-full-life-pod
 mana-counter-low-yield-pod
+mana-counter-bloom-freed-pod
+mana-counter-bloom-pemmin-pod
 coordinator-mana-tutor-chain
 coordinator-recast-tutor-chain
 persist-damage-full-pod

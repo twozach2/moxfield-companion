@@ -9,6 +9,8 @@ fixture:wrong-color	Basalt Monolith	Basalt Monolith	Flamekin Spitfire	Kinnan, Bo
 fixture:repeat	Basalt Monolith	Basalt Monolith	The Great Mound	Kinnan, Bonder Prodigy
 fixture:counter	Basalt Monolith	Basalt Monolith	Walking Ballista	Kinnan, Bonder Prodigy
 fixture:counter-aura	Faeburrow Elder	Freed from the Real	Walking Ballista
+fixture:counter-bloom-freed	Bloom Tender	Freed from the Real	Walking Ballista
+fixture:counter-bloom-pemmin	Bloom Tender	Pemmin's Aura	Walking Ballista
 fixture:discount-artifact	Basalt Monolith	Basalt Monolith	Staff of Domination	Forensic Gadgeteer
 fixture:discount-land	Basalt Monolith	Basalt Monolith	Staff of Domination	Blossoming Tortoise;Toph, the First Metalbender
 fixture:discount-not-land	Basalt Monolith	Basalt Monolith	Staff of Domination	Blossoming Tortoise
