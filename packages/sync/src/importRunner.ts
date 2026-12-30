@@ -8,11 +8,12 @@ import {
   type NormalizedCardSlot,
   type Visibility,
 } from '@moxfield-companion/domain';
-import type {
-  DeckImportOutcome,
-  ImportReport,
-  ImportWarning,
-  ManifestDeckEntry,
+import {
+  IMPORT_REPORT_SCHEMA_VERSION,
+  type DeckImportOutcome,
+  type ImportReport,
+  type ImportWarning,
+  type ManifestDeckEntry,
 } from '@moxfield-companion/contracts';
 import {
   detectDeckFileFormat,
@@ -22,7 +23,12 @@ import {
   parseTextDeck,
 } from '@moxfield-companion/providers';
 import type { DatabaseHandle, DeckMetadataInput } from '@moxfield-companion/storage';
-import { recordObservation, setSetting, setDeckStatus } from '@moxfield-companion/storage';
+import {
+  listRevisionsByIds,
+  recordObservation,
+  setSetting,
+  setDeckStatus,
+} from '@moxfield-companion/storage';
 import { ingestDeck, type IngestResult } from './importService.js';
 
 export interface ManifestImportOptions {
@@ -142,18 +148,24 @@ function requireCommander(
   }
 }
 
+function requireCards(entryKey: string, slots: NormalizedCardSlot[]): void {
+  if (slots.length === 0) {
+    throw invalidInput(`deck "${entryKey}" has no card slots`);
+  }
+}
+
 function countsFor(slots: NormalizedCardSlot[]): {
   cardCount: number;
-  mainCount: number;
   unresolvedCount: number;
 } {
   const aggregated = aggregateSlots(slots);
-  const cardCount = aggregated.reduce((sum, slot) => sum + slot.quantity, 0);
-  const mainCount = aggregated
-    .filter((slot) => slot.board === 'commanders' || slot.board === 'mainboard')
-    .reduce((sum, slot) => sum + slot.quantity, 0);
-  const unresolvedCount = aggregated.filter((slot) => slot.oracleId === null).length;
-  return { cardCount, mainCount, unresolvedCount };
+  let cardCount = 0;
+  let unresolvedCount = 0;
+  for (const slot of aggregated) {
+    cardCount += slot.quantity;
+    if (slot.oracleId === null) unresolvedCount += 1;
+  }
+  return { cardCount, unresolvedCount };
 }
 
 function previewOutcome(
@@ -170,6 +182,7 @@ function previewOutcome(
     status: fileCount === 0 ? 'placeholder' : 'imported',
     deckId: null,
     revisionId: null,
+    change: null,
     revisionCount: fileCount,
     cardCount: counts.cardCount,
     unresolvedCount: counts.unresolvedCount,
@@ -178,12 +191,35 @@ function previewOutcome(
   };
 }
 
+function revisionChange(
+  handle: DatabaseHandle,
+  result: IngestResult,
+  previousRevisionId: string | null,
+): DeckImportOutcome['change'] {
+  if (result.revisionId === null) return null;
+  if (previousRevisionId === null) return { previousRevisionId, kind: 'initial' };
+  if (previousRevisionId === result.revisionId) return { previousRevisionId, kind: 'unchanged' };
+  const revisions = listRevisionsByIds(handle.db, [previousRevisionId, result.revisionId]);
+  const before = revisions.find((revision) => revision.id === previousRevisionId);
+  const after = revisions.find((revision) => revision.id === result.revisionId);
+  if (before?.deckId !== result.deckId || after?.deckId !== result.deckId) return null;
+  const kind =
+    before.functionalHash !== after.functionalHash
+      ? 'functional_hash_changed'
+      : before.printingHash !== after.printingHash
+        ? 'printing_only'
+        : 'unchanged';
+  return { previousRevisionId, kind };
+}
+
 function outcomeFromResult(
+  handle: DatabaseHandle,
   entryKey: string,
   name: string,
   result: IngestResult,
   warnings: ImportWarning[],
   fileCount: number,
+  previousRevisionId = result.previousCurrentRevisionId,
 ): DeckImportOutcome {
   return {
     localKey: entryKey,
@@ -191,6 +227,7 @@ function outcomeFromResult(
     status: result.status,
     deckId: result.deckId,
     revisionId: result.revisionId,
+    change: revisionChange(handle, result, previousRevisionId),
     revisionCount: fileCount,
     cardCount: result.cardCount,
     unresolvedCount: result.unresolvedCount,
@@ -207,6 +244,7 @@ function failedOutcome(entryKey: string, name: string, cause: unknown): DeckImpo
     status: 'failed',
     deckId: null,
     revisionId: null,
+    change: null,
     revisionCount: 0,
     cardCount: 0,
     unresolvedCount: 0,
@@ -237,7 +275,7 @@ function buildReport(
     });
   }
   return {
-    schemaVersion: 1,
+    schemaVersion: IMPORT_REPORT_SCHEMA_VERSION,
     command: 'import',
     ok: failedCount === 0,
     dryRun: extra.dryRun,
@@ -303,9 +341,10 @@ export function runManifestImport(
             placeholder: true,
           },
         );
-        outcomes.push(outcomeFromResult(entry.localKey, entry.name, result, [], 0));
+        outcomes.push(outcomeFromResult(handle, entry.localKey, entry.name, result, [], 0));
         continue;
       }
+      let previousRevisionId: string | null = null;
       let lastResult: IngestResult | null = null;
       const warnings: ImportWarning[] = [];
       const multiFile = files.length > 1;
@@ -322,9 +361,10 @@ export function runManifestImport(
         warnings.push(...fileWarnings);
         lastSlots = slots;
         if (options.dryRun) {
+          requireCards(entry.localKey, slots);
           continue;
         }
-        lastResult = ingestDeck(
+        const result = ingestDeck(
           handle,
           {
             source: 'import',
@@ -345,16 +385,22 @@ export function runManifestImport(
             applyMetadata: true,
           },
         );
+        // A multi-file manifest replays history. Compare only its final snapshot
+        // to the current pointer before replay began.
+        if (lastResult === null) previousRevisionId = result.previousCurrentRevisionId;
+        lastResult = result;
       }
       outcomes.push(
         options.dryRun
           ? previewOutcome(entry.localKey, entry.name, lastSlots, warnings, files.length)
           : outcomeFromResult(
+              handle,
               entry.localKey,
               entry.name,
               lastResult as IngestResult,
               warnings,
               files.length,
+              previousRevisionId,
             ),
       );
     } catch (cause) {
@@ -407,6 +453,7 @@ export function runFileImport(
     labels: [],
   };
   if (options.dryRun) {
+    requireCards(localKey, slots);
     return buildReport([previewOutcome(localKey, options.name, slots, warnings, 1)], {
       dryRun: true,
       manifestPath: null,
@@ -435,7 +482,7 @@ export function runFileImport(
       applyMetadata: true,
     },
   );
-  return buildReport([outcomeFromResult(localKey, options.name, result, warnings, 1)], {
+  return buildReport([outcomeFromResult(handle, localKey, options.name, result, warnings, 1)], {
     dryRun: false,
     manifestPath: null,
     sourcePath: filePath,
@@ -465,7 +512,9 @@ export function runExportImport(
       const isPlaceholder =
         deckExport.status === 'placeholder' || deckExport.revisions.length === 0;
       if (isPlaceholder) {
-        if (!options.dryRun) {
+        if (options.dryRun) {
+          outcomes.push(previewOutcome(deckExport.externalId, deckExport.name, [], [], 0));
+        } else {
           const result = ingestDeck(
             handle,
             {
@@ -498,13 +547,15 @@ export function runExportImport(
               warnings: observation.warnings,
             });
           }
+          outcomes.push(
+            outcomeFromResult(handle, deckExport.externalId, deckExport.name, result, [], 0),
+          );
         }
-        outcomes.push(previewOutcome(deckExport.externalId, deckExport.name, [], [], 0));
         continue;
       }
+      let previousRevisionId: string | null = null;
       let lastResult: IngestResult | null = null;
-      let lastCardCount = 0;
-      let lastUnresolved = 0;
+      let lastSlots: NormalizedCardSlot[] = [];
       const warnings: ImportWarning[] = [];
       for (const revision of deckExport.revisions) {
         const recomputed = computeDeckHashes(aggregateSlots(revision.slots));
@@ -518,9 +569,8 @@ export function runExportImport(
           });
         }
         if (options.dryRun) {
-          const counts = countsFor(revision.slots);
-          lastCardCount = counts.cardCount;
-          lastUnresolved = counts.unresolvedCount;
+          requireCards(deckExport.externalId, revision.slots);
+          lastSlots = revision.slots;
           continue;
         }
         const result = ingestDeck(
@@ -546,11 +596,10 @@ export function runExportImport(
             skipObservation: true,
           },
         );
+        if (lastResult === null) previousRevisionId = result.previousCurrentRevisionId;
         lastResult = result;
-        lastCardCount = result.cardCount;
-        lastUnresolved = result.unresolvedCount;
       }
-      if (!options.dryRun && lastResult !== null) {
+      if (lastResult !== null) {
         for (const observation of deckExport.observations) {
           if (observation.revisionId === null) {
             warnings.push({
@@ -571,18 +620,25 @@ export function runExportImport(
           setDeckStatus(handle.db, lastResult.deckId, deckExport.status);
         }
       }
-      outcomes.push({
-        localKey: deckExport.externalId,
-        name: deckExport.name,
-        status: options.dryRun ? 'imported' : (lastResult?.status ?? 'imported'),
-        deckId: lastResult?.deckId ?? null,
-        revisionId: lastResult?.revisionId ?? null,
-        revisionCount: deckExport.revisions.length,
-        cardCount: lastCardCount,
-        unresolvedCount: lastUnresolved,
-        warnings,
-        error: null,
-      });
+      outcomes.push(
+        lastResult === null
+          ? previewOutcome(
+              deckExport.externalId,
+              deckExport.name,
+              lastSlots,
+              warnings,
+              deckExport.revisions.length,
+            )
+          : outcomeFromResult(
+              handle,
+              deckExport.externalId,
+              deckExport.name,
+              lastResult,
+              warnings,
+              deckExport.revisions.length,
+              previousRevisionId,
+            ),
+      );
     } catch (cause) {
       outcomes.push(failedOutcome(deckExport.externalId, deckExport.name, cause));
     }

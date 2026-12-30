@@ -1,5 +1,8 @@
 import { z } from 'zod';
+import { deckDiffReportSchema } from './reports.js';
 import {
+  GAUNTLET_BENCHMARK_REPORT_VERSION,
+  GAUNTLET_COMPARE_REPORT_VERSION,
   GAUNTLET_EVIDENCE_REPORT_VERSION,
   GAUNTLET_STANDINGS_REPORT_VERSION,
   GAUNTLET_STATUS_LIST_REPORT_VERSION,
@@ -8,40 +11,9 @@ import {
 } from './version.js';
 
 /**
- * Gauntlet report contracts.
- *
- * Report-version strategy (accounting remediation): these strict schemas
- * were repaired in place under `REPORT_SCHEMA_VERSION = 1` instead of
- * bumping the shared version. The producers already emitted the fields the
- * schemas now declare (matchup `errors`/`unit`, the standings trial
- * counters), and strict consumers could not parse the previous output at
- * all — so there is no compatible reader to preserve, and a global version
- * bump would churn every unrelated report. Correcting tally values to
- * their documented semantics (focal perspective; raw global loss as a
- * recorded error; unprovable provenance as a conservative error) is the
- * bug fix itself, not a format change. `gauntlet status` had no declared
- * schema before; its new schemas also declare the `warnings` field other
- * gauntlet reports already carry. Any future wire change that a working
- * strict consumer could observe (field removal, renaming, or a value-
- * semantics change) must bump the report version deliberately.
- *
- * Three reports have since taken that deliberate path, each with its own
- * version constant so unrelated reports keep the shared version 1:
- *
- * - `gauntlet evidence` (version 2): tallies and matchups carry their
- *   full provenance partition, experiments carry planned-versus-natural
- *   coverage with explicit null unknowns.
- * - `gauntlet status` detail (version 2): the detail report gained a
- *   verified planned-versus-natural coverage block and `scenarios`
- *   became the verified registered scenario count (null when the plan
- *   cannot be verified — never guessed from materialized rows). The
- *   status list report keeps the shared version 1.
- * - `gauntlet standings` (version 2): standing rows carry the same full
- *   provenance partition as evidence plus the explicit
- *   `provenancePerspective` label naming the producing focal cohort.
- *
- * Null in these fields means unknown/unavailable — never zero and never a
- * wildcard that pools differing provenance.
+ * Gauntlet wire contracts. Bump affected report versions when strict readers
+ * would observe shape or semantic changes; leave unrelated reports alone.
+ * Null provenance is unknown, never a wildcard for pooling evidence.
  */
 
 const forgeFocalDecisionSchema = z.strictObject({
@@ -445,6 +417,7 @@ export const deckStandingSchema = z.strictObject({
   packId: z.string().min(1),
   deckId: z.string().min(1),
   deckName: z.string().min(1),
+  collectionMode: gauntletEffectiveCollectionModeSchema,
   /** Evidence from the deck's own benchmark runs. */
   focal: standingTallySchema,
   /** Evidence from riding in other decks' benchmark pods; never merged into focal. */
@@ -458,11 +431,22 @@ export const deckStandingSchema = z.strictObject({
   provenancePerspective: z.literal('producing-focal-cohort'),
 });
 
+// The existing benchmark/experiment ledgers contain reference evidence only.
+export const gauntletReferenceLeagueSchema = z.literal('reference');
+
 export const gauntletStandingsReportSchema = z.strictObject({
   schemaVersion: z.literal(GAUNTLET_STANDINGS_REPORT_VERSION),
   command: z.literal('gauntlet-standings'),
+  league: gauntletReferenceLeagueSchema,
   ok: z.boolean(),
   standings: z.array(deckStandingSchema),
+  filters: z.strictObject({
+    packId: z.string().nullable(),
+    pilotProfile: z.string().nullable(),
+    revisionId: z.string().nullable(),
+    collectionMode: gauntletEffectiveCollectionModeSchema.nullable(),
+    sort: z.enum(['rate', 'sample', 'name']),
+  }),
   warnings: z.array(z.string()),
   /** Trials recorded without a seat-schedule version (legacy pilot rows). */
   legacyTrials: z.number().int().nonnegative(),
@@ -583,6 +567,7 @@ export const deckEvidenceExperimentSchema = z.strictObject({
 export const gauntletEvidenceReportSchema = z.strictObject({
   schemaVersion: z.literal(GAUNTLET_EVIDENCE_REPORT_VERSION),
   command: z.literal('gauntlet-evidence'),
+  league: gauntletReferenceLeagueSchema,
   ok: z.boolean(),
   deckId: z.string().min(1),
   deckName: z.string().min(1),
@@ -625,6 +610,21 @@ export const gauntletEvidenceReportSchema = z.strictObject({
   warnings: z.array(z.string()),
 });
 
+const gauntletQueueMetrics = {
+  total: z.number().int().nonnegative(),
+  pending: z.number().int().nonnegative(),
+  leased: z.number().int().nonnegative(),
+  resolved: z.number().int().nonnegative(),
+  failed: z.number().int().nonnegative(),
+  /** Resolved timeouts; resolved errors and failed retry-budget rows stay separate. */
+  censored: z.number().int().nonnegative(),
+  errors: z.number().int().nonnegative(),
+  resolvedLastHour: z.number().int().nonnegative(),
+  /** Materialized pending + leased slots in active experiments only. */
+  activeRemaining: z.number().int().nonnegative(),
+  etaHours: z.number().nonnegative().nullable(),
+};
+
 /** One row of the experiment status list: durable slot ledger counts. */
 export const gauntletStatusSummarySchema = z.strictObject({
   experimentId: z.string().min(1),
@@ -641,22 +641,51 @@ export const gauntletStatusSummarySchema = z.strictObject({
   collectionMode: gauntletEffectiveCollectionModeSchema,
   priority: z.number().int(),
   target: z.number().int().positive(),
-  resolved: z.number().int().nonnegative(),
-  pending: z.number().int().nonnegative(),
-  failed: z.number().int().nonnegative(),
+  deckId: z.string().nullable(),
+  revisionId: z.string().nullable(),
+  pilotProfile: z.string(),
+  pilotMc: z.string(),
+  ...gauntletQueueMetrics,
 });
 
 export const gauntletStatusListReportSchema = z.strictObject({
   schemaVersion: z.literal(GAUNTLET_STATUS_LIST_REPORT_VERSION),
   command: z.literal('gauntlet-status'),
+  league: gauntletReferenceLeagueSchema,
   ok: z.literal(true),
+  throughputWindowMinutes: z.literal(60),
+  queue: z.strictObject(gauntletQueueMetrics),
+  decks: z.array(
+    z.strictObject({
+      deckId: z.string().nullable(),
+      deckName: z.string().nullable(),
+      ...gauntletQueueMetrics,
+    }),
+  ),
   experiments: z.array(gauntletStatusSummarySchema),
   warnings: z.array(z.string()),
+});
+
+export const gauntletQueueControlReportSchema = z.strictObject({
+  schemaVersion: z.literal(1),
+  command: z.enum([
+    'gauntlet-pause',
+    'gauntlet-resume',
+    'gauntlet-cancel',
+    'gauntlet-prioritize',
+    'gauntlet-extend',
+  ]),
+  ok: z.literal(true),
+  experimentId: z.string().min(1),
+  status: z.enum(['active', 'paused', 'canceled']),
+  targetGamesPerScenario: z.number().int().positive(),
+  addedSlots: z.number().int().nonnegative(),
 });
 
 export const gauntletStatusDetailReportSchema = z.strictObject({
   schemaVersion: z.literal(GAUNTLET_STATUS_REPORT_VERSION),
   command: z.literal('gauntlet-status'),
+  league: gauntletReferenceLeagueSchema,
   ok: z.literal(true),
   experimentId: z.string().min(1),
   deckId: z.string().min(1).nullable(),
@@ -715,14 +744,16 @@ export const gauntletStatusDetailReportSchema = z.strictObject({
       resolved: z.number().int().nonnegative(),
     }),
   ),
+  throughputWindowMinutes: z.literal(60),
   resolvedLastHour: z.number().int().nonnegative(),
   etaHours: z.number().nullable(),
   warnings: z.array(z.string()),
 });
 
 export const gauntletBenchmarkReportSchema = z.strictObject({
-  schemaVersion: z.literal(REPORT_SCHEMA_VERSION),
+  schemaVersion: z.literal(GAUNTLET_BENCHMARK_REPORT_VERSION),
   command: z.literal('gauntlet-benchmark'),
+  league: gauntletReferenceLeagueSchema,
   ok: z.boolean(),
   status: z.enum(['complete', 'partial', 'failed']),
   runId: z.string().min(1),
@@ -779,8 +810,9 @@ const gauntletComparisonArmSchema = z.strictObject({
 });
 
 export const gauntletCompareReportSchema = z.strictObject({
-  schemaVersion: z.literal(REPORT_SCHEMA_VERSION),
+  schemaVersion: z.literal(GAUNTLET_COMPARE_REPORT_VERSION),
   command: z.literal('gauntlet-compare'),
+  league: gauntletReferenceLeagueSchema,
   ok: z.literal(true),
   gamesPerScenario: z.number().int().positive().multipleOf(24),
   packId: z.string(),
@@ -799,6 +831,35 @@ export const gauntletCompareReportSchema = z.strictObject({
   observedWinRateDelta: z.number().min(-1).max(1).nullable(),
   conditionalOnCompletion: z.boolean(),
 });
+
+const gauntletRevisionComparisonArmSchema = gauntletComparisonArmSchema.extend({
+  focalRevisionId: z.string().min(1),
+  focalFunctionalHash: z.string().min(1),
+  clearsNaturalCoverageGate: z.boolean(),
+});
+
+export const gauntletRevisionCompareReportSchema = gauntletCompareReportSchema
+  .omit({ focalRevisionId: true, focalFunctionalHash: true })
+  .extend({
+    command: z.literal('gauntlet-compare-revisions'),
+    baseline: gauntletRevisionComparisonArmSchema,
+    candidate: gauntletRevisionComparisonArmSchema,
+    collectionMode: z.enum(['qualified', 'exploratory']),
+    recipesDigest: z
+      .string()
+      .regex(/^[0-9a-f]{64}$/)
+      .nullable(),
+    minimumNaturalCompletionRate: z.literal(0.95),
+    opponentsByScenario: z.array(
+      z.strictObject({
+        scenarioId: z.string().min(1),
+        opponents: gauntletScenarioManifestSchema.shape.opponents,
+      }),
+    ),
+    functional: deckDiffReportSchema.shape.functional,
+  });
+
+export type GauntletRevisionCompareReport = z.infer<typeof gauntletRevisionCompareReportSchema>;
 
 export type GauntletSlotCoverage = z.infer<typeof gauntletSlotCoverageSchema>;
 export type GauntletSlotCoverageBlock = z.infer<typeof gauntletSlotCoverageBlockSchema>;

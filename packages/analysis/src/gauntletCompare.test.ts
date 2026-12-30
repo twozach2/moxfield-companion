@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
   gauntletCompareReportSchema,
+  gauntletRevisionCompareReportSchema,
   type GauntletCompareReport,
 } from '@moxfield-companion/contracts';
 import { trialBalanced24SeatOrder } from '@moxfield-companion/domain';
-import { computeGauntletComparison } from './gauntletCompare.js';
+import { computeGauntletComparison, computeGauntletRevisionComparison } from './gauntletCompare.js';
 
 const scenarios = [
   { id: 'scenario-a', slug: 'first' },
@@ -58,6 +59,170 @@ const prefix = (focalOutcome: 'win' | 'loss' | 'draw') =>
   );
 
 const singleScenario = [{ id: 'scenario-a', slug: 'only' }];
+
+function revisionComparison() {
+  const first = {
+    ...experiment,
+    pilotProfile: 'focal:stock',
+    adapterVersion: `forge-focal-v1:${'a'.repeat(64)}`,
+    collectionMode: 'exploratory',
+  };
+  const second = {
+    ...first,
+    id: 'candidate',
+    experimentKey: 'two',
+    focalRevisionId: 'updated-revision',
+    focalFunctionalHash: 'updated-hash',
+  };
+  const arm = (experiment: typeof first, slots: CompareSlot[]) => ({
+    experiment,
+    revision: {
+      id: experiment.focalRevisionId,
+      deckId: experiment.focalDeckId,
+      functionalHash: experiment.focalFunctionalHash,
+      normalizationVersion: '1',
+      cards: [],
+    },
+    slots,
+  });
+  return {
+    gamesPerScenario: 24,
+    scenarios: singleScenario.map((scenario) => ({
+      ...scenario,
+      opponents: [1, 2, 3].map((n) => ({
+        deckId: `opp-${String(n)}`,
+        revisionId: `opp-revision-${String(n)}`,
+        functionalHash: String(n).repeat(64),
+      })),
+    })),
+    baseline: arm(first, fixtureASlots()),
+    candidate: arm(second, [
+      ...fixtureCandidateSlots(),
+      fixtureSlot('scenario-a', 24, { focalOutcome: 'loss' }),
+    ]),
+  };
+}
+
+describe('computeGauntletRevisionComparison (M08)', () => {
+  it('uses the frozen prefix, exposes sensitivity bounds, and leaves pilot A/B strict', () => {
+    const input = revisionComparison();
+    const report = gauntletRevisionCompareReportSchema.parse(
+      computeGauntletRevisionComparison(input),
+    );
+    expect(report.baseline.coverage).toMatchObject({
+      naturalCompletions: 4,
+      planned: 24,
+      wins: 2,
+      missingOutcomeBounds: { lower: 2 / 24, upper: 22 / 24 },
+    });
+    expect(report.candidate.coverage).toMatchObject({
+      naturalCompletions: 4,
+      planned: 24,
+      wins: 3,
+    });
+    expect(report.observedWinRateDelta).toBe(0.25);
+    expect(report.baseline.scenarios[0]?.seats.map(({ coverage }) => coverage.planned)).toEqual([
+      6, 6, 6, 6,
+    ]);
+    expect(report.candidate.clearsNaturalCoverageGate).toBe(false);
+    expect(() => computeGauntletComparison(input)).toThrow('focalRevisionId');
+  });
+
+  it.each([
+    ['packId', 'another-pack'],
+    ['packDigest', 'another-digest'],
+    ['focalDeckId', 'another-deck'],
+    ['engineBuild', 'another-build'],
+    ['adapterVersion', `forge-focal-v1:${'b'.repeat(64)}`],
+    ['seatPolicy', 'another-policy'],
+    ['timeLimitPerGameMs', 240_000],
+    ['pilotProfile', 'focal:custom:reviewed'],
+    ['pilotMc', 'max'],
+    ['rulesProfileJson', '{"rulesetId":"another"}'],
+  ] as const)('rejects a changed %s rather than attributing it to the deck edit', (key, value) => {
+    const input = revisionComparison();
+    Object.assign(input.candidate.experiment, { [key]: value });
+    expect(() => computeGauntletRevisionComparison(input)).toThrow(
+      key === 'rulesProfileJson' ? 'rulesProfile' : key,
+    );
+  });
+
+  it('requires 23 natural finishes in a 24-slot cycle to clear the screen', () => {
+    const input = revisionComparison();
+    const games = prefix('draw').filter((slot) => slot.scenarioId === 'scenario-a');
+    input.baseline.slots = games.slice(0, 23);
+    input.candidate.slots = games.slice(0, 22);
+    const report = computeGauntletRevisionComparison(input);
+    expect(report.baseline.clearsNaturalCoverageGate).toBe(true);
+    expect(report.candidate.clearsNaturalCoverageGate).toBe(false);
+  });
+
+  it('rejects out-of-allocation counts and a field containing the subject', () => {
+    const input = revisionComparison();
+    expect(() => computeGauntletRevisionComparison({ ...input, gamesPerScenario: 72 })).toThrow(
+      'exceeds the planned allocation',
+    );
+    expect(() => computeGauntletRevisionComparison({ ...input, gamesPerScenario: 23 })).toThrow(
+      'multiple of 24',
+    );
+    input.scenarios[0]!.opponents[0]!.deckId = input.baseline.experiment.focalDeckId;
+    expect(() => computeGauntletRevisionComparison(input)).toThrow('refuses focal mirrors');
+  });
+
+  it('requires verified exact revisions, consistent normalization, and a functional change', () => {
+    const input = revisionComparison();
+    const candidate = input.candidate;
+    expect(() =>
+      computeGauntletRevisionComparison({
+        ...input,
+        candidate: { ...candidate, revision: input.baseline.revision },
+      }),
+    ).toThrow('archived focal snapshot');
+    expect(() =>
+      computeGauntletRevisionComparison({
+        ...input,
+        candidate: {
+          ...candidate,
+          revision: { ...candidate.revision, normalizationVersion: 'other' },
+        },
+      }),
+    ).toThrow('normalization version');
+    const sameRevision = {
+      ...input.baseline,
+      experiment: { ...input.baseline.experiment, id: candidate.experiment.id },
+    };
+    expect(() => computeGauntletRevisionComparison({ ...input, candidate: sameRevision })).toThrow(
+      'distinct revisions',
+    );
+    candidate.revision.functionalHash = candidate.experiment.focalFunctionalHash =
+      input.baseline.revision.functionalHash;
+    expect(() => computeGauntletRevisionComparison(input)).toThrow('same functional deck hash');
+  });
+
+  it('requires a content-pinned runtime and like-for-like qualified custom recipes', () => {
+    const input = revisionComparison();
+    const a = input.baseline.experiment;
+    const b = input.candidate.experiment;
+    const adapter = a.adapterVersion;
+    a.adapterVersion = b.adapterVersion = 'forge-v1';
+    expect(() => computeGauntletRevisionComparison(input)).toThrow(
+      'fingerprinted focal experiments',
+    );
+    a.adapterVersion = b.adapterVersion = adapter;
+    const digest = 'b'.repeat(64);
+    a.pilotProfile = b.pilotProfile = `focal:custom:${digest}`;
+    expect(() => computeGauntletRevisionComparison(input)).toThrow('qualified custom');
+    a.collectionMode = 'qualified';
+    expect(() => computeGauntletRevisionComparison(input)).toThrow('same explicit collection mode');
+    b.collectionMode = 'qualified';
+    expect(computeGauntletRevisionComparison(input)).toMatchObject({
+      recipesDigest: digest,
+      collectionMode: 'qualified',
+    });
+    b.pilotProfile = `focal:custom:${'c'.repeat(64)}`;
+    expect(() => computeGauntletRevisionComparison(input)).toThrow('pilotProfile');
+  });
+});
 
 const fixtureSlot = (
   scenarioId: string,

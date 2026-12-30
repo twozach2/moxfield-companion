@@ -120,6 +120,13 @@ This homogeneous-pod design isolates strategic pressure and keeps comparisons un
 
 If only one or two suitable benchmark decks are available for an archetype, a development run may reuse lists with independently shuffled libraries; mark the pack as provisional and identify duplicates. Do not market such a result as broad archetype coverage. A published standard pack requires reviewed distinct opponents.
 
+Reference results and competitive matches are different leagues. The benchmark
+and experiment ledgers store reference evidence only. A competitive match
+would pin the exact revision and reviewed policy for each of the four seats;
+its results must use a separate ledger and standings, never a reference pack.
+The [competitive identity command](docs/gauntlet-pilot-evaluation.md#reference-and-competitive-leagues)
+validates the proposed identity, not qualification or admission to play.
+
 ### 3.3 Benchmark quality and versioning
 
 A meaningful benchmark must be a credible decklist, not intentionally weak or artificially perfect. Review the actual lists for legal card identities, commander and color identity, intended rules profile, mana base, executable win conditions, interaction, and appropriate power.

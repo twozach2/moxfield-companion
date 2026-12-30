@@ -4,6 +4,33 @@ Working protocol, written before measuring any new pilot era. The goal is
 to estimate a deck's performance against a specified reference field, not
 to infer its win rate at a human table.
 
+## Reference and competitive leagues
+
+`league: "reference"` identifies existing benchmark evidence independently
+of `qualified` or `exploratory` collection mode. Reference rows remain in the
+original ledger; their experiment keys, pack digests, and comparisons do not
+change. Older saved reference reports predate the league label. The current
+reports carry it and bump their JSON versions where it was added.
+
+`pnpm companion gauntlet competitive-identity <manifest> --json` only
+fingerprints a proposed table. Its version 1 JSON manifest requires:
+
+| Field                     | Required contents                                                                                                                                                                                           |
+| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `schemaVersion`, `league` | `1`, `"competitive"`                                                                                                                                                                                        |
+| `rules`                   | `rulesetId`, `rulesetDigest`                                                                                                                                                                                |
+| `runtime`                 | `adapterVersion`, `engineJarSha256`, `launcherSha256`, `resourcesSha256`, `timeLimitPerGameMs`                                                                                                              |
+| `seats`                   | Exactly one row for each numbered seat 1–4 with `deckId`, `revisionId`, `functionalHash`, and `pilot`                                                                                                       |
+| `seats[].pilot`           | Explicit `arm` (`stock` or `custom`), `policyId`, `monteCarlo` (`off`, `on`, or `max`), `reviewSha256`; custom also requires `recipesSha256` (`null` for a reviewed built-in binding without a recipe file) |
+
+Use lowercase 64-digit hex digests. The key binds the seat numbers, not JSON
+array order. Exact mirrors can be listed explicitly; conflicting identities for
+the same revision are refused. This isn't a trial ID or a claim that two games
+have the same deal. The command doesn't verify the referenced bytes, approve
+seats, or enqueue games. Competitive execution needs per-seat qualification
+and launcher support; future competitive evidence must stay outside reference
+standings and A/B reports.
+
 ## Lock the comparison
 
 - Start with three combo subjects and three controls spanning the default-era
@@ -50,6 +77,101 @@ to infer its win rate at a human table.
    6 percentage points; a between-arm difference can have a wider margin,
    and games sharing an engine batch may not be independent.
 
+## Import to qualified evidence
+
+Use one local archive throughout. Set `archive` to its path, `manifest` to
+an authorized import manifest, `deck` to the subject's manifest key, `pack`
+to a reviewed reference pack ID, and `rules` to a reviewed ruleset ID. The
+pack manifest in `GAUNTLET_PACKS_DIR` must pin opponent revisions already
+in the archive; use `decks list` and `deck show` to obtain their exact IDs
+and hashes. Start with a local catalog and combo dataset installed, a pinned
+`FORGE_HOME`, `GAUNTLET_ENABLED=true`, and `RULESET_ID` set to `$rules`.
+Set `GAUNTLET_REVIEWS_DIR` to the directory of human-reviewed JSON artifacts
+and `GAUNTLET_READINESS_EVIDENCE` to the matching fixture-suite receipt
+(`FORGE_PILOT_RESULTS=/absolute/path/to/receipt.json sh scripts/test-forge-pilot.sh`).
+The review and receipt must match the subject, runtime and requested pilot.
+Importing a deck does not review it.
+
+```sh
+pnpm typecheck
+pnpm companion --db "$archive" import --manifest "$manifest"
+pnpm companion --db "$archive" decks list
+pnpm companion --db "$archive" deck show --id "$deck" --json
+pnpm companion --db "$archive" audit --deck "$deck" --ruleset "$rules"
+pnpm companion --db "$archive" combos --deck "$deck"
+pnpm companion --db "$archive" gauntlet doctor
+pnpm companion --db "$archive" gauntlet packs list
+pnpm companion --db "$archive" gauntlet readiness --deck "$deck"
+```
+
+Import prints the resulting revision and whether its functional hash changed.
+A successful import is neither a legality check nor pilot qualification.
+Resolve any audit failures or missing review/fixture evidence before scheduling.
+Run `deck diff --id "$deck" --functional-only` after importing an edit to
+see the specific card changes. Use the same `--db "$archive"` for that diff.
+
+For a reviewed default-arm run, preview and enqueue one full seat rotation
+per scenario. A refused preview names the blockers; do not switch to
+`exploratory` unless you explicitly want preliminary, non-qualification data.
+For isolated focal stock/custom pilots, use the matching launcher flags on
+all three commands as in [the focal-worker example](#run-a-focal-only-worker-experiment).
+
+```sh
+pnpm companion --db "$archive" gauntlet preview \
+  --deck "$deck" --pack "$pack" --games 24 --mode qualified
+pnpm companion --db "$archive" gauntlet enqueue \
+  --deck "$deck" --pack "$pack" --games 24 --mode qualified
+pnpm companion --db "$archive" gauntlet worker --parallel 1
+```
+
+From another terminal while the worker runs, or after it exits:
+
+```sh
+pnpm companion --db "$archive" gauntlet status
+pnpm companion --db "$archive" gauntlet status \
+  --deck "$deck" --revision current --pack "$pack" --mode qualified
+pnpm companion --db "$archive" gauntlet evidence "$deck"
+pnpm companion --db "$archive" gauntlet standings --pack "$pack" --mode qualified
+pnpm companion --db "$archive" gauntlet diagnostics \
+  --deck "$deck" --revision current --pack "$pack" --mode qualified
+```
+
+Check the natural sample as well as the win count. A worker can drain the
+claimable queue while failed, paused, canceled, or incompatible work remains.
+Standings keep producing cohorts separate. Add `--pilot` with the exact
+recorded profile or `--revision` with the exact producing focal revision ID
+(not its prefix or the opponent's revision). Choose `--sort rate`, `sample`
+or `name` within each cohort. Qualification describes admission; it is not
+proof of a sufficient natural sample. Inspect diagnostics on each tested
+revision alongside a revision comparison to distinguish changed pilot activity
+from a raw change in the observed win rate.
+
+### Manage queued work
+
+Without a selector, `status` shows the entire archive's materialized queue,
+per-deck totals, and individual experiments. The rate counts settled slots
+in the trailing 60 minutes, including censored results and recorded errors;
+failed retries are separate. ETA is remaining active pending plus leased
+slots divided by measured throughput for active experiments with work.
+If any contributing experiment has no recent settlements, the aggregate
+ETA is unknown. A lease is not a completion, and neither an ETA nor an empty
+queue proves planned coverage. Use detailed status or evidence for that check.
+
+```sh
+pnpm companion --db "$archive" gauntlet pause --deck "$deck" --pack "$pack" --mode qualified
+pnpm companion --db "$archive" gauntlet extend --deck "$deck" --pack "$pack" --mode qualified --games 48
+pnpm companion --db "$archive" gauntlet resume --deck "$deck" --pack "$pack" --mode qualified
+```
+
+`pause` stops new claims; already leased work may settle. `resume` continues
+without resetting retries. `prioritize` changes the claim order, not active
+leases. `extend` grows the same frozen allocation in full seat cycles (or
+fills gaps in the current target), preserving results and attempts.
+Use `cancel` to stop new claims permanently; pending slots remain visible but
+inactive, and in-flight work may still settle. Neither resume nor re-enqueue
+reopens a canceled experiment. Controls refuse ambiguous selectors before
+changing the queue; add `--revision` or `--pilot`, or use the exact ID.
+
 ## Drain safely on a Mac
 
 Host sleep can expire all active leases at once and spend retry attempts
@@ -68,6 +190,33 @@ sleep, and let in-flight batches settle. Verify both the unresolved and
 failed counts after the worker exits. A drained queue with failed slots
 is not a complete baseline; keep those slots visible and do not reset the
 retry budget without a separate recovery decision.
+
+## Select recorded experiments
+
+Point `--db` at the archive where the run was recorded. Use a deck UUID,
+`import:<localKey>`, or the local key. Revisions accept a UUID, unique prefix,
+1-based ordinal, or explicit `current`. Omitting the revision searches all
+recorded revisions, not just the current deck list.
+
+```sh
+pnpm companion --db "$archive" gauntlet status \
+  --deck "$deck" --revision 1 --pack "$pack" --pilot stock
+pnpm companion --db "$archive" gauntlet diagnostics \
+  --deck "$deck" --revision 1 --pack "$pack" --pilot custom --json
+pnpm companion --db "$archive" gauntlet compare \
+  --deck "$deck" --revision 1 --pack "$pack" \
+  --baseline-pilot stock --candidate-pilot custom --games 48 --json
+pnpm companion --db "$archive" gauntlet compare-revisions \
+  --deck "$deck" --baseline-revision 1 --candidate-revision 2 \
+  --pack "$pack" --pilot stock --games 48 --json
+```
+
+Each selection must match exactly one experiment. Add `--mode qualified` or
+`--mode exploratory` to distinguish collections, or replace `custom` with the
+exact recorded pilot profile. If ambiguity remains, the error lists matching
+IDs with their revision, pack, pilot, and mode. Use both explicit IDs for a
+comparison when no common filter can distinguish the desired arms. These are
+read-only reports; selection never qualifies a run or relaxes compatibility.
 
 ## Reporting contract for `gauntlet compare`
 
@@ -100,6 +249,29 @@ to the actual completing batch before producing batch-based intervals.
 Otherwise report descriptive differences and coverage, or run
 independently started one-game batches for the inference set. Never use a
 paired interval based on slot index alone.
+
+## Compare two edits of the same deck
+
+Enqueue the baseline while its revision is current. Import the edit as a new
+revision, then enqueue the candidate with the same frozen reference pack,
+launcher, rules and watchdog. Use a focal stock pilot for both, or use the
+same custom pilot binding with both revisions qualified. Choose the common
+allocation before looking at outcomes. Select the revisions as above, or use
+the two IDs for an exact comparison.
+
+```sh
+pnpm companion gauntlet compare-revisions <baseline-experiment-id> <candidate-experiment-id> --games 48 --json
+```
+
+This read-only report uses the exact archived snapshots, not the current
+revision. It refuses mirrors, different pilot/recipe bindings, incompatible
+runtimes or rules, and revisions with only printing changes. Use fingerprinted
+focal experiments; a stock desktop jar version alone cannot identify the exact
+runtime. An exploratory comparison remains exploratory. The report shows the
+functional edits, coverage by scenario and seat, missing-outcome bounds, and
+whether each arm clears the 95% natural-completion screen. The observed delta
+is descriptive, especially below that screen. Slot indices set the allocation;
+they do not pair the shuffles. Use `gauntlet compare` to compare pilots instead.
 
 ## Inspect recorded pilot activity
 

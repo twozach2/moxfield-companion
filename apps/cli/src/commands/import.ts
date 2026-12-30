@@ -14,24 +14,52 @@ const STATUS_MARKS: Record<DeckImportOutcome['status'], string> = {
   failed: '✗',
 };
 
+function formatRevision(deck: DeckImportOutcome): string | null {
+  if (deck.revisionId === null) return null;
+  const revision = `revision ${deck.revisionId}`;
+  const change = deck.change;
+  if (change === null) return revision;
+  switch (change.kind) {
+    case 'initial':
+      return `${revision} · first current snapshot`;
+    case 'unchanged':
+      return `${revision} · no content change`;
+    case 'printing_only':
+      return `${revision} · printing-only change vs ${change.previousRevisionId}`;
+    case 'functional_hash_changed':
+      return `${revision} · functional hash changed vs ${change.previousRevisionId} (see deck diff for exact edits)`;
+  }
+}
+
 function formatImportReport(report: ImportReport): string {
   const lines: string[] = [];
   lines.push(report.dryRun ? 'Import preview (dry run; nothing written)' : 'Import report');
   for (const deck of report.decks) {
     const mark = STATUS_MARKS[deck.status];
+    const previousRevisionId = deck.change?.previousRevisionId ?? null;
+    const status =
+      report.dryRun && deck.status === 'imported'
+        ? 'previewed'
+        : deck.status === 'unchanged' &&
+            previousRevisionId !== null &&
+            previousRevisionId !== deck.revisionId
+          ? 'reused'
+          : deck.status;
     const detail =
       deck.status === 'failed'
         ? `failed: ${deck.error ?? 'unknown error'}`
-        : `${deck.revisionCount} revision(s), ${deck.cardCount} cards, ${deck.unresolvedCount} unresolved`;
-    lines.push(`  ${mark} ${deck.localKey}  ${deck.status}  ${detail}`);
+        : `${deck.revisionCount} revision(s), ${deck.cardCount} cards, ${deck.unresolvedCount} unresolved slot(s)`;
+    lines.push(`  ${mark} ${deck.localKey}  ${status}  ${detail}`);
+    const revision = formatRevision(deck);
+    if (revision !== null) lines.push(`      ${revision}`);
     for (const warning of deck.warnings) {
       const at = warning.line === null ? '' : `[line ${warning.line}] `;
       lines.push(`      warning: ${at}${warning.message}`);
     }
   }
   lines.push(
-    `Summary: ${report.deckCount} deck(s): ${report.importedCount} imported, ` +
-      `${report.unchangedCount} unchanged, ${report.placeholderCount} placeholder, ` +
+    `Summary: ${report.deckCount} deck(s): ${report.importedCount} ${report.dryRun ? 'previewed' : 'imported'}, ` +
+      `${report.unchangedCount} unchanged/reused, ${report.placeholderCount} placeholder, ` +
       `${report.failedCount} failed`,
   );
   if (report.expectedDeckCount !== null) {
@@ -41,6 +69,7 @@ function formatImportReport(report: ImportReport): string {
     const at = warning.line === null ? '' : `[line ${warning.line}] `;
     lines.push(`warning: ${at}${warning.message}`);
   }
+  lines.push('Import validation only; use audit or gauntlet preview for qualification.');
   return lines.join('\n');
 }
 

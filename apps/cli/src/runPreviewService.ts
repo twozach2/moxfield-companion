@@ -390,6 +390,7 @@ export function buildRunPreviewReport(
   return {
     schemaVersion: GAUNTLET_RUN_PREVIEW_REPORT_VERSION,
     command: 'gauntlet-run-preview',
+    league: 'reference',
     ok: true,
     mode: request.mode,
     scope: request.scope,

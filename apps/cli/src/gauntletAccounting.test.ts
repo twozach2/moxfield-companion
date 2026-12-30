@@ -6,6 +6,8 @@ import {
   gauntletEvidenceReportSchema,
   gauntletStandingsReportSchema,
   gauntletStatusDetailReportSchema,
+  gauntletStatusListReportSchema,
+  gauntletQueueControlReportSchema,
 } from '@moxfield-companion/contracts';
 import {
   claimNextBatch,
@@ -38,6 +40,7 @@ beforeEach(() => {
 
 afterEach(() => {
   resetOutputWriters();
+  vi.useRealTimers();
   process.exitCode = 0;
   vi.unstubAllEnvs();
   cleanTempDirs();
@@ -343,8 +346,11 @@ describe('persisted contract Fixture A (N=24)', () => {
     expect(status.exitCode).toBe(0);
     expect(status.err).toBe('');
     const statusReport = gauntletStatusDetailReportSchema.parse(JSON.parse(status.out));
-    // Version 3 carries each experiment's collection mode (VAL-QUAL-012).
-    expect(statusReport.schemaVersion).toBe(3);
+    expect(statusReport).toMatchObject({
+      schemaVersion: 5,
+      league: 'reference',
+      throughputWindowMinutes: 60,
+    });
     expect(statusReport.scenarios).toBe(1);
     expect(statusReport.warnings).toEqual([]);
     expect(statusReport.slots).toEqual({
@@ -427,6 +433,24 @@ describe('persisted contract Fixture A (N=24)', () => {
     });
     expect(compareReport.observedWinRateDelta).toBe(0.25);
     expect(compareReport.conditionalOnCompletion).toBe(true);
+    const selectedCompare = await runCli(fixture.dbPath, [
+      'gauntlet',
+      'compare',
+      '--deck',
+      'sunfall-vanguard',
+      '--revision',
+      'current',
+      '--baseline-pilot',
+      'default',
+      '--candidate-pilot',
+      'candidate',
+      '--pack',
+      PACK_ID,
+      '--games',
+      '24',
+      '--json',
+    ]);
+    expect(selectedCompare).toEqual(compare);
 
     // Evidence: the certified tally and the experiment coverage match the
     // status numbers exactly; the legacy trial stays in its own partition.
@@ -481,6 +505,50 @@ describe('persisted contract Fixture A (N=24)', () => {
     const standings = await runCli(fixture.dbPath, ['gauntlet', 'standings', '--json']);
     expect(standings.exitCode).toBe(0);
     const standingsReport = gauntletStandingsReportSchema.parse(JSON.parse(standings.out));
+    expect(standingsReport.league).toBe('reference');
+    const selected = await runCli(fixture.dbPath, [
+      'gauntlet',
+      'standings',
+      '--pack',
+      PACK_ID,
+      '--pilot',
+      'candidate',
+      '--revision',
+      evidenceReport.currentRevisionId!,
+      '--mode',
+      'exploratory',
+      '--sort',
+      'sample',
+      '--json',
+    ]);
+    expect(selected.exitCode, selected.err).toBe(0);
+    const filteredStandings = gauntletStandingsReportSchema.parse(JSON.parse(selected.out));
+    expect(filteredStandings).toMatchObject({
+      schemaVersion: 4,
+      legacyTrials: 0,
+      certifiedTrials: 6,
+      suspectTrials: 0,
+    });
+    expect(
+      filteredStandings.standings.map(({ collectionMode, pilotProfile }) => [
+        collectionMode,
+        pilotProfile,
+      ]),
+    ).toEqual(Array.from({ length: 3 }, () => ['exploratory', 'candidate']));
+    expect(
+      filteredStandings.standings.find((row) => row.deckId === fixture.focalId)?.focal,
+    ).toMatchObject({ wins: 3, losses: 0, draws: 1 });
+    const empty = await runCli(fixture.dbPath, [
+      'gauntlet',
+      'standings',
+      '--revision',
+      evidenceReport.currentRevisionId!.slice(0, 8),
+    ]);
+    expect(empty.out).toContain('No recorded evidence matches the selection.');
+    expect(
+      gauntletStandingsReportSchema.safeParse({ ...standingsReport, league: 'competitive' })
+        .success,
+    ).toBe(false);
     expect(standingsReport.legacyTrials).toBe(1);
     expect(standingsReport.certifiedTrials).toBe(12);
     expect(standingsReport.suspectTrials).toBe(1);
@@ -576,6 +644,163 @@ describe('persisted contract Fixture A (N=24)', () => {
     expect(standingsHuman.exitCode).toBe(0);
     expect(standingsHuman.out).toContain('as opponent (appearances, not focal games):');
     expect(standingsHuman.out).toContain("deck's appearances never carry its own revision");
+  });
+
+  it('lists ambiguous deck experiments without guessing, and reads one when filtered', async () => {
+    const fixture = await seedFixtureA('mfc-cli-selector-');
+    const before = fs.readFileSync(fixture.dbPath);
+    const args = ['gauntlet', 'status', '--deck', 'import:sunfall-vanguard', '--json'];
+    const ambiguous = await runCli(fixture.dbPath, args);
+    expect(ambiguous).toMatchObject({ exitCode: 2, out: '' });
+    expect(ambiguous.err).toContain('multiple experiments match');
+    for (const [id, pilot] of [
+      [fixture.baselineId, 'default'],
+      [fixture.candidateId, 'candidate'],
+    ]) {
+      expect(ambiguous.err).toContain(`${id} · revision`);
+      expect(ambiguous.err).toContain(
+        `pack ${PACK_ID} · pilot ${pilot} (MC off) · exploratory · active`,
+      );
+    }
+    const filtered = await runCli(fixture.dbPath, [...args, '--pilot', 'candidate']);
+    const direct = await runCli(fixture.dbPath, [
+      'gauntlet',
+      'status',
+      fixture.candidateId,
+      '--json',
+    ]);
+    expect(filtered.exitCode, filtered.err).toBe(0);
+    expect(filtered).toEqual(direct);
+    const none = await runCli(fixture.dbPath, [...args, '--pack', 'another-pack']);
+    expect(none).toMatchObject({ exitCode: 2, out: '' });
+    expect(none.err).toContain('no experiments match');
+    const missingDeck = await runCli(fixture.dbPath, [
+      'gauntlet',
+      'status',
+      '--pilot',
+      'candidate',
+      '--json',
+    ]);
+    expect(missingDeck).toMatchObject({ exitCode: 2, out: '' });
+    expect(missingDeck.err).toContain('provide an experiment ID or --deck');
+    expect(fs.readFileSync(fixture.dbPath).equals(before)).toBe(true);
+  });
+
+  it('measures all queue work and controls one selected experiment without rewriting its history', async () => {
+    vi.setSystemTime(new Date(NOW));
+    const fixture = await seedFixtureA('mfc-cli-queue-');
+    const { dbPath, candidateId } = fixture;
+    const selector = [
+      '--deck',
+      'sunfall-vanguard',
+      '--revision',
+      'current',
+      '--pack',
+      PACK_ID,
+      '--pilot',
+      'candidate',
+    ];
+    const status = async () => {
+      const output = await runCli(dbPath, ['gauntlet', 'status', '--json']);
+      expect(output.exitCode, output.err).toBe(0);
+      return gauntletStatusListReportSchema.parse(JSON.parse(output.out));
+    };
+    const initial = await status();
+    expect(initial.throughputWindowMinutes).toBe(60);
+    expect(initial.queue).toMatchObject({
+      total: 48,
+      pending: 32,
+      leased: 2,
+      resolved: 12,
+      failed: 2,
+      censored: 2,
+      errors: 2,
+      resolvedLastHour: 12,
+      activeRemaining: 34,
+      etaHours: 2.8,
+    });
+    expect(initial.decks).toEqual([
+      { deckId: fixture.focalId, deckName: initial.experiments[0]?.deckName, ...initial.queue },
+    ]);
+    const ctl = async (action: string, extra: string[] = []) => {
+      const output = await runCli(dbPath, ['gauntlet', action, ...selector, ...extra, '--json']);
+      expect(output.exitCode, output.err).toBe(0);
+      return gauntletQueueControlReportSchema.parse(JSON.parse(output.out));
+    };
+    const ambiguous = await runCli(dbPath, [
+      'gauntlet',
+      'pause',
+      '--deck',
+      'sunfall-vanguard',
+      '--json',
+    ]);
+    expect(ambiguous).toMatchObject({ exitCode: 2, out: '' });
+    expect((await status()).queue.activeRemaining).toBe(34);
+    expect(await ctl('pause')).toMatchObject({ status: 'paused', experimentId: candidateId });
+    expect((await status()).queue).toMatchObject({
+      pending: 32,
+      leased: 2,
+      activeRemaining: 17,
+      etaHours: 2.8,
+    });
+    const invalid = await runCli(dbPath, ['gauntlet', 'extend', ...selector, '--games', '25junk']);
+    expect(invalid).toMatchObject({ exitCode: 2, out: '' });
+    const ledger = openDatabase(dbPath, { migrate: false });
+    const existing = ledger.sqlite.prepare(
+      "SELECT id, state, attempts, outcome FROM gauntlet_experiment_slots WHERE experiment_id = ? AND state != 'pending' ORDER BY slot_index",
+    );
+    try {
+      const before = existing.all(candidateId);
+      const claim = () =>
+        claimNextBatch(ledger.db, {
+          workerId: 'queue-test',
+          batchSize: 1,
+          leaseTtlMs: 60_000,
+          now: NOW,
+          pilotProfile: 'candidate',
+          pilotMc: 'off',
+        });
+      expect(claim()).toBeNull();
+      // A missing planned row below existing indices must not collide on extension.
+      ledger.sqlite
+        .prepare(
+          `DELETE FROM gauntlet_experiment_slots WHERE id = (
+        SELECT id FROM gauntlet_experiment_slots WHERE experiment_id = ? AND state = 'pending' ORDER BY slot_index LIMIT 1
+      )`,
+        )
+        .run(candidateId);
+      expect(await ctl('extend', ['--games', '25'])).toMatchObject({
+        status: 'paused',
+        targetGamesPerScenario: 48,
+        addedSlots: 25,
+      });
+      expect(existing.all(candidateId)).toEqual(before);
+      expect(await ctl('resume')).toMatchObject({ status: 'active' });
+      expect(await ctl('prioritize')).toMatchObject({ status: 'active' });
+      expect((await status()).experiments[0]?.experimentId).toBe(candidateId);
+      const live = claim();
+      expect(live?.slots[0]?.experimentId).toBe(candidateId);
+      expect(await ctl('cancel')).toMatchObject({ status: 'canceled' });
+      expect(claim()).toBeNull();
+      if (!live?.slots[0]) throw new Error('expected a pre-cancellation lease');
+      settleSlot(ledger, live.lease.id, live.slots[0], 'win');
+    } finally {
+      closeDatabase(ledger);
+    }
+    const resumeCanceled = await runCli(dbPath, ['gauntlet', 'resume', ...selector, '--json']);
+    expect(resumeCanceled).toMatchObject({ exitCode: 2, out: '' });
+    expect(resumeCanceled.err).toContain('cancellation is terminal');
+    const final = await status();
+    expect(final.queue).toMatchObject({ resolved: 13, failed: 2, activeRemaining: 17 });
+    expect(final.experiments[0]).toMatchObject({
+      status: 'canceled',
+      etaHours: null,
+      target: 48,
+      total: 48,
+      resolved: 7,
+    });
+    vi.setSystemTime(new Date('2026-01-01T02:00:00.000Z'));
+    expect((await status()).queue).toMatchObject({ resolvedLastHour: 0, etaHours: null });
   });
 
   it('removing one pending row changes absent rows only (VAL-ACC-005)', async () => {

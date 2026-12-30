@@ -21,6 +21,7 @@ import {
 import type { NormalizedCardSlot } from '@moxfield-companion/domain';
 import { print, printJson, runCommand } from '../io.js';
 import { withDatabase } from '../context.js';
+import { rowToSlot } from '../revisionSlots.js';
 
 const BOARD_TITLES: Record<Board, string> = {
   commanders: 'Commanders',
@@ -330,45 +331,6 @@ export function registerDeck(program: Command): void {
         });
       }),
     );
-}
-
-function rowToSlot(row: {
-  board: string;
-  quantity: number;
-  rawName: string;
-  canonicalName: string | null;
-  oracleId: string | null;
-  printingId: string | null;
-  sourceCardId: string | null;
-  setCode: string | null;
-  collectorNumber: string | null;
-  finish: string;
-  language: string | null;
-  tagsJson: string;
-}): NormalizedCardSlot {
-  let tags: string[] = [];
-  try {
-    const parsed: unknown = JSON.parse(row.tagsJson);
-    if (Array.isArray(parsed)) {
-      tags = parsed.filter((tag): tag is string => typeof tag === 'string');
-    }
-  } catch {
-    tags = [];
-  }
-  return {
-    board: row.board as Board,
-    quantity: row.quantity,
-    rawName: row.rawName,
-    canonicalName: row.canonicalName,
-    oracleId: row.oracleId,
-    printingId: row.printingId,
-    sourceCardId: row.sourceCardId,
-    setCode: row.setCode,
-    collectorNumber: row.collectorNumber,
-    finish: row.finish as NormalizedCardSlot['finish'],
-    language: row.language,
-    tags,
-  };
 }
 
 function listRevisionOrdinal(handle: DatabaseHandle, deckId: string, revisionId: string): number {

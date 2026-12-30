@@ -4,7 +4,11 @@ import {
   isNaturalSourceRecord,
   resolveRecordedFocalSeat,
 } from '@moxfield-companion/domain';
-import type { GauntletOutcome } from '@moxfield-companion/contracts';
+import type {
+  GauntletEffectiveCollectionMode,
+  GauntletOutcome,
+  GauntletStandingsReport,
+} from '@moxfield-companion/contracts';
 
 /**
  * Per-deck outcome aggregation across all recorded trials (GAUNTLET-PLAN.md
@@ -23,7 +27,6 @@ import type { GauntletOutcome } from '@moxfield-companion/contracts';
  *   never be merged into the focal benchmark score (§3.4).
  */
 export interface StandingTrial {
-  runId: string;
   packId: string;
   focalDeckId: string;
   /** Seat index (1-based) → deck id occupying that seat. */
@@ -73,6 +76,8 @@ export interface StandingTrial {
   adapterVersion?: string | null;
   pilotProfile?: string | null;
   pilotMc?: string | null;
+  /** Effective collection admission; absent for ledger-era trials. */
+  collectionMode?: GauntletEffectiveCollectionMode | null;
 }
 
 /**
@@ -91,6 +96,7 @@ export interface CohortProvenance {
   scheduleVersion: string | null;
   pilotProfile: string | null;
   pilotMc: string | null;
+  collectionMode: GauntletEffectiveCollectionMode;
 }
 
 const COHORT_PROVENANCE_KEYS = [
@@ -103,6 +109,7 @@ const COHORT_PROVENANCE_KEYS = [
   'scheduleVersion',
   'pilotProfile',
   'pilotMc',
+  'collectionMode',
 ] as const;
 
 function provenanceOf(trial: StandingTrial): CohortProvenance {
@@ -116,7 +123,26 @@ function provenanceOf(trial: StandingTrial): CohortProvenance {
     scheduleVersion: trial.scheduleVersion ?? null,
     pilotProfile: trial.pilotProfile ?? null,
     pilotMc: trial.pilotMc ?? null,
+    collectionMode: trial.collectionMode ?? 'ledger-era',
   };
+}
+
+/** Full cohort order, independent of any rank or deck name. */
+export function compareStandingsCohorts(
+  a: CohortProvenance & { packId: string },
+  b: CohortProvenance & { packId: string },
+): number {
+  const byPack = compareStrings(a.packId, b.packId);
+  if (byPack !== 0) return byPack;
+  for (const field of COHORT_PROVENANCE_KEYS) {
+    const left = a[field];
+    const right = b[field];
+    if (left === right) continue;
+    if (left === null) return -1;
+    if (right === null) return 1;
+    return compareStrings(left, right);
+  }
+  return 0;
 }
 
 /**
@@ -141,6 +167,7 @@ export interface StandingTally {
 export interface DeckStanding extends CohortProvenance {
   packId: string;
   deckId: string;
+  deckName: string;
   /**
    * Marks what the provenance fields identify: the producing focal cohort
    * behind the row. One deck may hold several rows under the same pack
@@ -157,28 +184,70 @@ function emptyTally(): StandingTally {
   return { games: 0, wins: 0, losses: 0, draws: 0, timeouts: 0, errors: 0 };
 }
 
-export function computeStandings(trials: StandingTrial[]): DeckStanding[] {
-  const byKey = new Map<string, DeckStanding>();
-  const rowFor = (packId: string, deckId: string, provenance: CohortProvenance): DeckStanding => {
-    const key = JSON.stringify([packId, deckId, COHORT_PROVENANCE_KEYS.map((k) => provenance[k])]);
-    let row = byKey.get(key);
+export function naturalStandingSample(tally: StandingTally): number {
+  return tally.wins + tally.losses + tally.draws;
+}
+
+type StandingSort = GauntletStandingsReport['filters']['sort'];
+
+function compareStandings(a: DeckStanding, b: DeckStanding, sort: StandingSort): number {
+  const byCohort = compareStandingsCohorts(a, b);
+  if (byCohort !== 0) return byCohort;
+  if (sort !== 'name') {
+    const aSample = naturalStandingSample(a.focal);
+    const bSample = naturalStandingSample(b.focal);
+    if (sort === 'rate' && aSample > 0 && bSample > 0) {
+      const byRate = b.focal.wins * aSample - a.focal.wins * bSample;
+      if (byRate !== 0) return byRate;
+    }
+    // Break rate ties by the natural sample, putting no evidence after 0%.
+    if (aSample !== bSample) return bSample - aSample;
+  }
+  return compareStrings(a.deckName, b.deckName) || compareStrings(a.deckId, b.deckId);
+}
+
+export function computeStandings(
+  trials: readonly StandingTrial[],
+  {
+    sort = 'rate',
+    deckNames,
+  }: { sort?: StandingSort; deckNames?: ReadonlyMap<string, string> } = {},
+): DeckStanding[] {
+  const byCohort = new Map<string, Map<string, DeckStanding>>();
+  const standings: DeckStanding[] = [];
+  const rowFor = (
+    cohort: Map<string, DeckStanding>,
+    packId: string,
+    deckId: string,
+    provenance: CohortProvenance,
+  ): DeckStanding => {
+    let row = cohort.get(deckId);
     if (row === undefined) {
       row = {
         packId,
         deckId,
+        deckName: deckNames?.get(deckId) ?? deckId,
         ...provenance,
         provenancePerspective: PRODUCING_FOCAL_COHORT_PERSPECTIVE,
         focal: emptyTally(),
         opponent: emptyTally(),
       };
-      byKey.set(key, row);
+      cohort.set(deckId, row);
+      standings.push(row);
     }
     return row;
   };
 
   for (const trial of trials) {
     const provenance = provenanceOf(trial);
-    const focal = rowFor(trial.packId, trial.focalDeckId, provenance);
+    const { packId } = trial;
+    const key = JSON.stringify([packId, COHORT_PROVENANCE_KEYS.map((field) => provenance[field])]);
+    let cohort = byCohort.get(key);
+    if (cohort === undefined) {
+      cohort = new Map();
+      byCohort.set(key, cohort);
+    }
+    const focal = rowFor(cohort, packId, trial.focalDeckId, provenance);
     focal.focal.games += 1;
     // The recorded focal outcome is authoritative; without it, the seat
     // table resolves the focal seat only when the focal deck occupies
@@ -227,7 +296,7 @@ export function computeStandings(trials: StandingTrial[]): DeckStanding[] {
       if (deckId === undefined || deckId === trial.focalDeckId) {
         continue;
       }
-      const opponent = rowFor(trial.packId, deckId, provenance);
+      const opponent = rowFor(cohort, packId, deckId, provenance);
       opponent.opponent.games += 1;
       if (trial.outcome === 'draw') {
         opponent.opponent.draws += 1;
@@ -239,17 +308,5 @@ export function computeStandings(trials: StandingTrial[]): DeckStanding[] {
     }
   }
 
-  return [...byKey.values()].sort((a, b) => {
-    const byPack = compareStrings(a.packId, b.packId);
-    if (byPack !== 0) return byPack;
-    const byDeck = compareStrings(a.deckId, b.deckId);
-    if (byDeck !== 0) return byDeck;
-    // Deterministic full-cohort order after pack/deck: provenance fields
-    // in the evidence partition's key order, code-unit compared.
-    for (const field of COHORT_PROVENANCE_KEYS) {
-      const byField = compareStrings(a[field] ?? '', b[field] ?? '');
-      if (byField !== 0) return byField;
-    }
-    return 0;
-  });
+  return standings.sort((a, b) => compareStandings(a, b, sort));
 }

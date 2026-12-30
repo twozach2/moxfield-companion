@@ -298,6 +298,7 @@ export const benchmarkScenarios = sqliteTable(
   ],
 );
 
+/** Synchronous reference benchmarks only. Competitive matches do not use this ledger. */
 export const gauntletRuns = sqliteTable(
   'gauntlet_runs',
   {
@@ -423,7 +424,7 @@ export const gauntletBatches = sqliteTable(
 );
 
 /**
- * Durable experiment (remediation brief §4): one immutable compatibility
+ * Durable reference experiment (remediation brief §4): one immutable compatibility
  * identity plus the user's current allocation target. Created or extended
  * by `gauntlet enqueue`/`gauntlet extend`; executed by the global worker
  * pool. The experiment key hashes everything EXCEPT the allocation size, so

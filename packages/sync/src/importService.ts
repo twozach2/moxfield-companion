@@ -40,6 +40,8 @@ export interface IngestOptions {
 export interface IngestResult {
   deckId: string;
   revisionId: string | null;
+  /** The current pointer before this ingest, not the most recently created revision. */
+  previousCurrentRevisionId: string | null;
   /** True when this ingest introduced a revision that did not exist before. */
   revisionCreated: boolean;
   status: 'imported' | 'unchanged' | 'placeholder';
@@ -89,6 +91,7 @@ export function ingestDeck(
       return {
         deckId: deck.id,
         revisionId: null,
+        previousCurrentRevisionId: deck.currentRevisionId,
         revisionCreated: false,
         status: 'placeholder',
         cardCount: 0,
@@ -160,6 +163,7 @@ export function ingestDeck(
     return {
       deckId: deck.id,
       revisionId,
+      previousCurrentRevisionId: deck.currentRevisionId,
       revisionCreated,
       status: revisionCreated ? 'imported' : 'unchanged',
       cardCount,

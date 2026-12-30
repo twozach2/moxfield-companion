@@ -29,6 +29,14 @@ export function readPackManifest(
   } catch (error) {
     return { error: `manifest is not valid JSON: ${(error as Error).message}` };
   }
+  if (
+    typeof parsed === 'object' &&
+    parsed !== null &&
+    'league' in parsed &&
+    parsed.league === 'competitive'
+  ) {
+    return { error: 'competitive match manifests are not runnable reference packs' };
+  }
   const check = gauntletPackManifestSchema.safeParse(parsed);
   if (!check.success) {
     return {

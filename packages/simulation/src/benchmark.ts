@@ -12,6 +12,7 @@ import {
   sha256Hex,
   trialBalanced24SeatOrder,
 } from '@moxfield-companion/domain';
+import { GAUNTLET_BENCHMARK_REPORT_VERSION } from '@moxfield-companion/contracts';
 import type {
   GauntletBenchmarkReport,
   GauntletPackManifest,
@@ -652,8 +653,9 @@ export async function runBenchmark(
   }));
 
   const report: GauntletBenchmarkReport = {
-    schemaVersion: 1,
+    schemaVersion: GAUNTLET_BENCHMARK_REPORT_VERSION,
     command: 'gauntlet-benchmark',
+    league: 'reference',
     ok: status !== 'failed',
     status,
     runId: run.id,

@@ -158,7 +158,7 @@ Options:
 
 ### `companion gauntlet`
 
-Commander Gauntlet simulation benchmarks (GAUNTLET-PLAN.md)
+Commander reference benchmarks and competitive match design (GAUNTLET-PLAN.md)
 
 ### `companion gauntlet doctor`
 
@@ -196,10 +196,15 @@ Options:
 
 ### `companion gauntlet standings`
 
-Per-deck focal W/L/D plus opponent-seat appearances across all recorded trials, partitioned by full producing-cohort provenance
+Per-deck focal results and opponent appearances, separated by producing cohort
 
 Options:
 
+- `--pack <id>` — exact recorded reference pack ID
+- `--pilot <profile>` — exact recorded pilot profile of the producing cohort
+- `--revision <id>` — exact tested focal revision ID of the producing cohort
+- `--mode <mode>` — qualified, exploratory, ledger-era, or unknown collection mode
+- `--sort <order>` — focal win rate (rate), natural focal sample (sample), or deck name (name)
 - `--json` — machine-readable report on stdout
 
 ### `companion gauntlet evidence`
@@ -265,7 +270,36 @@ Compare focal results from two experiments over the same planned allocation
 
 Options:
 
+- `--deck <id>` — focal deck UUID, import:<key>, or local key
+- `--pack <id>` — require this recorded reference pack
+- `--mode <mode>` — require qualified or exploratory collection
+- `--revision <ref>` — require this revision for both arms (UUID, unique prefix, ordinal, or current)
+- `--baseline-pilot <profile>` — recorded baseline pilot profile, or stock/custom
+- `--candidate-pilot <profile>` — recorded candidate pilot profile, or stock/custom
 - `--games <n>` — common slots per scenario, a positive multiple of 24
+- `--json` — machine-readable report on stdout
+
+### `companion gauntlet compare-revisions`
+
+Compare two exact revisions of one deck under the same frozen field and pilot, with a functional card diff
+
+Options:
+
+- `--deck <id>` — focal deck UUID, import:<key>, or local key
+- `--pack <id>` — require this recorded reference pack
+- `--mode <mode>` — require qualified or exploratory collection
+- `--pilot <profile>` — require this recorded pilot profile for both arms, or stock/custom
+- `--baseline-revision <ref>` — baseline revision UUID, unique prefix, ordinal, or current
+- `--candidate-revision <ref>` — candidate revision UUID, unique prefix, ordinal, or current
+- `--games <n>` — common slots per scenario, a positive multiple of 24
+- `--json` — machine-readable report on stdout
+
+### `companion gauntlet competitive-identity`
+
+Fingerprint a proposed four-seat competitive match; does not qualify or run it
+
+Options:
+
 - `--json` — machine-readable report on stdout
 
 ### `companion gauntlet diagnostics`
@@ -274,8 +308,12 @@ Summarize recorded pilot activity in an experiment without running games
 
 Options:
 
-- `--experiment <id>` — experiment ID
-- `--deck <id>` — require the experiment to belong to this deck
+- `--experiment <id>` — experiment ID (optional when selecting with --deck)
+- `--deck <id>` — focal deck UUID, import:<key>, or local key
+- `--pack <id>` — require this recorded reference pack
+- `--mode <mode>` — require qualified or exploratory collection
+- `--revision <ref>` — revision UUID, unique prefix, 1-based ordinal, or current
+- `--pilot <profile>` — recorded pilot profile, or stock/custom
 - `--json` — machine-readable report on stdout
 
 ### `companion gauntlet enqueue`
@@ -320,31 +358,78 @@ Experiment progress: verified planned-versus-natural coverage, materialized ledg
 
 Options:
 
+- `--deck <id>` — focal deck UUID, import:<key>, or local key
+- `--pack <id>` — require this recorded reference pack
+- `--mode <mode>` — require qualified or exploratory collection
+- `--revision <ref>` — revision UUID, unique prefix, 1-based ordinal, or current
+- `--pilot <profile>` — recorded pilot profile, or stock/custom
 - `--json` — machine-readable report on stdout
 
 ### `companion gauntlet pause`
 
-Pause an experiment (workers stop claiming its slots; active batches finish)
+Stop new claims for an experiment; active leases can settle
+
+Options:
+
+- `--deck <id>` — focal deck UUID, import:<key>, or local key
+- `--pack <id>` — require this recorded reference pack
+- `--mode <mode>` — require qualified or exploratory collection
+- `--revision <ref>` — revision UUID, unique prefix, 1-based ordinal, or current
+- `--pilot <profile>` — recorded pilot profile, or stock/custom
+- `--json` — machine-readable report on stdout
 
 ### `companion gauntlet resume`
 
-Resume a paused experiment
+Resume claiming work for a paused experiment without resetting retries
+
+Options:
+
+- `--deck <id>` — focal deck UUID, import:<key>, or local key
+- `--pack <id>` — require this recorded reference pack
+- `--mode <mode>` — require qualified or exploratory collection
+- `--revision <ref>` — revision UUID, unique prefix, 1-based ordinal, or current
+- `--pilot <profile>` — recorded pilot profile, or stock/custom
+- `--json` — machine-readable report on stdout
 
 ### `companion gauntlet cancel`
 
-Cancel an experiment (resolved results are preserved; pending slots abandoned)
+Permanently stop new claims; preserve slots, results, and active leases
+
+Options:
+
+- `--deck <id>` — focal deck UUID, import:<key>, or local key
+- `--pack <id>` — require this recorded reference pack
+- `--mode <mode>` — require qualified or exploratory collection
+- `--revision <ref>` — revision UUID, unique prefix, 1-based ordinal, or current
+- `--pilot <profile>` — recorded pilot profile, or stock/custom
+- `--json` — machine-readable report on stdout
 
 ### `companion gauntlet prioritize`
 
 Bump an experiment so workers claim its slots first
 
+Options:
+
+- `--deck <id>` — focal deck UUID, import:<key>, or local key
+- `--pack <id>` — require this recorded reference pack
+- `--mode <mode>` — require qualified or exploratory collection
+- `--revision <ref>` — revision UUID, unique prefix, 1-based ordinal, or current
+- `--pilot <profile>` — recorded pilot profile, or stock/custom
+- `--json` — machine-readable report on stdout
+
 ### `companion gauntlet extend`
 
-Extend an experiment to a larger allocation (adds only missing slots)
+Grow the allocation in complete seat cycles without replacing existing slots
 
 Options:
 
-- `--games <n>` — new target games per archetype
+- `--deck <id>` — focal deck UUID, import:<key>, or local key
+- `--pack <id>` — require this recorded reference pack
+- `--mode <mode>` — require qualified or exploratory collection
+- `--revision <ref>` — revision UUID, unique prefix, 1-based ordinal, or current
+- `--pilot <profile>` — recorded pilot profile, or stock/custom
+- `--games <n>` — new target games per scenario
+- `--json` — machine-readable report on stdout
 
 ### `companion combos`
 

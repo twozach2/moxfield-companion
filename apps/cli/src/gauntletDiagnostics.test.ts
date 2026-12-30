@@ -195,6 +195,33 @@ it('reports observed pilot activity from the planned prefix without modifying th
       ],
     },
   });
+  const selected = await runCli(fixture.dbPath, [
+    'gauntlet',
+    'diagnostics',
+    '--deck',
+    'sunfall-vanguard',
+    '--revision',
+    '2',
+    '--pack',
+    PACK_ID,
+    '--pilot',
+    'custom',
+    '--mode',
+    'exploratory',
+    '--json',
+  ]);
+  expect(selected).toEqual(json);
+  const noCurrent = await runCli(fixture.dbPath, [
+    'gauntlet',
+    'diagnostics',
+    '--deck',
+    'sunfall-vanguard',
+    '--revision',
+    'current',
+    '--json',
+  ]);
+  expect(noCurrent).toMatchObject({ exitCode: 2, out: '' });
+  expect(noCurrent.err).toContain('deck has no current revision');
   const human = await runCli(fixture.dbPath, args);
   expect(human.exitCode, human.err).toBe(0);
   expect(human.out).toContain(
