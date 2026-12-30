@@ -2,17 +2,20 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { importReportSchema } from '@moxfield-companion/contracts';
 import type { NormalizedCardSlot } from '@moxfield-companion/domain';
 import type { DatabaseHandle } from '@moxfield-companion/storage';
 import {
   closeDatabase,
+  findDeck,
   getDeckMetadata,
   getRevisionCards,
   listObservations,
   listRevisionsChronologically,
   openDatabase,
 } from '@moxfield-companion/storage';
-import { runFileImport, runManifestImport } from './importRunner.js';
+import { buildLibraryExport } from './exportService.js';
+import { runExportImport, runFileImport, runManifestImport } from './importRunner.js';
 import { ingestDeck } from './importService.js';
 
 const FIXTURE_DIR = path.resolve(import.meta.dirname, '../../../fixtures/synthetic');
@@ -164,6 +167,11 @@ describe('runManifestImport (integration)', () => {
 
     const second = runManifestImport(handle, manifestPath, { dryRun: false });
     expect(second.decks.every((deck) => deck.status === 'unchanged')).toBe(true);
+    const currentRevisionId = findDeck(handle.db, { deckId: sunfallId })?.currentRevisionId;
+    expect(second.decks.find((deck) => deck.localKey === 'sunfall-vanguard')).toMatchObject({
+      revisionId: currentRevisionId,
+      change: { kind: 'unchanged', previousRevisionId: currentRevisionId },
+    });
     expect(listRevisionsChronologically(handle.db, sunfallId)).toHaveLength(2);
     expect(listObservations(handle.db, sunfallId).length).toBe(observationsFirst + 2);
   });
@@ -191,9 +199,11 @@ describe('runManifestImport (integration)', () => {
     tempDirs.push(tempDir);
     const modifiedPath = path.join(tempDir, 'tide-partners-v2.txt');
     fs.writeFileSync(modifiedPath, modified);
-    tempDirs.push(tempDir);
     const second = runFileImport(handle, modifiedPath, { ...base, localKey: 'tide-partners' });
-    expect(second.decks[0]?.status).toBe('imported');
+    expect(second.decks[0]).toMatchObject({
+      status: 'imported',
+      change: { kind: 'printing_only', previousRevisionId: first.decks[0]?.revisionId },
+    });
     const revisions = listRevisionsChronologically(handle.db, firstDeckId);
     expect(revisions).toHaveLength(2);
     expect(revisions[1]?.functionalHash).toBe(revisions[0]?.functionalHash);
@@ -202,10 +212,143 @@ describe('runManifestImport (integration)', () => {
     // Reversion to the first content: revision is reused, chronology is kept (S03)
     fs.writeFileSync(modifiedPath, fs.readFileSync(tidePath, 'utf8'));
     const third = runFileImport(handle, modifiedPath, { ...base, localKey: 'tide-partners' });
-    expect(third.decks[0]?.status).toBe('unchanged'); // content was already known; a new observation is recorded
+    expect(third.decks[0]).toMatchObject({
+      status: 'unchanged', // content was already known but becomes current again
+      revisionId: first.decks[0]?.revisionId,
+      change: { kind: 'printing_only', previousRevisionId: second.decks[0]?.revisionId },
+    });
     expect(listRevisionsChronologically(handle.db, firstDeckId)).toHaveLength(2);
     const observations = listObservations(handle.db, firstDeckId);
     expect(observations.at(-1)?.revisionId).toBe(revisions[0]?.id);
+  });
+
+  it('reports the exact current revision, its functional change, and an unchanged repeat', () => {
+    const handle = makeDb();
+    const firstPath = path.join(FIXTURE_DIR, 'decks', 'sunfall-v1.txt');
+    const secondPath = path.join(FIXTURE_DIR, 'decks', 'sunfall-v2.txt');
+    const options = {
+      dryRun: false,
+      name: 'Sunfall Vanguard',
+      localKey: 'sunfall-vanguard',
+      commanders: [],
+      format: 'commander',
+      visibility: 'private' as const,
+    };
+    const first = runFileImport(handle, firstPath, options).decks[0]!;
+    expect(first.change).toEqual({ kind: 'initial', previousRevisionId: null });
+    const preview = runFileImport(handle, secondPath, { ...options, dryRun: true }).decks[0]!;
+    expect(preview).toMatchObject({ revisionId: null, change: null, unresolvedCount: 16 });
+    expect(findDeck(handle.db, { deckId: first.deckId! })?.currentRevisionId).toBe(
+      first.revisionId,
+    );
+    expect(listRevisionsChronologically(handle.db, first.deckId!)).toHaveLength(1);
+
+    const secondReport = runFileImport(handle, secondPath, options);
+    const second = importReportSchema.parse(secondReport).decks[0]!;
+    expect(second).toMatchObject({
+      status: 'imported',
+      unresolvedCount: 16,
+      change: { kind: 'functional_hash_changed', previousRevisionId: first.revisionId },
+    });
+    expect(second.revisionId).not.toBe(first.revisionId);
+    expect(findDeck(handle.db, { deckId: first.deckId! })?.currentRevisionId).toBe(
+      second.revisionId,
+    );
+    expect(getRevisionCards(handle.db, first.revisionId!)).toContainEqual(
+      expect.objectContaining({ rawName: 'Snow-Covered Forest', quantity: 10 }),
+    );
+    expect(getRevisionCards(handle.db, second.revisionId!)).toContainEqual(
+      expect.objectContaining({ rawName: 'Snow-Covered Forest', quantity: 9 }),
+    );
+
+    const repeated = runFileImport(handle, secondPath, options).decks[0]!;
+    expect(repeated).toMatchObject({
+      status: 'unchanged',
+      revisionId: second.revisionId,
+      change: { kind: 'unchanged', previousRevisionId: second.revisionId },
+    });
+    expect(listRevisionsChronologically(handle.db, first.deckId!)).toHaveLength(2);
+  });
+
+  it('reports the final restored revision against the destination before replay', () => {
+    const source = makeDb();
+    runManifestImport(source, path.join(FIXTURE_DIR, 'manifest.json'), { dryRun: false });
+    const exported = buildLibraryExport(source);
+    const exportPath = path.join(tempDirs.at(-1)!, 'export.json');
+    fs.writeFileSync(exportPath, JSON.stringify(exported));
+    const deck = exported.decks.find(({ externalId }) => externalId === 'sunfall-vanguard')!;
+    const revisionIds = deck.revisions.map(({ revisionId }) => revisionId);
+    const currentRevisionId = revisionIds.at(-1)!;
+
+    const target = makeDb();
+    const restore = () =>
+      runExportImport(target, exportPath, { dryRun: false }).decks.find(
+        ({ localKey }) => localKey === 'sunfall-vanguard',
+      )!;
+    const first = restore();
+    expect(first).toMatchObject({
+      revisionId: currentRevisionId,
+      change: { kind: 'initial', previousRevisionId: null },
+    });
+    expect(listRevisionsChronologically(target.db, first.deckId!).map(({ id }) => id)).toEqual(
+      revisionIds,
+    );
+
+    expect(restore()).toMatchObject({
+      status: 'unchanged',
+      revisionId: currentRevisionId,
+      change: { kind: 'unchanged', previousRevisionId: currentRevisionId },
+    });
+    expect(findDeck(target.db, { deckId: first.deckId! })?.currentRevisionId).toBe(
+      currentRevisionId,
+    );
+  });
+
+  it('does not report a revision for a placeholder over an existing snapshot', () => {
+    const handle = makeDb();
+    const first = runFileImport(handle, path.join(FIXTURE_DIR, 'decks', 'sunfall-v1.txt'), {
+      dryRun: false,
+      name: 'Sunfall Vanguard',
+      localKey: 'sunfall-vanguard',
+      commanders: [],
+      format: 'commander',
+      visibility: 'private',
+    }).decks[0]!;
+    const manifestPath = path.join(tempDirs.at(-1)!, 'placeholder.json');
+    fs.writeFileSync(
+      manifestPath,
+      JSON.stringify({
+        schemaVersion: 1,
+        decks: [{ localKey: 'sunfall-vanguard', name: 'Sunfall Vanguard' }],
+      }),
+    );
+    const result = runManifestImport(handle, manifestPath, { dryRun: false }).decks[0]!;
+    expect(result).toMatchObject({
+      status: 'placeholder',
+      deckId: first.deckId,
+      revisionId: null,
+      change: null,
+    });
+    expect(findDeck(handle.db, { deckId: first.deckId! })).toMatchObject({
+      status: 'active',
+      currentRevisionId: first.revisionId,
+    });
+    expect(listRevisionsChronologically(handle.db, first.deckId!)).toHaveLength(1);
+  });
+
+  it('does not preview an empty non-commander list as importable', () => {
+    const handle = makeDb();
+    const file = path.join(tempDirs.at(-1)!, 'empty.txt');
+    fs.writeFileSync(file, '');
+    expect(() =>
+      runFileImport(handle, file, {
+        dryRun: true,
+        name: 'Empty List',
+        commanders: [],
+        format: 'legacy',
+        visibility: 'private',
+      }),
+    ).toThrow('has no card slots');
   });
 
   it('orders same-instant revisions by the source version, not by generated ids', () => {

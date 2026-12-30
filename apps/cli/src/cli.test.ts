@@ -919,8 +919,8 @@ describe('companion CLI (end-to-end, in-process)', () => {
       });
       const human = await run(dbPath, ['gauntlet', 'standings']);
       expect(human.out).toContain('as opponent (appearances, not focal games)');
-      expect(human.out).toContain('8 certified (trial-balanced-24-v2)');
-      expect(human.out).toContain('4 legacy pilot');
+      expect(human.out).toContain('8 with recorded schedule');
+      expect(human.out).toContain('4 historical (no recorded schedule)');
       expect(human.out).toContain('1 suspect engine-clock');
     });
 
@@ -930,10 +930,7 @@ describe('companion CLI (end-to-end, in-process)', () => {
       expect(json.exitCode).toBe(0);
       expect(json.err).toBe('');
       const report = gauntletEvidenceReportSchema.parse(JSON.parse(json.out));
-      // The coverage/provenance extension made the evidence report version 2;
-      // carrying each experiment's collection mode into the evidence payload
-      // is the version 3 wire change.
-      expect(report.schemaVersion).toBe(3);
+      expect(report).toMatchObject({ schemaVersion: 4, league: 'reference' });
       expect(typeof report.currentRevisionId).toBe('string');
       expect(report.tallies).toHaveLength(2);
       const certified = report.tallies.find((tally) => tally.evidenceClass === 'certified');
@@ -1432,7 +1429,9 @@ describe('companion CLI (end-to-end, in-process)', () => {
       expect(standingsReport.certifiedTrials).toBe(0);
       expect(standingsReport.suspectTrials).toBe(0);
       const standingsHuman = await run(dbPath, ['gauntlet', 'standings']);
-      expect(standingsHuman.out).toContain('Decks with recorded evidence: 0');
+      expect(standingsHuman.out).toContain(
+        'Reference standings — 0 deck/cohort rows from 0 selected recorded trials',
+      );
 
       const statusList = await run(dbPath, ['gauntlet', 'status', '--json']);
       expect(statusList.exitCode).toBe(0);

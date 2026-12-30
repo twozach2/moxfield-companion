@@ -1,18 +1,16 @@
-import { writeSync } from 'node:fs';
+import { promisify } from 'node:util';
 import { AppError } from '@moxfield-companion/domain';
 
 type Writer = (text: string) => void;
 
-// process.stdout.write is asynchronous under libuv even for regular files,
-// and tsx's wrapper force-exits as soon as the last spawned child exits —
-// which silently discarded the worker's final --json report. Synchronous
-// fd writes close that race (PLAN.md §13.1: --json must land on stdout).
-let writeOut: Writer = (text) => {
-  writeSync(1, text);
+const stdout: Writer = (text) => {
+  process.stdout.write(text);
 };
-let writeErr: Writer = (text) => {
-  writeSync(2, text);
+const stderr: Writer = (text) => {
+  process.stderr.write(text);
 };
+let writeOut = stdout;
+let writeErr = stderr;
 
 /** Test seam: redirect output writers; call resetOutputWriters() afterwards. */
 export function setOutputWriters(out?: Writer, err?: Writer): void {
@@ -25,12 +23,20 @@ export function setOutputWriters(out?: Writer, err?: Writer): void {
 }
 
 export function resetOutputWriters(): void {
-  writeOut = (text) => {
-    writeSync(1, text);
-  };
-  writeErr = (text) => {
-    writeSync(2, text);
-  };
+  writeOut = stdout;
+  writeErr = stderr;
+}
+
+/** Let Node handle pipe backpressure and wait for queued writes before CLI exit. */
+export async function flushOutput(): Promise<void> {
+  await Promise.all(
+    [process.stdout, process.stderr].map(async (stream) => {
+      if (stream.writableLength === 0) return;
+      await promisify((done: (error?: Error | null) => void) => {
+        stream.write('', done);
+      })();
+    }),
+  );
 }
 
 /** Machine-readable JSON goes to stdout (PLAN.md §13.1). */

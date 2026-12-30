@@ -5,7 +5,6 @@ function trial(
   overrides: Partial<StandingTrial> & { seats: StandingTrial['seats'] },
 ): StandingTrial {
   return {
-    runId: 'run-1',
     packId: 'pack-core',
     focalDeckId: 'focal',
     winnerSeat: 1,
@@ -75,11 +74,14 @@ describe('computeStandings', () => {
     expect(focalReference?.focal.losses).toBe(1);
   });
 
-  it('returns rows in deterministic pack-then-deck order', () => {
-    const standings = computeStandings([
-      trial({ packId: 'b-pack', seats: [{ deckId: 'z' }, { deckId: 'a' }], winnerSeat: 1 }),
-      trial({ packId: 'a-pack', seats: [{ deckId: 'm' }, { deckId: 'b' }], winnerSeat: 2 }),
-    ]);
+  it('orders name-sorted rows within their pack, using the deck ID when unnamed', () => {
+    const standings = computeStandings(
+      [
+        trial({ packId: 'b-pack', seats: [{ deckId: 'z' }, { deckId: 'a' }], winnerSeat: 1 }),
+        trial({ packId: 'a-pack', seats: [{ deckId: 'm' }, { deckId: 'b' }], winnerSeat: 2 }),
+      ],
+      { sort: 'name' },
+    );
     const keys = standings.map((row) => `${row.packId}/${row.deckId}`);
     // The focal deck gets a row in its own pack even when it never sits in
     // another seat list.
@@ -91,6 +93,106 @@ describe('computeStandings', () => {
       'b-pack/focal',
       'b-pack/z',
     ]);
+  });
+
+  it('sorts by focal rate, natural sample or display name without reordering cohorts', () => {
+    const stand = (
+      focalDeckId: string,
+      winnerSeat: number | null,
+      outcome: StandingTrial['outcome'] = 'win',
+      focalRevisionId = 'rev-a',
+    ) =>
+      trial({
+        focalDeckId,
+        focalRevisionId,
+        winnerSeat,
+        outcome,
+        seats: [{ deckId: focalDeckId }, { deckId: 'a-opponent' }],
+      });
+    const trials = [
+      stand('peer', 1, 'win', 'rev-b'),
+      stand('zero', 2),
+      stand('larger', 1),
+      stand('b-censored', null, 'timeout'),
+      stand('b-censored', null, 'timeout'),
+      stand('b-censored', null, 'timeout'),
+      stand('b-censored', null, 'timeout'),
+      stand('high', 1),
+      stand('larger', 1),
+      stand('larger', 2),
+      stand('zero', null, 'draw'),
+    ];
+    const deckNames = new Map([
+      ['a-opponent', 'Atlas'],
+      ['b-censored', 'Atlas'],
+      ['zero', 'Bronze'],
+      ['larger', 'Midrange'],
+      ['high', 'Zeta'],
+      ['peer', 'Peer'],
+    ]);
+    const ids = (sort?: 'rate' | 'sample' | 'name') =>
+      computeStandings(trials, { sort, deckNames }).map(
+        (row) => `${row.focalRevisionId}/${row.deckId}`,
+      );
+    expect(ids()).toEqual([
+      'rev-a/high',
+      'rev-a/larger',
+      'rev-a/zero',
+      'rev-a/a-opponent',
+      'rev-a/b-censored',
+      'rev-b/peer',
+      'rev-b/a-opponent',
+    ]);
+    expect(ids('sample')).toEqual([
+      'rev-a/larger',
+      'rev-a/zero',
+      'rev-a/high',
+      'rev-a/a-opponent',
+      'rev-a/b-censored',
+      'rev-b/peer',
+      'rev-b/a-opponent',
+    ]);
+    expect(ids('name')).toEqual([
+      'rev-a/a-opponent',
+      'rev-a/b-censored',
+      'rev-a/zero',
+      'rev-a/larger',
+      'rev-a/high',
+      'rev-b/a-opponent',
+      'rev-b/peer',
+    ]);
+  });
+
+  it('keeps focal and opponent tallies separate across collection modes', () => {
+    const baseline = {
+      seats: FOUR_SEATS,
+      evidenceClass: 'certified',
+      compatibilityKey: 'same-runtime',
+      focalRevisionId: 'same-revision',
+      scheduleVersion: 'trial-balanced-24-v2',
+    };
+    const standings = computeStandings([
+      trial({ ...baseline, collectionMode: 'qualified' }),
+      trial({ ...baseline, collectionMode: 'exploratory', winnerSeat: 2 }),
+      trial({ ...baseline, outcome: 'draw', winnerSeat: null }),
+      trial({ ...baseline, collectionMode: 'unknown', winnerSeat: 3 }),
+    ]);
+    const byDeckAndMode = Object.fromEntries(
+      standings.map((row) => [`${row.deckId}/${row.collectionMode}`, row]),
+    );
+    expect(byDeckAndMode).toMatchObject({
+      'focal/qualified': { focal: { games: 1, wins: 1 } },
+      'focal/exploratory': { focal: { games: 1, losses: 1 } },
+      'focal/ledger-era': { focal: { games: 1, draws: 1 } },
+      'focal/unknown': { focal: { games: 1, losses: 1 } },
+      'aggro/qualified': { opponent: { games: 1, losses: 1 } },
+      'aggro/exploratory': { opponent: { games: 1, wins: 1 } },
+      'aggro/ledger-era': { opponent: { games: 1, draws: 1 } },
+      'aggro/unknown': { opponent: { games: 1, losses: 1 } },
+    });
+    expect(
+      standings.filter((row) => row.deckId === 'focal').map((row) => row.collectionMode),
+    ).toEqual(['exploratory', 'ledger-era', 'qualified', 'unknown']);
   });
 
   it('uses the recorded focal outcome for mirrors instead of the first deck match', () => {

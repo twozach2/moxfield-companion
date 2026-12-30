@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { gauntletReferenceLeagueSchema } from './gauntlet.js';
 import {
   deckReadinessPodConditionSchema,
   deckReadinessRecordSchema,
@@ -173,6 +174,7 @@ export type GauntletRunPreviewDeck = z.infer<typeof gauntletRunPreviewDeckSchema
 export const gauntletRunPreviewReportSchema = z.strictObject({
   schemaVersion: z.literal(GAUNTLET_RUN_PREVIEW_REPORT_VERSION),
   command: z.literal('gauntlet-run-preview'),
+  league: gauntletReferenceLeagueSchema,
   ok: z.literal(true),
   mode: gauntletCollectionModeSchema,
   scope: z.enum(['deck', 'all']),

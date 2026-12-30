@@ -261,7 +261,7 @@ function formatEvidenceLines(
   names: Map<string, string>,
 ): string[] {
   const lines = [
-    `Evidence for ${deck.name} (${deck.id.slice(0, 8)})` +
+    `Reference evidence for ${deck.name} (${deck.id.slice(0, 8)})` +
       (deck.currentRevisionId === null
         ? ''
         : ` · current revision ${deck.currentRevisionId.slice(0, 8)}`),
@@ -397,6 +397,7 @@ export function registerGauntletEvidence(program: Command, gauntlet: Command): v
           const report: GauntletEvidenceReport = {
             schemaVersion: GAUNTLET_EVIDENCE_REPORT_VERSION,
             command: 'gauntlet-evidence',
+            league: 'reference',
             ok: true,
             deckId: deck.id,
             deckName: deck.name,

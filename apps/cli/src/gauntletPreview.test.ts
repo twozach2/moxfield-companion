@@ -4,6 +4,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  deckShowReportSchema,
+  gauntletEvidenceReportSchema,
   gauntletRunPreviewReportSchema,
   gauntletStatusListReportSchema,
   gauntletStatusDetailReportSchema,
@@ -11,14 +13,17 @@ import {
   type GauntletReadinessReview,
   type GauntletPackManifest,
 } from '@moxfield-companion/contracts';
-import { stableStringify } from '@moxfield-companion/domain';
+import { nameKey, stableStringify } from '@moxfield-companion/domain';
 import {
   focalRuntimeVersion,
+  ForgeSimAdapter,
+  parseSimOutput,
   resourcesTreeDigest,
   SIMULATION_ADAPTER_VERSION,
 } from '@moxfield-companion/simulation';
 import {
   catalogCards,
+  catalogNames,
   claimNextBatch,
   closeDatabase,
   completeBatch,
@@ -477,6 +482,7 @@ function seedPreviewFixture(prefix: string): PreviewFixture {
         completeness: 'complete',
       });
       insertRevisionCards(handle.db, opponentRevision.id, [
+        revisionCard('Synthetic Command Core', golemOracle(1), 'commanders'),
         revisionCard('Synthetic Golem 2', golemOracle(2)),
         revisionCard('Synthetic Golem 3', golemOracle(3)),
         revisionCard('Synthetic Golem 4', golemOracle(4)),
@@ -761,7 +767,9 @@ describe('gauntlet preview is a read-only inspectable report (VAL-QUAL-012)', ()
     writeReviews(fixture.reviewsDir, [reviewArtifact()]);
     const result = await run(fixture.dbPath, previewArgs('qualified'));
     expect(result.exitCode).toBe(0);
-    expect(result.out).toContain('gauntlet preview — qualified collection (deck scope)');
+    expect(result.out).toContain(
+      'gauntlet preview — reference · qualified collection (deck scope)',
+    );
     expect(result.out).toContain('Pack preview-pack');
     expect(result.out).toContain('planned slots');
     expect(result.out).toContain('watchdog 120000 ms/game');
@@ -1079,7 +1087,7 @@ describe('explicit exploratory collection stays visibly preliminary (VAL-QUAL-01
     const listReport = gauntletStatusListReportSchema.parse(JSON.parse(statusList.out));
     expect(listReport.experiments[0]?.collectionMode).toBe('exploratory');
     const human = await run(fixture.dbPath, ['gauntlet', 'status']);
-    expect(human.out).toContain('mode:exploratory');
+    expect(human.out).toContain('[active; exploratory]');
     const detail = await run(fixture.dbPath, [
       'gauntlet',
       'status',
@@ -1139,6 +1147,106 @@ describe('explicit exploratory collection stays visibly preliminary (VAL-QUAL-01
 });
 
 describe('qualified admission accepts matching reviewed inputs end to end (VAL-QUAL-012)', () => {
+  it('imports, previews, drains, and reads qualified evidence using only CLI commands after review setup', async () => {
+    const list = path.join(fixture.dir, 'alpha.txt');
+    const cards = syntheticDeckCards();
+    const catalog = openDatabase(fixture.dbPath);
+    try {
+      catalog.db
+        .insert(catalogNames)
+        .values(
+          cards.map((card) => ({
+            nameKey: nameKey(card.rawName),
+            oracleId: card.oracleId!,
+            kind: 'canonical',
+          })),
+        )
+        .run();
+    } finally {
+      closeDatabase(catalog);
+    }
+    fs.writeFileSync(
+      list,
+      `Commander\n1 ${cards[0]!.rawName}\n\nDeck\n${cards
+        .slice(1)
+        .map((card) => `1 ${card.rawName}`)
+        .join('\n')}\n`,
+    );
+    const invoke = async (...args: string[]) => {
+      const result = await run(fixture.dbPath, [...args, '--json']);
+      expect(
+        result.exitCode,
+        `${args.join(' ')}: ${result.err}${result.exitCode === 0 ? '' : result.out}`,
+      ).toBe(0);
+      return JSON.parse(result.out) as unknown;
+    };
+    await invoke('import', '--file', list, '--local-key', 'alpha', '--name', 'Alpha Deck');
+    const { revision } = deckShowReportSchema.parse(await invoke('deck', 'show', '--id', 'alpha'));
+    if (revision === null) throw new Error('expected a current imported revision');
+    expect(revision.revisionId).not.toBe(fixture.revisionId);
+    writeReviews(fixture.reviewsDir, [
+      reviewArtifact({ revisionId: revision.revisionId, functionalHash: revision.functionalHash }),
+    ]);
+    await invoke('audit', '--deck', 'alpha', '--ruleset', 'synthetic-verified');
+    await invoke('combos', '--deck', 'alpha');
+    await invoke('gauntlet', 'readiness', '--deck', 'alpha');
+    const opts = ['--deck', 'alpha', '--pack', 'preview-pack', '--mode', 'qualified'];
+    const preview = gauntletRunPreviewReportSchema.parse(
+      await invoke('gauntlet', 'preview', ...opts, '--games', '24'),
+    );
+    expect(preview.decks[0]?.admission.admitted).toBe(true);
+    expect(archiveCounts()).toEqual({ experiments: 0, slots: 0, packs: 0 });
+    await invoke('gauntlet', 'enqueue', ...opts, '--games', '24');
+    // Use fixed engine output at the adapter boundary. The CLI, worker,
+    // frozen pod staging, seat attribution, settlement and reports are real.
+    const stdout = 'Game Result: Game 1 ended in 5 ms. Ai(1)-Fixture has won!';
+    const engine = vi.spyOn(ForgeSimAdapter.prototype, 'runBatch').mockResolvedValue({
+      parsed: parseSimOutput(stdout, ''),
+      exitCode: 0,
+      killed: false,
+      wallMs: 5,
+      stdout,
+      stderr: '',
+    });
+    try {
+      expect(
+        await invoke('gauntlet', 'worker', '--parallel', '1', '--batch-size', '1'),
+      ).toMatchObject({ slotsRecorded: 24, slotsFailed: 0 });
+    } finally {
+      engine.mockRestore();
+    }
+    const status = gauntletStatusDetailReportSchema.parse(
+      await invoke(
+        'gauntlet',
+        'status',
+        '--deck',
+        'alpha',
+        '--revision',
+        'current',
+        '--mode',
+        'qualified',
+      ),
+    );
+    expect(status.coverage?.totals).toMatchObject({ naturalCompletions: 24, wins: 6, losses: 18 });
+    const evidence = gauntletEvidenceReportSchema.parse(
+      await invoke('gauntlet', 'evidence', 'alpha'),
+    );
+    expect(evidence.experiments).toEqual([
+      expect.objectContaining({
+        experimentId: status.experimentId,
+        collectionMode: 'qualified',
+        coverage: status.coverage,
+      }),
+    ]);
+    await invoke('gauntlet', 'cancel', '--deck', 'alpha', '--mode', 'qualified');
+    const reenqueue = (await invoke('gauntlet', 'enqueue', ...opts, '--games', '48')) as {
+      enqueued: unknown[];
+      skipped: Array<{ reason: string }>;
+    };
+    expect(reenqueue.enqueued).toEqual([]);
+    expect(reenqueue.skipped[0]?.reason).toContain('cancellation is terminal');
+    expect(archiveCounts()).toEqual({ experiments: 1, slots: 24, packs: 1 });
+  });
   it('enqueues a qualified experiment with mode persisted and slots materialized', async () => {
     writeReviews(fixture.reviewsDir, [reviewArtifact()]);
     const result = await run(fixture.dbPath, enqueueArgs('qualified', ['--json']));

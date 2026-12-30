@@ -8,22 +8,39 @@ export const importWarningSchema = z.strictObject({
   message: z.string().min(1),
 });
 
+/** Version of the import report, independent of other CLI reports. */
+export const IMPORT_REPORT_SCHEMA_VERSION = 2;
+
 export const deckImportOutcomeSchema = z.strictObject({
   localKey: z.string().min(1),
   name: z.string().min(1),
+  /** Whether the final snapshot was new or reused; see change for the effect on current content. */
   status: z.enum(['imported', 'unchanged', 'placeholder', 'failed']),
   deckId: z.string().min(1).nullable(),
+  /** The resulting current revision, when a snapshot was applied. */
   revisionId: z.string().min(1).nullable(),
+  /** Hash-based comparison to the pre-import current snapshot, not an exact card diff. */
+  change: z
+    .discriminatedUnion('kind', [
+      z.strictObject({ kind: z.literal('initial'), previousRevisionId: z.null() }),
+      z.strictObject({
+        kind: z.enum(['functional_hash_changed', 'printing_only', 'unchanged']),
+        previousRevisionId: z.string().min(1),
+      }),
+    ])
+    .nullable(),
   revisionCount: z.number().int().nonnegative(),
   cardCount: z.number().int().nonnegative(),
+  /** Number of distinct printing slots without a resolved card identity, not number of copies. */
   unresolvedCount: z.number().int().nonnegative(),
   warnings: z.array(importWarningSchema),
   error: z.string().min(1).nullable(),
 });
 
 export const importReportSchema = z.strictObject({
-  schemaVersion: z.literal(REPORT_SCHEMA_VERSION),
+  schemaVersion: z.literal(IMPORT_REPORT_SCHEMA_VERSION),
   command: z.literal('import'),
+  /** No import failures; not a deck audit or qualification decision. */
   ok: z.boolean(),
   dryRun: z.boolean(),
   manifestPath: z.string().min(1).nullable(),

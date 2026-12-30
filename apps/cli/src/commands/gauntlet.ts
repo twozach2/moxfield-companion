@@ -4,18 +4,11 @@ import { providerBlocked, invalidInput } from '@moxfield-companion/domain';
 import type {
   GauntletBenchmarkReport,
   GauntletStatusDetailReport,
-  GauntletStatusListReport,
-  GauntletOutcome,
   GauntletPacksListReport,
   GauntletDoctorReport,
   GauntletPackSummary,
-  GauntletStandingsReport,
 } from '@moxfield-companion/contracts';
-import {
-  GAUNTLET_STANDINGS_REPORT_VERSION,
-  GAUNTLET_STATUS_LIST_REPORT_VERSION,
-  GAUNTLET_STATUS_REPORT_VERSION,
-} from '@moxfield-companion/contracts';
+import { GAUNTLET_STATUS_REPORT_VERSION } from '@moxfield-companion/contracts';
 import { computeGauntletExperimentKey, nextSeatCycleCount } from '@moxfield-companion/domain';
 import {
   ForgeFocalAdapter,
@@ -26,8 +19,8 @@ import {
   SIMULATION_ADAPTER_VERSION,
 } from '@moxfield-companion/simulation';
 import {
+  asExecutor,
   closeDatabase,
-  deriveEffectiveGauntletEvidence,
   effectiveCollectionMode,
   openDatabase,
   openDatabaseReadOnly,
@@ -36,21 +29,12 @@ import {
   ensureExperimentSlots,
   findOrCreateExperiment,
   getBenchmarkPack,
-  getExperiment,
   experimentProgress,
   listBenchmarkPacks,
   listBenchmarkScenarios,
   listDecks,
-  listExperiments,
-  listGauntletTrialJoins,
-  listGauntletSlotJoins,
-  prioritizeExperiment,
   registerBenchmarkPack,
-  setExperimentStatus,
-  setExperimentTarget,
 } from '@moxfield-companion/storage';
-import type { DatabaseHandle } from '@moxfield-companion/storage';
-import { computeStandings } from '@moxfield-companion/analysis';
 import { loadConfig } from '../config.js';
 import { diagnostic, print, printJson, runCommand } from '../io.js';
 import { listPackManifests, readPackManifest } from '../packManifest.js';
@@ -67,11 +51,24 @@ import { loadRuleset } from '../rulesets.js';
 import { estimateDeckBracket } from '@moxfield-companion/analysis';
 import { auditDeckRow, type DeckAuditOutcome } from './audit.js';
 import { registerGauntletCompare } from './gauntletCompare.js';
+import { registerGauntletCompetitiveIdentity } from './gauntletCompetitiveIdentity.js';
 import { registerGauntletDiagnostics } from './gauntletDiagnostics.js';
 import { registerGauntletEvidence } from './gauntletEvidence.js';
+import {
+  addExperimentSelectorOptions,
+  hasExperimentFilters,
+  resolveExperimentSelection,
+  type ExperimentSelectors,
+} from './gauntletExperimentSelector.js';
 import { registerGauntletPreview } from './gauntletPreview.js';
 import { registerGauntletProposals } from './gauntletProposals.js';
 import { registerGauntletReadiness } from './gauntletReadiness.js';
+import {
+  estimateQueueHours,
+  printExperimentQueue,
+  registerGauntletQueueControls,
+} from './gauntletQueue.js';
+import { registerGauntletStandings } from './gauntletStandings.js';
 import { formatCoverageLines, verifiedExperimentPlan } from './gauntletCoverage.js';
 import { resolveDeckRow } from '@moxfield-companion/sync';
 
@@ -262,7 +259,7 @@ function registerGauntletPacks(program: Command, gauntlet: Command): void {
 
 function formatBenchmarkReport(report: GauntletBenchmarkReport): string {
   const lines: string[] = [
-    `Benchmark ${report.status} · run ${report.runId.slice(0, 8)} · pack ${report.packId}`,
+    `Reference benchmark ${report.status} · run ${report.runId.slice(0, 8)} · pack ${report.packId}`,
     `Focal ${report.focalDeckId} · engine ${report.engineBuild} · config ${report.configDigest.slice(0, 12)}`,
     `Wall: ${(report.wallMs / 1000).toFixed(1)}s`,
   ];
@@ -467,198 +464,6 @@ function registerGauntletBenchmark(program: Command, gauntlet: Command): void {
             print(formatBenchmarkReport(result.report));
           }
           return BENCHMARK_EXIT[result.status];
-        } finally {
-          closeDatabase(handle);
-        }
-      }),
-    );
-}
-
-function registerGauntletStandings(program: Command, gauntlet: Command): void {
-  gauntlet
-    .command('standings')
-    .description(
-      'Per-deck focal W/L/D plus opponent-seat appearances across all recorded trials, partitioned by full producing-cohort provenance',
-    )
-    .option('--json', 'machine-readable report on stdout', false)
-    .action((options) =>
-      runCommand(() => {
-        const opts = options as { json: boolean };
-        const config = loadConfig(program.opts<{ db?: string }>().db);
-        // Genuine read-only open: no creation, journal change, migration or
-        // classification backfill; legacy labels derive nonmutatively.
-        const handle = openDatabaseReadOnly(config.databasePath);
-        try {
-          // Union both evidence streams: benchmark-CLI trials (gauntlet_runs/
-          // gauntlet_trials) and worker-recorded experiment slots. Each row
-          // carries its own compatibility key and evidence class so the
-          // aggregation never merges incompatible evidence.
-          const rows = [
-            ...listGauntletTrialJoins(handle.db).map((row) => ({
-              packId: row.packId,
-              focalDeckId: row.focalDeckId,
-              seatsJson: row.seatsJson,
-              outcome: row.outcome,
-              focalOutcome: row.focalOutcome,
-              focalSeat: row.focalSeat,
-              scheduleVersion: row.scheduleVersion,
-              endReason: row.endReason,
-              experimentKey: row.experimentKey,
-              effective: deriveEffectiveGauntletEvidence({
-                scheduleVersion: row.scheduleVersion,
-                qualityFlags: row.qualityFlags,
-                evidenceClass: row.evidenceClass,
-                experimentKey: row.experimentKey,
-                outcome: row.outcome,
-                durationMs: row.durationMs,
-              }),
-              focalRevisionId: row.focalRevisionId,
-              focalFunctionalHash: row.focalFunctionalHash,
-              engineBuild: row.engineBuild,
-              adapterVersion: null,
-              pilotProfile: null,
-              pilotMc: null,
-              winnerSeat: row.winnerSeat,
-            })),
-            ...listGauntletSlotJoins(handle.db).map((slot) => ({
-              packId: slot.packId,
-              focalDeckId: slot.focalDeckId,
-              seatsJson: slot.seatsJson,
-              outcome: slot.outcome,
-              focalOutcome: slot.focalOutcome,
-              focalSeat: slot.focalSeat,
-              scheduleVersion: slot.scheduleVersion,
-              endReason: slot.endReason,
-              experimentKey: slot.experimentKey,
-              effective: deriveEffectiveGauntletEvidence({
-                scheduleVersion: slot.scheduleVersion,
-                qualityFlags: slot.qualityFlags,
-                evidenceClass: slot.evidenceClass,
-                experimentKey: slot.experimentKey,
-                outcome: slot.outcome,
-                durationMs: slot.durationMs,
-              }),
-              focalRevisionId: slot.focalRevisionId,
-              focalFunctionalHash: slot.focalFunctionalHash,
-              engineBuild: slot.engineBuild,
-              adapterVersion: slot.adapterVersion,
-              pilotProfile: slot.pilotProfile,
-              pilotMc: slot.pilotMc,
-              winnerSeat: slot.winnerSeat,
-            })),
-          ].filter((row) => row.focalDeckId !== null);
-          const names = new Map(listDecks(handle.db).map((deck) => [deck.id, deck.name]));
-          const standings = computeStandings(
-            rows.map((row) => ({
-              runId: '',
-              packId: row.packId,
-              focalDeckId: row.focalDeckId as string,
-              seats: JSON.parse(row.seatsJson) as Array<{ deckId: string }>,
-              winnerSeat: row.winnerSeat,
-              outcome: row.outcome as GauntletOutcome,
-              focalOutcome: (row.focalOutcome ?? null) as GauntletOutcome | null,
-              focalSeat: row.focalSeat,
-              scheduleVersion: row.scheduleVersion,
-              endReason: row.endReason,
-              qualityFlags: row.effective.qualityFlags,
-              compatibilityKey: row.experimentKey,
-              evidenceClass: row.effective.evidenceClass,
-              focalRevisionId: row.focalRevisionId,
-              focalFunctionalHash: row.focalFunctionalHash,
-              engineBuild: row.engineBuild,
-              adapterVersion: row.adapterVersion,
-              pilotProfile: row.pilotProfile,
-              pilotMc: row.pilotMc,
-            })),
-          ).map((standing) => ({
-            ...standing,
-            deckName: names.get(standing.deckId) ?? standing.deckId,
-          }));
-          // A deck with more than one provenance partition under the same
-          // pack carries incompatible evidence; tag each row so readers
-          // never sum them.
-          const partitionsPerDeck = new Map<string, number>();
-          for (const standing of standings) {
-            const key = `${standing.packId}\u0000${standing.deckId}`;
-            partitionsPerDeck.set(key, (partitionsPerDeck.get(key) ?? 0) + 1);
-          }
-          const legacyTrials = rows.filter((row) => row.scheduleVersion === null).length;
-          const certifiedTrials = rows.length - legacyTrials;
-          const suspectTrials = rows.filter((row) =>
-            (row.effective.qualityFlags ?? '').includes('suspect_engine_clock'),
-          ).length;
-          const report: GauntletStandingsReport = {
-            schemaVersion: GAUNTLET_STANDINGS_REPORT_VERSION,
-            command: 'gauntlet-standings',
-            ok: true,
-            standings,
-            warnings: [],
-            legacyTrials,
-            certifiedTrials,
-            suspectTrials,
-          };
-          if (opts.json) {
-            printJson(report);
-          } else {
-            const lines: string[] = [
-              `Decks with recorded evidence: ${standings.length}`,
-              `Evidence: ${certifiedTrials} certified (trial-balanced-24-v2) · ` +
-                `${legacyTrials} legacy pilot · ${suspectTrials} suspect engine-clock`,
-            ];
-            if (certifiedTrials === 0 && legacyTrials > 0) {
-              lines.push(
-                '  NOTE: all evidence below is historical pilot data — unbalanced seat',
-                '  rotation (focal pinned to seat 1) and pre-classification clock handling.',
-                '  Treat rankings as screening signals, not certified measurements.',
-              );
-            }
-            if (standings.some((standing) => standing.opponent.games > 0)) {
-              lines.push(
-                '  NOTE: provenance labels (class · key · tested revision · runtime · pilot era)',
-                '  identify the producing focal cohort that played each game. An opponent',
-                "  deck's appearances never carry its own revision as a tested identity.",
-              );
-            }
-            let currentPack = '';
-            for (const standing of standings) {
-              if (standing.packId !== currentPack) {
-                currentPack = standing.packId;
-                lines.push(`\nPack ${currentPack}:`);
-              }
-              const rate = (tally: { wins: number; losses: number; draws: number }): string => {
-                const resolved = tally.wins + tally.losses + tally.draws;
-                return resolved === 0
-                  ? '  —'
-                  : `${((tally.wins / resolved) * 100).toFixed(0)}% of ${resolved}`;
-              };
-              // A deck with more than one provenance partition under the
-              // same pack carries incompatible evidence; tag each row so
-              // readers never sum across them.
-              const split =
-                (partitionsPerDeck.get(`${standing.packId}\u0000${standing.deckId}`) ?? 0) > 1;
-              const tag = split
-                ? ` [${standing.evidenceClass ?? 'legacy'}${
-                    standing.compatibilityKey === null
-                      ? ''
-                      : ` · key …${standing.compatibilityKey.slice(-6)}`
-                  }${
-                    standing.focalRevisionId === null
-                      ? ''
-                      : ` · tested rev ${standing.focalRevisionId.slice(0, 8)}`
-                  }]`
-                : '';
-              lines.push(
-                `  ${standing.deckName}${tag}\n` +
-                  `    as focal:    ${standing.focal.wins}W/${standing.focal.losses}L/${standing.focal.draws}D` +
-                  ` (${rate(standing.focal)}) · ${standing.focal.timeouts} timeouts · ${standing.focal.errors} errors\n` +
-                  `    as opponent (appearances, not focal games): ` +
-                  `${standing.opponent.wins}W/${standing.opponent.losses}L/${standing.opponent.draws}D` +
-                  ` (${rate(standing.opponent)})`,
-              );
-            }
-            print(lines.join('\n'));
-          }
-          return 0;
         } finally {
           closeDatabase(handle);
         }
@@ -1016,26 +821,46 @@ function registerGauntletExperimentCommands(program: Command, gauntlet: Command)
               ? { focalIdentity: { deckId: focal.deckId, revisionId: focal.revisionId } }
               : {}),
           });
-          const { experiment, created } = findOrCreateExperiment(handle.db, {
-            packId: manifestOutcome.manifest.packId,
-            packDigest: manifestOutcome.digest,
-            focalDeckId: deckRow.id,
-            focalRevisionId: focal.revisionId,
-            focalFunctionalHash: focal.functionalHash,
-            engineBuild: adapter.engineLocation.jarVersion ?? 'unknown',
-            engineHome: adapter.engineLocation.home,
-            seatPolicy: manifestOutcome.manifest.seatPolicy,
-            timeLimitPerGameMs: config.gauntlet.timeLimitPerGameMs,
-            rulesProfile,
-            adapterVersion,
-            pilotProfile,
-            pilotMc: config.gauntlet.aiMonteCarlo,
-            collectionMode: mode,
-            experimentKey,
-            targetGamesPerArchetype: targetGames,
-            now,
-          });
-          const slotsInserted = ensureExperimentSlots(handle.db, experiment, scenarios, now);
+          const { experiment, created, slotsInserted } = handle.db.transaction(
+            (tx) => {
+              const db = asExecutor(tx);
+              const found = findOrCreateExperiment(db, {
+                packId: manifestOutcome.manifest.packId,
+                packDigest: manifestOutcome.digest,
+                focalDeckId: deckRow.id,
+                focalRevisionId: focal.revisionId,
+                focalFunctionalHash: focal.functionalHash,
+                engineBuild: adapter.engineLocation.jarVersion ?? 'unknown',
+                engineHome: adapter.engineLocation.home,
+                seatPolicy: manifestOutcome.manifest.seatPolicy,
+                timeLimitPerGameMs: config.gauntlet.timeLimitPerGameMs,
+                rulesProfile,
+                adapterVersion,
+                pilotProfile,
+                pilotMc: config.gauntlet.aiMonteCarlo,
+                collectionMode: mode,
+                experimentKey,
+                targetGamesPerArchetype: targetGames,
+                now,
+              });
+              return {
+                ...found,
+                slotsInserted:
+                  found.experiment.status === 'canceled'
+                    ? 0
+                    : ensureExperimentSlots(db, found.experiment, scenarios, now),
+              };
+            },
+            { behavior: 'immediate' },
+          );
+          if (experiment.status === 'canceled') {
+            skipped.push({
+              deckId: deckRow.id,
+              name: deckRow.name,
+              reason: `experiment ${experiment.id} was canceled; cancellation is terminal`,
+            });
+            continue;
+          }
           enqueued.push({
             experimentId: experiment.id,
             deckId: deckRow.id,
@@ -1046,8 +871,9 @@ function registerGauntletExperimentCommands(program: Command, gauntlet: Command)
           });
         }
         const summary = {
-          schemaVersion: 1,
+          schemaVersion: 2,
           command: 'gauntlet-enqueue',
+          league: 'reference',
           ok: true,
           packId: manifestOutcome.manifest.packId,
           // The explicit collection mode travels with the request, the
@@ -1062,7 +888,7 @@ function registerGauntletExperimentCommands(program: Command, gauntlet: Command)
           printJson(summary);
         } else {
           const lines = [
-            `Pack ${summary.packId}: target ${String(targetGames)} games/archetype · mode ${mode}` +
+            `Reference pack ${summary.packId}: target ${String(targetGames)} games/archetype · mode ${mode}` +
               (mode === 'exploratory' ? ' (preliminary; never qualification evidence)' : ''),
             ...enqueued.map(
               (row) =>
@@ -1197,80 +1023,40 @@ function registerGauntletExperimentCommands(program: Command, gauntlet: Command)
     }),
   );
 
-  const requireExperiment = (handle: DatabaseHandle, id: string) => {
-    const experiment = getExperiment(handle.db, id);
-    if (experiment === undefined) {
-      throw invalidInput(`experiment not found: ${id}`);
-    }
-    return experiment;
-  };
-
-  gauntlet
-    .command('status')
-    .description(
-      'Experiment progress: verified planned-versus-natural coverage, materialized ledger counts, focal-perspective outcomes, throughput, ETA',
-    )
-    .argument('[experiment-id]', 'experiment id (omit for a list of all experiments)')
+  addExperimentSelectorOptions(
+    gauntlet
+      .command('status')
+      .description(
+        'Experiment progress: verified planned-versus-natural coverage, materialized ledger counts, focal-perspective outcomes, throughput, ETA',
+      )
+      .argument('[experiment-id]', 'experiment ID (omit for a list, or select with --deck)'),
+  )
     .option('--json', 'machine-readable report on stdout', false)
-    .action((experimentIdArg, options) =>
+    .action((experimentId: string | undefined, opts: ExperimentSelectors & { json: boolean }) =>
       runCommand(() => {
-        const opts = options as { json: boolean };
-        const experimentId = (experimentIdArg ?? '') as string;
         const config = loadConfig(program.opts<{ db?: string }>().db);
         // Genuine read-only open: no creation, journal change, migration or
         // classification backfill.
         const handle = openDatabaseReadOnly(config.databasePath);
         try {
-          if (experimentId === undefined || experimentId === '') {
-            const experiments = listExperiments(handle.db);
-            const names = new Map(listDecks(handle.db).map((deck) => [deck.id, deck.name]));
-            const rows = experiments.map((experiment) => {
-              const progress = experimentProgress(handle.db, experiment.id);
-              return {
-                experimentId: experiment.id,
-                deckName: names.get(experiment.focalDeckId ?? '') ?? experiment.focalDeckId,
-                packId: experiment.packId,
-                status: experiment.status,
-                collectionMode: effectiveCollectionMode(experiment.collectionMode),
-                priority: experiment.priority,
-                target: experiment.targetGamesPerArchetype,
-                resolved: progress?.slots.resolved ?? 0,
-                pending: progress?.slots.pending ?? 0,
-                failed: progress?.slots.failed ?? 0,
-              };
-            });
-            if (opts.json) {
-              const report: GauntletStatusListReport = {
-                schemaVersion: GAUNTLET_STATUS_LIST_REPORT_VERSION,
-                command: 'gauntlet-status',
-                ok: true,
-                experiments: rows,
-                warnings: [],
-              };
-              printJson(report);
-            } else {
-              print(
-                rows
-                  .map(
-                    (row) =>
-                      `${row.experimentId.slice(0, 8)} ${String(row.deckName)} [${row.status}] ` +
-                      `mode:${row.collectionMode} p${String(row.priority)} — ` +
-                      `${String(row.resolved)}/${String(row.target)} resolved/archetype ` +
-                      `(+${String(row.pending)} pending, ${String(row.failed)} failed)`,
-                  )
-                  .join('\n'),
-              );
-            }
+          if (
+            experimentId === undefined &&
+            opts.deck === undefined &&
+            !hasExperimentFilters(opts)
+          ) {
+            printExperimentQueue(handle, opts.json);
             return 0;
           }
-          const progress = experimentProgress(handle.db, experimentId);
-          if (progress === null) {
-            throw invalidInput(`experiment not found: ${experimentId}`);
-          }
-          // Planned allocation comes from the persisted registered pack and
-          // scenario metadata, verified against the recorded digest/seat
-          // policy — never from rounding materialized rows over the target.
-          const plan = verifiedExperimentPlan(handle.db, progress.experiment);
+          const { progress, plan } = handle.db.transaction((tx) => {
+            const db = asExecutor(tx);
+            const selectedId =
+              experimentId !== undefined && opts.deck === undefined && !hasExperimentFilters(opts)
+                ? experimentId
+                : resolveExperimentSelection({ ...handle, db }, experimentId, opts).id;
+            const progress = experimentProgress(db, selectedId);
+            if (progress === null) throw invalidInput(`experiment not found: ${selectedId}`);
+            return { progress, plan: verifiedExperimentPlan(db, progress.experiment) };
+          });
           const warnings: string[] = [];
           if (plan.coverage === null) {
             warnings.push(
@@ -1278,14 +1064,16 @@ function registerGauntletExperimentCommands(program: Command, gauntlet: Command)
                 'the scenario count is not guessed from materialized rows',
             );
           }
-          const etaHours =
-            progress.resolvedLastHour > 0
-              ? Math.round((progress.slots.pending / progress.resolvedLastHour) * 10) / 10
-              : null;
+          const remaining =
+            progress.experiment.status === 'active'
+              ? progress.slots.pending + progress.slots.leased
+              : 0;
+          const etaHours = estimateQueueHours(remaining, progress.resolvedLastHour);
           const collectionMode = effectiveCollectionMode(progress.experiment.collectionMode);
           const report: GauntletStatusDetailReport = {
             schemaVersion: GAUNTLET_STATUS_REPORT_VERSION,
             command: 'gauntlet-status',
+            league: 'reference',
             ok: true,
             experimentId: progress.experiment.id,
             deckId: progress.experiment.focalDeckId,
@@ -1299,6 +1087,7 @@ function registerGauntletExperimentCommands(program: Command, gauntlet: Command)
             coverage: plan.coverage,
             outcomes: progress.outcomes,
             seatCoverage: progress.seatCoverage,
+            throughputWindowMinutes: 60,
             resolvedLastHour: progress.resolvedLastHour,
             etaHours,
             warnings,
@@ -1307,7 +1096,7 @@ function registerGauntletExperimentCommands(program: Command, gauntlet: Command)
             printJson(report);
           } else {
             const lines = [
-              `experiment ${progress.experiment.id.slice(0, 8)} [${progress.experiment.status}]`,
+              `Reference experiment ${progress.experiment.id.slice(0, 8)} [${progress.experiment.status}]`,
               `  collection mode: ${collectionMode}` +
                 (collectionMode === 'exploratory'
                   ? ' — preliminary work; results are never qualification evidence'
@@ -1340,10 +1129,12 @@ function registerGauntletExperimentCommands(program: Command, gauntlet: Command)
             lines.push(
               `  outcomes (focal perspective): ${String(progress.outcomes.wins)}W/${String(progress.outcomes.losses)}L/${String(progress.outcomes.draws)}D` +
                 ` · ${String(progress.outcomes.timeouts)} timeouts · ${String(progress.outcomes.errors)} errors\n` +
-                `  throughput: ${String(progress.resolvedLastHour)} resolved/hour` +
-                (etaHours === null
-                  ? ' (no recent throughput; ETA unknown)'
-                  : ` · ETA ~${String(etaHours)}h`),
+                `  throughput: ${String(progress.resolvedLastHour)} resolved in trailing 60m` +
+                (remaining === 0
+                  ? ' · no active remaining slots'
+                  : etaHours === null
+                    ? ' · ETA unknown (no recent settlements)'
+                    : ` · ETA ~${String(etaHours)}h for ${String(remaining)} pending/leased slots`),
             );
             for (const warning of report.warnings) lines.push(`  NOTE: ${warning}`);
             print(lines.join('\n'));
@@ -1355,140 +1146,13 @@ function registerGauntletExperimentCommands(program: Command, gauntlet: Command)
       }),
     );
 
-  gauntlet
-    .command('pause')
-    .description('Pause an experiment (workers stop claiming its slots; active batches finish)')
-    .argument('<experiment-id>')
-    .action((experimentIdArg) =>
-      runCommand(() => {
-        const experimentId = experimentIdArg as string;
-        const config = loadConfig(program.opts<{ db?: string }>().db);
-        const handle = openDatabase(config.databasePath);
-        try {
-          requireExperiment(handle, experimentId);
-          setExperimentStatus(handle.db, experimentId, 'paused', new Date().toISOString());
-          print(`paused experiment ${experimentId.slice(0, 8)}`);
-          return 0;
-        } finally {
-          closeDatabase(handle);
-        }
-      }),
-    );
-
-  gauntlet
-    .command('resume')
-    .description('Resume a paused experiment')
-    .argument('<experiment-id>')
-    .action((experimentIdArg) =>
-      runCommand(() => {
-        const experimentId = experimentIdArg as string;
-        const config = loadConfig(program.opts<{ db?: string }>().db);
-        const handle = openDatabase(config.databasePath);
-        try {
-          requireExperiment(handle, experimentId);
-          setExperimentStatus(handle.db, experimentId, 'active', new Date().toISOString());
-          print(`resumed experiment ${experimentId.slice(0, 8)}`);
-          return 0;
-        } finally {
-          closeDatabase(handle);
-        }
-      }),
-    );
-
-  gauntlet
-    .command('cancel')
-    .description('Cancel an experiment (resolved results are preserved; pending slots abandoned)')
-    .argument('<experiment-id>')
-    .action((experimentIdArg) =>
-      runCommand(() => {
-        const experimentId = experimentIdArg as string;
-        const config = loadConfig(program.opts<{ db?: string }>().db);
-        const handle = openDatabase(config.databasePath);
-        try {
-          requireExperiment(handle, experimentId);
-          setExperimentStatus(handle.db, experimentId, 'canceled', new Date().toISOString());
-          print(`canceled experiment ${experimentId.slice(0, 8)}`);
-          return 0;
-        } finally {
-          closeDatabase(handle);
-        }
-      }),
-    );
-
-  gauntlet
-    .command('prioritize')
-    .description('Bump an experiment so workers claim its slots first')
-    .argument('<experiment-id>')
-    .action((experimentIdArg) =>
-      runCommand(() => {
-        const experimentId = experimentIdArg as string;
-        const config = loadConfig(program.opts<{ db?: string }>().db);
-        const handle = openDatabase(config.databasePath);
-        try {
-          requireExperiment(handle, experimentId);
-          prioritizeExperiment(handle.db, experimentId, new Date().toISOString());
-          print(`prioritized experiment ${experimentId.slice(0, 8)}`);
-          return 0;
-        } finally {
-          closeDatabase(handle);
-        }
-      }),
-    );
-
-  gauntlet
-    .command('extend')
-    .description('Extend an experiment to a larger allocation (adds only missing slots)')
-    .argument('<experiment-id>')
-    .requiredOption('--games <n>', 'new target games per archetype')
-    .action((experimentIdArg, options) =>
-      runCommand(() => {
-        const opts = options as { games: string };
-        const experimentId = experimentIdArg as string;
-        const requestedGames = Number.parseInt(opts.games, 10);
-        if (!Number.isInteger(requestedGames) || requestedGames <= 0) {
-          throw invalidInput(`--games must be a positive integer, got "${opts.games}"`);
-        }
-        // Ragged seat-cycle groups produce tiny engine batches whose per-batch
-        // JVM boot cost dominates wall time; align the allocation to the
-        // 24-permutation cycle and say so.
-        const targetGames = nextSeatCycleCount(requestedGames);
-        if (targetGames !== requestedGames) {
-          diagnostic(
-            `--games ${String(requestedGames)} rounded up to ${String(targetGames)} per archetype: a multiple of the 24-seat permutation cycle keeps engine batches full`,
-          );
-        }
-        const config = loadConfig(program.opts<{ db?: string }>().db);
-        const handle = openDatabase(config.databasePath);
-        try {
-          const experiment = requireExperiment(handle, experimentId);
-          if (targetGames < experiment.targetGamesPerArchetype) {
-            throw invalidInput(
-              `experiment target is already ${String(experiment.targetGamesPerArchetype)}; extension only grows`,
-            );
-          }
-          const scenarios = listBenchmarkScenarios(handle.db, experiment.packId);
-          setExperimentTarget(handle.db, experiment.id, targetGames, new Date().toISOString());
-          const inserted = ensureExperimentSlots(
-            handle.db,
-            { ...experiment, targetGamesPerArchetype: targetGames },
-            scenarios,
-            new Date().toISOString(),
-          );
-          print(
-            `experiment ${experiment.id.slice(0, 8)} extended to ${String(targetGames)}/archetype (+${String(inserted)} slots)`,
-          );
-          return 0;
-        } finally {
-          closeDatabase(handle);
-        }
-      }),
-    );
+  registerGauntletQueueControls(program, gauntlet);
 }
 
 export function registerGauntlet(program: Command): void {
   const gauntlet = program
     .command('gauntlet')
-    .description('Commander Gauntlet simulation benchmarks (GAUNTLET-PLAN.md)');
+    .description('Commander reference benchmarks and competitive match design (GAUNTLET-PLAN.md)');
   registerGauntletDoctor(program, gauntlet);
   registerGauntletPacks(program, gauntlet);
   registerGauntletBenchmark(program, gauntlet);
@@ -1498,6 +1162,7 @@ export function registerGauntlet(program: Command): void {
   registerGauntletReadiness(program, gauntlet);
   registerGauntletProposals(program, gauntlet);
   registerGauntletCompare(program, gauntlet);
+  registerGauntletCompetitiveIdentity(gauntlet);
   registerGauntletDiagnostics(program, gauntlet);
   registerGauntletExperimentCommands(program, gauntlet);
 }

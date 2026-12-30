@@ -126,7 +126,7 @@ function formatDeckSection(deck: PreviewDeck, plannedSlots: number): string[] {
 
 function formatPreviewReport(report: GauntletRunPreviewReport): string {
   const lines: string[] = [
-    `gauntlet preview — ${report.mode} collection (${report.scope} scope)`,
+    `gauntlet preview — reference · ${report.mode} collection (${report.scope} scope)`,
     `Pack ${report.pack.packId} "${report.pack.name}" · digest ${shortDigest(report.pack.digest)} · ` +
       `bracket ${String(report.pack.bracket)} · ${report.pack.seatPolicy} · ${String(report.pack.scenarioCount)} scenario(s)`,
     `Allocation: ${String(report.allocation.requestedGamesPerArchetype)} requested → ${String(report.allocation.targetGamesPerArchetype)} target/archetype ` +

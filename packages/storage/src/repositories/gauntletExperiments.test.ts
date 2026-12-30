@@ -550,6 +550,17 @@ describe('deck-scoped experiment reads', () => {
       const scoped = listExperimentsForDeck(handle.db, 'target-deck');
       expect(scoped.map((row) => row.id)).toEqual(['target-a', 'target-b']);
       expect(scoped.map((row) => row.status)).toEqual(['paused', 'canceled']);
+      // A filter must see a matching row after a higher-priority page boundary.
+      insertExperimentRow(handle, {
+        id: 'hidden-match',
+        focalDeckId: 'focal',
+        pilotProfile: 'focal:custom:fixture',
+      });
+      expect(
+        listExperimentsForDeck(handle.db, 'focal', { limit: 1, pilot: 'custom' }).map(
+          (row) => row.id,
+        ),
+      ).toEqual(['hidden-match']);
       // An unrelated deck sees none of the target work.
       expect(
         listExperimentsForDeck(handle.db, 'focal').some((row) => row.id.startsWith('target')),

@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 import { AppError } from '@moxfield-companion/domain';
 import { CommanderError } from 'commander';
-import { diagnostic } from './io.js';
+import { diagnostic, flushOutput } from './io.js';
 import { buildProgram } from './program.js';
 
 const program = buildProgram();
 
-program.parseAsync(process.argv).catch((error: unknown) => {
+await program.parseAsync(process.argv).catch((error: unknown) => {
   if (error instanceof AppError) {
     diagnostic(`error [${error.code}]: ${error.message}`);
     process.exitCode = error.exitCode;
@@ -23,3 +23,4 @@ program.parseAsync(process.argv).catch((error: unknown) => {
     process.exitCode = 5;
   }
 });
+await flushOutput();

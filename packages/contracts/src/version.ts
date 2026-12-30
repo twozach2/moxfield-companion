@@ -11,16 +11,17 @@ export const REPORT_SCHEMA_VERSION = 1;
  * shared REPORT_SCHEMA_VERSION and every unrelated report stay at 1.
  * Bumped again (2 → 3) when per-experiment rows gained the experiment's
  * effective collection mode (qualified / exploratory / ledger-era) so
- * preliminary collections stay labeled in evidence output.
+ * preliminary collections stay labeled in evidence output. Version 4 labels
+ * the reference league explicitly.
  */
-export const GAUNTLET_EVIDENCE_REPORT_VERSION = 3;
+export const GAUNTLET_EVIDENCE_REPORT_VERSION = 4;
 /**
  * Version of the `gauntlet preview` report's observable wire format.
  * Version 2 added the per-deck combined collection verdict (`collection`),
  * per-deck surfaced warnings (`warnings`) and the multi-condition refusal
- * accounting of QUAL-SCR-015; strict consumers parse it from version 2.
+ * accounting of QUAL-SCR-015. Version 3 labels the reference league.
  */
-export const GAUNTLET_RUN_PREVIEW_REPORT_VERSION = 2;
+export const GAUNTLET_RUN_PREVIEW_REPORT_VERSION = 3;
 /**
  * Version of the `gauntlet status` detail report's observable wire
  * format, bumped deliberately (1 → 2) when the report gained its
@@ -31,18 +32,21 @@ export const GAUNTLET_RUN_PREVIEW_REPORT_VERSION = 2;
  * changed, so the shared REPORT_SCHEMA_VERSION and every unrelated
  * report stay at 1. Bumped again (2 → 3) when each report gained its
  * experiment's effective collection mode so exploratory collections can
- * never be silently relabeled qualified in later reports.
+ * never be silently relabeled qualified in later reports. Version 4 labels
+ * the reference league. Version 5 labels the throughput window and
+ * estimates active pending plus leased slots, not pending alone.
  */
-export const GAUNTLET_STATUS_REPORT_VERSION = 3;
+export const GAUNTLET_STATUS_REPORT_VERSION = 5;
 /**
  * Version of the `gauntlet status` experiment-list report's observable
  * wire format. The list previously reused the shared
  * REPORT_SCHEMA_VERSION (1); it now carries each experiment's effective
  * collection mode, so it received its own deliberately bumped constant
  * (2) under the same per-report versioning rule as the evidence and
- * standings reports.
+ * standings reports. Version 3 labels the reference league. Version 4
+ * includes measured queue, deck and experiment rollups across all rows.
  */
-export const GAUNTLET_STATUS_LIST_REPORT_VERSION = 2;
+export const GAUNTLET_STATUS_LIST_REPORT_VERSION = 4;
 /**
  * Version of the `gauntlet standings` report's observable wire format,
  * bumped deliberately (1 → 2) when standing rows gained their full
@@ -50,9 +54,14 @@ export const GAUNTLET_STATUS_LIST_REPORT_VERSION = 2;
  * `provenancePerspective` label: strict consumers of the previous output
  * cannot parse the added fields, and only this report's shape changed,
  * so the shared REPORT_SCHEMA_VERSION and every unrelated report stay
- * at 1.
+ * at 1. Version 3 labels the reference league. Version 4 adds effective
+ * collection mode and records the applied filters and cohort-local sort.
  */
-export const GAUNTLET_STANDINGS_REPORT_VERSION = 2;
+export const GAUNTLET_STANDINGS_REPORT_VERSION = 4;
+/** These formerly v1 reports now explicitly label the reference league. */
+export const GAUNTLET_BENCHMARK_REPORT_VERSION = 2;
+export const GAUNTLET_COMPARE_REPORT_VERSION = 2;
+export const GAUNTLET_DIAGNOSTICS_REPORT_VERSION = 2;
 /**
  * Version of the `gauntlet readiness` report's observable wire format.
  * New report; strict consumers parse it from version 1.

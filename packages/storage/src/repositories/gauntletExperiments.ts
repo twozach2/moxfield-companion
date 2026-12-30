@@ -1,4 +1,4 @@
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import {
   classifyFocalResult,
   invalidInput,
@@ -84,7 +84,10 @@ export function findOrCreateExperiment(
     .where(eq(gauntletExperiments.experimentKey, input.experimentKey))
     .get();
   if (existing !== undefined) {
-    if (input.targetGamesPerArchetype > existing.targetGamesPerArchetype) {
+    if (
+      existing.status !== 'canceled' &&
+      input.targetGamesPerArchetype > existing.targetGamesPerArchetype
+    ) {
       db.update(gauntletExperiments)
         .set({ targetGamesPerArchetype: input.targetGamesPerArchetype, updatedAt: input.now })
         .where(eq(gauntletExperiments.id, existing.id))
@@ -136,26 +139,47 @@ export function ensureExperimentSlots(
   now: string,
 ): number {
   const rows: Array<typeof gauntletExperimentSlots.$inferInsert> = [];
-  for (const scenario of scenarios) {
-    const existingCount =
-      db
-        .select({ n: sql<number>`COUNT(*)` })
-        .from(gauntletExperimentSlots)
-        .where(
-          sql`${gauntletExperimentSlots.experimentId} = ${experiment.id}
-              AND ${gauntletExperimentSlots.scenarioId} = ${scenario.id}`,
-        )
-        .get()?.n ?? 0;
-    const missing = experiment.targetGamesPerArchetype - existingCount;
-    // Slots are contiguous per scenario starting at 0; the count is the
-    // first missing index.
-    for (let offset = 0; offset < missing; offset++) {
-      const slotIndex = existingCount + offset;
+  let inserted = 0;
+  const flush = (): void => {
+    if (rows.length === 0) return;
+    db.insert(gauntletExperimentSlots).values(rows).run();
+    inserted += rows.length;
+    rows.length = 0;
+  };
+  for (const { id } of scenarios) {
+    const scope = sql`${gauntletExperimentSlots.experimentId} = ${experiment.id}
+        AND ${gauntletExperimentSlots.scenarioId} = ${id}
+        AND ${gauntletExperimentSlots.slotIndex} < ${experiment.targetGamesPerArchetype}`;
+    const existing = db
+      .select({
+        count: sql<number>`COUNT(*)`,
+        last: sql<number>`COALESCE(MAX(${gauntletExperimentSlots.slotIndex}), -1)`,
+      })
+      .from(gauntletExperimentSlots)
+      .where(scope)
+      .get()!;
+    const contiguous = existing.last + 1 === existing.count;
+    const occupied = contiguous
+      ? null
+      : new Set(
+          db
+            .select({ index: gauntletExperimentSlots.slotIndex })
+            .from(gauntletExperimentSlots)
+            .where(scope)
+            .all()
+            .map(({ index }) => index),
+        );
+    for (
+      let slotIndex = contiguous ? existing.count : 0;
+      slotIndex < experiment.targetGamesPerArchetype;
+      slotIndex++
+    ) {
+      if (occupied?.has(slotIndex)) continue;
       const seatOrder = trialBalanced24SeatOrder(slotIndex);
       rows.push({
         id: newId(),
         experimentId: experiment.id,
-        scenarioId: scenario.id,
+        scenarioId: id,
         slotIndex,
         seatOrderJson: JSON.stringify(seatOrder),
         focalSeat: seatOrder.indexOf(0) + 1,
@@ -163,17 +187,12 @@ export function ensureExperimentSlots(
         attempts: 0,
         createdAt: now,
       });
+      // Large allocations exceed SQLite's bind-variable limit in one INSERT.
+      if (rows.length === 1_000) flush();
     }
   }
-  // Large allocations (standard scale = 6,048 slots) exceed SQLite's bind
-  // variable limit in a single INSERT, so materialize in fixed-size chunks.
-  const chunkSize = 1_000;
-  for (let start = 0; start < rows.length; start += chunkSize) {
-    db.insert(gauntletExperimentSlots)
-      .values(rows.slice(start, start + chunkSize))
-      .run();
-  }
-  return rows.length;
+  flush();
+  return inserted;
 }
 
 export function getExperiment(
@@ -208,12 +227,38 @@ export function listExperiments(db: DbExecutor, limit = 50): GauntletExperimentR
 export function listExperimentsForDeck(
   db: DbExecutor,
   focalDeckId: string,
-  limit = 50,
+  {
+    limit = 50,
+    revisionId,
+    packId,
+    pilot,
+    collectionMode,
+  }: {
+    limit?: number;
+    revisionId?: string;
+    packId?: string;
+    pilot?: string;
+    collectionMode?: GauntletCollectionMode;
+  } = {},
 ): GauntletExperimentRow[] {
   return db
     .select()
     .from(gauntletExperiments)
-    .where(eq(gauntletExperiments.focalDeckId, focalDeckId))
+    .where(
+      and(
+        eq(gauntletExperiments.focalDeckId, focalDeckId),
+        revisionId === undefined ? undefined : eq(gauntletExperiments.focalRevisionId, revisionId),
+        packId === undefined ? undefined : eq(gauntletExperiments.packId, packId),
+        pilot === undefined
+          ? undefined
+          : pilot === 'custom'
+            ? sql`${gauntletExperiments.pilotProfile} GLOB 'focal:custom:*'`
+            : eq(gauntletExperiments.pilotProfile, pilot === 'stock' ? 'focal:stock' : pilot),
+        collectionMode === undefined
+          ? undefined
+          : eq(gauntletExperiments.collectionMode, collectionMode),
+      ),
+    )
     .orderBy(
       sql`${gauntletExperiments.priority} DESC, ${gauntletExperiments.createdAt} ASC, ${gauntletExperiments.id} ASC`,
     )
@@ -635,6 +680,85 @@ export function abortLease(db: DbExecutor, leaseId: string, now: string, reason:
   });
 }
 
+/** All durable experiments; no per-experiment scans and no global list limit. */
+export function readExperimentQueue(db: DbExecutor, now: Date) {
+  const experiments = db
+    .select({
+      id: gauntletExperiments.id,
+      deckId: gauntletExperiments.focalDeckId,
+      revisionId: gauntletExperiments.focalRevisionId,
+      packId: gauntletExperiments.packId,
+      pilotProfile: gauntletExperiments.pilotProfile,
+      pilotMc: gauntletExperiments.pilotMc,
+      status: gauntletExperiments.status,
+      collectionMode: gauntletExperiments.collectionMode,
+      priority: gauntletExperiments.priority,
+      target: gauntletExperiments.targetGamesPerArchetype,
+    })
+    .from(gauntletExperiments)
+    .orderBy(
+      sql`${gauntletExperiments.priority} DESC, ${gauntletExperiments.createdAt} ASC, ${gauntletExperiments.id} ASC`,
+    )
+    .all();
+  const start = new Date(now.getTime() - 3_600_000).toISOString();
+  const groups = db.all<{
+    experimentId: string;
+    state: string;
+    outcome: string | null;
+    focalOutcome: string | null;
+    winnerSeat: number | null;
+    focalSeat: number | null;
+    endReason: string | null;
+    count: number;
+    recent: number;
+  }>(sql`
+    SELECT experiment_id AS experimentId, state, outcome, focal_outcome AS focalOutcome,
+           winner_seat AS winnerSeat, focal_seat AS focalSeat, end_reason AS endReason,
+           COUNT(*) AS count,
+           SUM(CASE WHEN state = 'resolved' AND resolved_at >= ${start}
+                     AND resolved_at <= ${now.toISOString()} THEN 1 ELSE 0 END) AS recent
+    FROM gauntlet_experiment_slots
+    GROUP BY experiment_id, state, outcome, focal_outcome, winner_seat, focal_seat, end_reason
+  `);
+  const rows = experiments.map((experiment) => ({
+    ...experiment,
+    total: 0,
+    pending: 0,
+    leased: 0,
+    resolved: 0,
+    failed: 0,
+    censored: 0,
+    errors: 0,
+    resolvedLastHour: 0,
+  }));
+  const byId = new Map(rows.map((row) => [row.id, row]));
+  for (const group of groups) {
+    const row = byId.get(group.experimentId);
+    if (row === undefined) continue;
+    row.total += group.count;
+    switch (group.state) {
+      case 'pending':
+        row.pending += group.count;
+        break;
+      case 'leased':
+        row.leased += group.count;
+        break;
+      case 'failed':
+        row.failed += group.count;
+        break;
+      case 'resolved': {
+        row.resolved += group.count;
+        row.resolvedLastHour += group.recent;
+        const result = classifyFocalResult({ ...group, outcome: group.outcome ?? '' });
+        if (result === 'timeout') row.censored += group.count;
+        else if (result === 'error') row.errors += group.count;
+        break;
+      }
+    }
+  }
+  return rows;
+}
+
 /** One experiment's progress: durable counts, no invented completions. */
 export interface ExperimentProgress {
   experiment: GauntletExperimentRow;
@@ -733,6 +857,7 @@ export function experimentProgress(
       GROUP BY scenario_id, focal_seat
       ORDER BY scenario_id, focal_seat
     `);
+  const now = new Date();
   const resolvedLastHour =
     db
       .select({ n: sql<number>`COUNT(*)` })
@@ -740,9 +865,8 @@ export function experimentProgress(
       .where(
         sql`${gauntletExperimentSlots.experimentId} = ${experimentId}
             AND ${gauntletExperimentSlots.state} = 'resolved'
-            AND ${gauntletExperimentSlots.resolvedAt} >= ${new Date(
-              Date.now() - 3_600_000,
-            ).toISOString()}`,
+            AND ${gauntletExperimentSlots.resolvedAt} >= ${new Date(now.getTime() - 3_600_000).toISOString()}
+            AND ${gauntletExperimentSlots.resolvedAt} <= ${now.toISOString()}`,
       )
       .get()?.n ?? 0;
   return { experiment, slots, outcomes, seatCoverage, resolvedLastHour };
@@ -862,6 +986,7 @@ export interface GauntletSlotJoin {
   adapterVersion: string;
   pilotProfile: string;
   pilotMc: string;
+  collectionMode: string | null;
   winnerSeat: number | null;
   /** Recorded duration; input to the effective legacy clock-suspect derivation. */
   durationMs: number | null;
@@ -889,6 +1014,7 @@ export function listGauntletSlotJoins(db: DbExecutor): GauntletSlotJoin[] {
       adapterVersion: gauntletExperiments.adapterVersion,
       pilotProfile: gauntletExperiments.pilotProfile,
       pilotMc: gauntletExperiments.pilotMc,
+      collectionMode: gauntletExperiments.collectionMode,
       durationMs: gauntletExperimentSlots.durationMs,
       winnerSeat: gauntletExperimentSlots.winnerSeat,
       resolvedAt: gauntletExperimentSlots.resolvedAt,
@@ -942,6 +1068,7 @@ export function listGauntletSlotJoins(db: DbExecutor): GauntletSlotJoin[] {
       adapterVersion: row.adapterVersion,
       pilotProfile: row.pilotProfile,
       pilotMc: row.pilotMc,
+      collectionMode: row.collectionMode,
       durationMs: row.durationMs,
       winnerSeat: row.winnerSeat,
       resolvedAt: row.resolvedAt,

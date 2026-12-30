@@ -1,0 +1,66 @@
+{
+  "schemaVersion": 1,
+  "league": "competitive",
+  "rules": {
+    "rulesetId": "example-rules",
+    "rulesetDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "runtime": {
+    "adapterVersion": "example-per-seat-adapter",
+    "engineJarSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "launcherSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "resourcesSha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "timeLimitPerGameMs": 120000
+  },
+  "seats": [
+    {
+      "seat": 1,
+      "deckId": "example-deck-1",
+      "revisionId": "example-revision-1",
+      "functionalHash": "1111111111111111111111111111111111111111111111111111111111111111",
+      "pilot": {
+        "arm": "custom",
+        "policyId": "example-combo-policy",
+        "monteCarlo": "off",
+        "reviewSha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "recipesSha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+      }
+    },
+    {
+      "seat": 2,
+      "deckId": "example-deck-2",
+      "revisionId": "example-revision-2",
+      "functionalHash": "2222222222222222222222222222222222222222222222222222222222222222",
+      "pilot": {
+        "arm": "stock",
+        "policyId": "Default",
+        "monteCarlo": "off",
+        "reviewSha256": "6666666666666666666666666666666666666666666666666666666666666666"
+      }
+    },
+    {
+      "seat": 3,
+      "deckId": "example-deck-3",
+      "revisionId": "example-revision-3",
+      "functionalHash": "3333333333333333333333333333333333333333333333333333333333333333",
+      "pilot": {
+        "arm": "stock",
+        "policyId": "Default",
+        "monteCarlo": "off",
+        "reviewSha256": "7777777777777777777777777777777777777777777777777777777777777777"
+      }
+    },
+    {
+      "seat": 4,
+      "deckId": "example-deck-4",
+      "revisionId": "example-revision-4",
+      "functionalHash": "4444444444444444444444444444444444444444444444444444444444444444",
+      "pilot": {
+        "arm": "stock",
+        "policyId": "Default",
+        "monteCarlo": "off",
+        "reviewSha256": "8888888888888888888888888888888888888888888888888888888888888888"
+      }
+    }
+  ]
+}

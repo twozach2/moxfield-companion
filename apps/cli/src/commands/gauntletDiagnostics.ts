@@ -2,21 +2,25 @@ import type { Command } from 'commander';
 import { computeGauntletDiagnostics } from '@moxfield-companion/analysis';
 import {
   gauntletDiagnosticsReportSchema,
+  GAUNTLET_DIAGNOSTICS_REPORT_VERSION,
   type GauntletDiagnosticsReport,
 } from '@moxfield-companion/contracts';
-import { incompleteData, invalidInput, notFound } from '@moxfield-companion/domain';
+import { incompleteData } from '@moxfield-companion/domain';
 import {
   asExecutor,
   closeDatabase,
   effectiveCollectionMode,
-  getExperiment,
   iterateExperimentDiagnosticSlots,
   openDatabaseReadOnly,
 } from '@moxfield-companion/storage';
-import { resolveDeckRow } from '@moxfield-companion/sync';
 import { loadConfig } from '../config.js';
 import { print, printJson, runCommand } from '../io.js';
 import { verifiedExperimentPlan } from './gauntletCoverage.js';
+import {
+  addExperimentSelectorOptions,
+  resolveExperimentSelection,
+  type ExperimentSelectors,
+} from './gauntletExperimentSelector.js';
 
 function pilotArm(profile: string): 'custom' | 'stock' | 'default' {
   if (profile === 'focal:stock') return 'stock';
@@ -29,7 +33,7 @@ function formatDiagnostics(report: GauntletDiagnosticsReport): string {
   const { planned, pending, leased, failed, absentRows, errors, wins, losses, draws } =
     report.coverage.totals;
   const lines = [
-    `Gauntlet diagnostics — experiment ${report.experimentId} · ${report.pilotProfile} (${report.collectionMode})`,
+    `Reference diagnostics — experiment ${report.experimentId} · ${report.pilotProfile} (${report.collectionMode})`,
     `  Revision: ${report.revisionId ?? 'unknown'} · pack: ${report.packId}`,
     `  ${planned} planned · ${pending} pending · ${leased} leased · ${failed} failed · ${absentRows} absent · ${errors} recorded errors`,
     `  Natural: ${natural.games} games (${wins} wins, ${losses} losses, ${draws} draws) · ${natural.withTelemetry} with telemetry · ${natural.unknown} unknown (${natural.invalid} invalid)`,
@@ -69,31 +73,21 @@ function formatDiagnostics(report: GauntletDiagnosticsReport): string {
 }
 
 export function registerGauntletDiagnostics(program: Command, gauntlet: Command): void {
-  gauntlet
-    .command('diagnostics')
-    .description('Summarize recorded pilot activity in an experiment without running games')
-    .requiredOption('--experiment <id>', 'experiment ID')
-    .option('--deck <id>', 'require the experiment to belong to this deck')
+  addExperimentSelectorOptions(
+    gauntlet
+      .command('diagnostics')
+      .description('Summarize recorded pilot activity in an experiment without running games')
+      .option('--experiment <id>', 'experiment ID (optional when selecting with --deck)'),
+  )
     .option('--json', 'machine-readable report on stdout', false)
-    .action((opts: { experiment: string; deck?: string; json: boolean }) =>
+    .action((opts: ExperimentSelectors & { experiment?: string; json: boolean }) =>
       runCommand(() => {
         const config = loadConfig(program.opts<{ db?: string }>().db);
         const handle = openDatabaseReadOnly(config.databasePath);
         try {
           const report = handle.db.transaction((tx) => {
             const db = asExecutor(tx);
-            const experiment = getExperiment(db, opts.experiment);
-            if (experiment === undefined)
-              throw notFound(`experiment not found: ${opts.experiment}`);
-            if (opts.deck !== undefined) {
-              const deck = resolveDeckRow({ db, sqlite: handle.sqlite }, opts.deck);
-              if (deck === undefined) throw notFound(`deck not found: ${opts.deck}`);
-              if (deck.id !== experiment.focalDeckId) {
-                throw invalidInput(
-                  `experiment ${experiment.id} does not belong to deck ${opts.deck}`,
-                );
-              }
-            }
+            const experiment = resolveExperimentSelection({ ...handle, db }, opts.experiment, opts);
             const { coverage, unknownReason } = verifiedExperimentPlan(db, experiment);
             if (coverage === null) {
               throw incompleteData(`planned allocation unknown: ${unknownReason ?? 'unverified'}`);
@@ -116,8 +110,9 @@ export function registerGauntletDiagnostics(program: Command, gauntlet: Command)
               );
             }
             return gauntletDiagnosticsReportSchema.parse({
-              schemaVersion: 1,
+              schemaVersion: GAUNTLET_DIAGNOSTICS_REPORT_VERSION,
               command: 'gauntlet-diagnostics',
+              league: 'reference',
               ok: true,
               experimentId: experiment.id,
               deckId: experiment.focalDeckId,

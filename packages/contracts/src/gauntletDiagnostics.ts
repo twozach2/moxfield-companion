@@ -1,8 +1,10 @@
 import { z } from 'zod';
 import {
   gauntletEffectiveCollectionModeSchema,
+  gauntletReferenceLeagueSchema,
   gauntletSlotCoverageBlockSchema,
 } from './gauntlet.js';
+import { GAUNTLET_DIAGNOSTICS_REPORT_VERSION } from './version.js';
 
 const count = z.number().int().nonnegative();
 const label = z.string().min(1);
@@ -46,8 +48,9 @@ const observationsSchema = z.strictObject({
 });
 
 export const gauntletDiagnosticsReportSchema = z.strictObject({
-  schemaVersion: z.literal(1),
+  schemaVersion: z.literal(GAUNTLET_DIAGNOSTICS_REPORT_VERSION),
   command: z.literal('gauntlet-diagnostics'),
+  league: gauntletReferenceLeagueSchema,
   ok: z.literal(true),
   experimentId: label,
   deckId: label.nullable(),

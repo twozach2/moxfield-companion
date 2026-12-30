@@ -132,6 +132,18 @@ by content hash and only the observation chronology grows.
 `--id` accepts a deck UUID, `import:<localKey>`, or the local key directly.
 Revision refs accept an id, a unique id prefix, or a 1-based ordinal.
 
+For an existing gauntlet archive, inspect a recorded run without looking up
+its experiment ID:
+
+```sh
+pnpm companion --db "$archive" gauntlet status --deck "$deck" --revision current --pack "$pack"
+```
+
+Use the archive that contains the run and its frozen pack. If more than one
+experiment matches, the CLI lists choices rather than assuming the newest run.
+See the [import-to-evidence walkthrough](docs/gauntlet-pilot-evaluation.md#import-to-qualified-evidence)
+for setup, admission, queue controls, standings, diagnostics, and comparisons.
+
 ### Exit codes
 
 `0` success · `2` invalid input / not found · `3` incomplete data
