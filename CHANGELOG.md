@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/twozach2/moxfield-companion/compare/v0.2.1...v0.3.0) (2026-12-30)
+
+
+### Features
+
+* **gauntlet:** complete the revision-to-evidence CLI workflow ([#24](https://github.com/twozach2/moxfield-companion/issues/24)) ([78d87c0](https://github.com/twozach2/moxfield-companion/commit/78d87c05e561052d5c6e963c8f9d11813521120d))
+
 ## [0.2.1](https://github.com/twozach2/moxfield-companion/compare/v0.2.0...v0.2.1) (2026-12-29)
 
 
