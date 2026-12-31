@@ -22,6 +22,12 @@ const PLAN_ID = 'fixture-plan';
 const MILESTONE = { planId: PLAN_ID, kind: 'LOOP_PAYOFF_RESOLVED', card: 'Walking Ballista' };
 const FUNDING = { turn: 8, planId: PLAN_ID, stage: 'FUND', status: 'INSUFFICIENT_PROJECTED_MANA' };
 const REJECTION = { turn: 8, planId: PLAN_ID, kind: 'CAST_RESTRICTION', card: 'Rule of Law' };
+const UNSUPPORTED = {
+  ...FUNDING,
+  status: 'UNSUPPORTED_COST_MODIFIER',
+  card: 'Sphere of Resistance',
+};
+const OFFERED = { ...FUNDING, status: 'OFFERED' };
 
 beforeEach(() => {
   stubHermeticGateDefaults();
@@ -122,7 +128,7 @@ async function seedDiagnostics() {
         oracleWin: false,
         plans: [PLAN_ID],
         decisions: [MILESTONE, MILESTONE],
-        setup: [FUNDING],
+        setup: [FUNDING, UNSUPPORTED, OFFERED],
       });
       record.run('natural', 'win', 'win', 'win', 10, terminal, experiment.id, index);
     }
@@ -184,7 +190,16 @@ it('reports observed pilot activity from the planned prefix without modifying th
             eligibleGames: 1,
             gamesWithDecision: 1,
             milestones: [{ kind: MILESTONE.kind, card: MILESTONE.card, games: 1, naturalWins: 1 }],
-            setup: [{ stage: FUNDING.stage, status: FUNDING.status, card: null, games: 1 }],
+            setup: [
+              { stage: FUNDING.stage, status: FUNDING.status, card: null, games: 1 },
+              { stage: OFFERED.stage, status: OFFERED.status, card: null, games: 1 },
+              {
+                stage: UNSUPPORTED.stage,
+                status: UNSUPPORTED.status,
+                card: UNSUPPORTED.card,
+                games: 1,
+              },
+            ],
           },
           watchdog: {
             observedPlanGames: 1,
@@ -195,6 +210,36 @@ it('reports observed pilot activity from the planned prefix without modifying th
       ],
     },
   });
+  expect(report.actions).toMatchObject([
+    {
+      planId: PLAN_ID,
+      category: 'mana',
+      source: 'setup',
+      code: 'FUND/INSUFFICIENT_PROJECTED_MANA',
+      card: null,
+      naturalGames: 1,
+      watchdogGames: 1,
+    },
+    {
+      planId: PLAN_ID,
+      category: 'pilot-review',
+      source: 'setup',
+      code: 'FUND/UNSUPPORTED_COST_MODIFIER',
+      card: UNSUPPORTED.card,
+      naturalGames: 1,
+      watchdogGames: 0,
+    },
+    {
+      planId: PLAN_ID,
+      category: 'interaction',
+      source: 'recast',
+      code: REJECTION.kind,
+      card: REJECTION.card,
+      naturalGames: 0,
+      watchdogGames: 1,
+    },
+  ]);
+  expect(report.actions[1]?.nextCheck).toContain('Check pilot support before changing the deck');
   const selected = await runCli(fixture.dbPath, [
     'gauntlet',
     'diagnostics',
@@ -230,6 +275,7 @@ it('reports observed pilot activity from the planned prefix without modifying th
   expect(human.out).toContain('FUND/INSUFFICIENT_PROJECTED_MANA');
   expect(human.out).toContain('absence never proves no action');
   expect(human.out).toContain('associations with outcomes are not causes');
+  expect(human.out).toContain('Deck-building checks (hypotheses; replay before editing)');
   expect(json.out + human.out).not.toMatch(/private-raw-trace|private-engine|stackEventsThisPhase/);
   expect(fs.readdirSync(fixture.dir).sort()).toEqual(files);
   expect(fs.readFileSync(fixture.dbPath).equals(archive)).toBe(true);

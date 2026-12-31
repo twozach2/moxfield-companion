@@ -139,6 +139,22 @@ describe('gauntlet competitive-identity (M09)', () => {
     }
   });
 
+  it('keeps the engine disabled for competitive matches unless explicitly enabled', async () => {
+    const f = fixture();
+    fs.writeFileSync(f.file, JSON.stringify(manifest()));
+    const result = await runCli(f.db, [
+      'gauntlet',
+      'competitive-match',
+      f.file,
+      '--launcher',
+      'missing.jar',
+      '--json',
+    ]);
+    expect(result).toMatchObject({ exitCode: 4, out: '' });
+    expect(result.err).toContain('GAUNTLET_ENABLED=false');
+    expect(fs.existsSync(f.db)).toBe(false);
+  });
+
   it('refuses to schedule an otherwise valid competitive manifest as a reference pack', async () => {
     const f = fixture();
     vi.stubEnv('GAUNTLET_ENABLED', 'true');

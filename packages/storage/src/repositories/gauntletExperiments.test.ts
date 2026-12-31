@@ -90,7 +90,7 @@ function seedProgressPack(handle: DatabaseHandle): void {
   });
 }
 
-function seedExperiment(handle: DatabaseHandle, target = 8): string {
+function seedExperiment(handle: DatabaseHandle, target = 8, key = 'progress-key'): string {
   const pack = registerBenchmarkPack(handle.db, {
     id: 'pack-progress',
     name: 'Progress pack',
@@ -126,7 +126,7 @@ function seedExperiment(handle: DatabaseHandle, target = 8): string {
     pilotMc: 'off',
     collectionMode: 'exploratory',
     now: NOW,
-    experimentKey: 'progress-key',
+    experimentKey: key,
     targetGamesPerArchetype: target,
   });
   ensureExperimentSlots(handle.db, experiment, listBenchmarkScenarios(handle.db, pack.id), NOW);
@@ -280,6 +280,48 @@ function claimAll(handle: DatabaseHandle): ClaimedBatch[] {
 function otherSeat(focalSeat: number): number {
   return (focalSeat % 4) + 1;
 }
+
+it('claims larger seat groups on a coverage tie and then advances the experiment with fewer results', () => {
+  const handle = openDatabase(':memory:');
+  try {
+    seedMinimalArchive(handle);
+    const smaller = seedExperiment(handle, 24, 'one-per-group');
+    const larger = seedExperiment(handle, 48, 'two-per-group');
+    const claim = () =>
+      claimNextBatch(handle.db, {
+        workerId: 'selection-test',
+        batchSize: 1,
+        now: NOW,
+        leaseTtlMs: 60_000,
+        pilotProfile: 'default',
+        pilotMc: 'off',
+      });
+    const first = claim();
+    const slot = first?.slots[0];
+    if (!first || !slot) throw new Error('expected a claim from the tied experiments');
+    expect(first.experiment.id).toBe(larger);
+    completeBatch(handle.db, {
+      leaseId: first.lease.id,
+      now: NOW,
+      results: [
+        {
+          slotId: slot.id,
+          outcome: 'win',
+          focalOutcome: 'win',
+          winnerSeat: slot.focalSeat,
+          turns: 2,
+          durationMs: 1_000,
+          endReason: 'natural',
+          message: null,
+        },
+      ],
+      interruptionReason: null,
+    });
+    expect(claim()?.experiment.id).toBe(smaller);
+  } finally {
+    handle.sqlite.close();
+  }
+});
 
 describe('experimentProgress focal outcome accounting', () => {
   it('counts resolved slots from the focal perspective with conservative errors', () => {

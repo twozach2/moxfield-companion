@@ -1,5 +1,5 @@
 import type { Command } from 'commander';
-import { computeGauntletDiagnostics } from '@moxfield-companion/analysis';
+import { computeGauntletDiagnostics, diagnoseDeckBuilding } from '@moxfield-companion/analysis';
 import {
   gauntletDiagnosticsReportSchema,
   GAUNTLET_DIAGNOSTICS_REPORT_VERSION,
@@ -68,6 +68,15 @@ function formatDiagnostics(report: GauntletDiagnosticsReport): string {
       }
     }
   }
+  if (report.actions.length > 0)
+    lines.push('  Deck-building checks (hypotheses; replay before editing):');
+  for (const action of report.actions) {
+    const card = action.card === null ? '' : ` (${action.card})`;
+    lines.push(
+      `    ${action.planId}: ${action.code}${card} · observed in ${action.naturalGames} natural and ${action.watchdogGames} watchdog games`,
+      `      ${action.nextCheck}`,
+    );
+  }
   for (const warning of report.warnings) lines.push(`  NOTE: ${warning}`);
   return lines.join('\n');
 }
@@ -130,6 +139,7 @@ export function registerGauntletDiagnostics(program: Command, gauntlet: Command)
               timeLimitPerGameMs: experiment.timeLimitPerGameMs,
               coverage,
               observations,
+              actions: diagnoseDeckBuilding(observations),
               warnings: [
                 'Watchdog snapshots are partial: absence never proves no action or plan eligibility.',
                 'Setup and rejection checks are bounded observations, not exhaustive; associations with outcomes are not causes.',

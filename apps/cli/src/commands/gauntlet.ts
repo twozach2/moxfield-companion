@@ -51,7 +51,7 @@ import { loadRuleset } from '../rulesets.js';
 import { estimateDeckBracket } from '@moxfield-companion/analysis';
 import { auditDeckRow, type DeckAuditOutcome } from './audit.js';
 import { registerGauntletCompare } from './gauntletCompare.js';
-import { registerGauntletCompetitiveIdentity } from './gauntletCompetitiveIdentity.js';
+import { registerGauntletCompetitiveCommands } from './gauntletCompetitiveIdentity.js';
 import { registerGauntletDiagnostics } from './gauntletDiagnostics.js';
 import { registerGauntletEvidence } from './gauntletEvidence.js';
 import {
@@ -1152,7 +1152,7 @@ function registerGauntletExperimentCommands(program: Command, gauntlet: Command)
 export function registerGauntlet(program: Command): void {
   const gauntlet = program
     .command('gauntlet')
-    .description('Commander reference benchmarks and competitive match design (GAUNTLET-PLAN.md)');
+    .description('Commander reference benchmarks and competitive matches (GAUNTLET-PLAN.md)');
   registerGauntletDoctor(program, gauntlet);
   registerGauntletPacks(program, gauntlet);
   registerGauntletBenchmark(program, gauntlet);
@@ -1162,7 +1162,7 @@ export function registerGauntlet(program: Command): void {
   registerGauntletReadiness(program, gauntlet);
   registerGauntletProposals(program, gauntlet);
   registerGauntletCompare(program, gauntlet);
-  registerGauntletCompetitiveIdentity(gauntlet);
+  registerGauntletCompetitiveCommands(program, gauntlet);
   registerGauntletDiagnostics(program, gauntlet);
   registerGauntletExperimentCommands(program, gauntlet);
 }

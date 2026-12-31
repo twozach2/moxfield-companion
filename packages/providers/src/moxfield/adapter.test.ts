@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { DiscoveryPage } from '../types.js';
 import { MoxfieldProvider } from './adapter.js';
 import { fetchTransport, parseRetryAfter, type Transport } from './http.js';
@@ -243,10 +243,19 @@ describe('fetchTransport', () => {
 });
 
 describe('parseRetryAfter', () => {
-  it('parses seconds and HTTP dates, and rejects garbage', () => {
+  it('parses seconds and rejects garbage', () => {
     expect(parseRetryAfter('30')).toBe(30);
-    expect(parseRetryAfter(new Date(Date.now() + 60_000).toUTCString())).toBeGreaterThanOrEqual(55);
     expect(parseRetryAfter('soon')).toBeNull();
     expect(parseRetryAfter(null)).toBeNull();
+  });
+
+  it('computes the wait from an HTTP date and clamps an expired date to zero', () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-01-01T00:00:00Z'));
+    try {
+      expect(parseRetryAfter('Thu, 01 Jan 2026 00:01:00 GMT')).toBe(60);
+      expect(parseRetryAfter('Wed, 31 Dec 2025 23:59:59 GMT')).toBe(0);
+    } finally {
+      now.mockRestore();
+    }
   });
 });

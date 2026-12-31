@@ -1,10 +1,23 @@
 import type { Command } from 'commander';
-import type { DeckReadinessRecord, GauntletReadinessReport } from '@moxfield-companion/contracts';
-import { closeDatabase, openDatabaseReadOnly } from '@moxfield-companion/storage';
+import {
+  GAUNTLET_PILOT_TAXONOMY_VERSION,
+  GAUNTLET_REVIEW_PACKET_REPORT_VERSION,
+  type DeckReadinessRecord,
+  type GauntletReadinessReport,
+  type GauntletReviewPacketReport,
+} from '@moxfield-companion/contracts';
+import { incompleteData, invalidInput } from '@moxfield-companion/domain';
+import {
+  closeDatabase,
+  openDatabaseReadOnly,
+  type DatabaseHandle,
+} from '@moxfield-companion/storage';
 import { loadConfig } from '../config.js';
 import {
   assertDeckReportSelectors,
+  loadDeckCandidateInventory,
   resolveDeckReportSelections,
+  type DeckReportSelection,
 } from '../deckCandidateInventory.js';
 import { print, printJson, runCommand } from '../io.js';
 import { buildReadinessReport } from '../readinessService.js';
@@ -40,6 +53,75 @@ function formatCandidateLine(record: DeckReadinessRecord['candidates'][number]):
       : record.missing.length > 0
         ? ` · missing: ${record.missing.map((piece) => piece.name).join(', ')}`
         : '')
+  );
+}
+
+function buildReviewPacket(
+  handle: DatabaseHandle,
+  { deck, requestedRevisionId }: DeckReportSelection,
+): GauntletReviewPacketReport {
+  const inventory = loadDeckCandidateInventory(handle, deck, requestedRevisionId);
+  const { dataset, functionalHash, revisionId } = inventory;
+  if (revisionId === null || functionalHash === null || dataset === null) {
+    throw incompleteData(
+      'a review packet requires an exact deck revision and an active combo dataset',
+    );
+  }
+  const unresolvedPlayableSlots = inventory.slots.filter(
+    (slot) => slot.oracleId === null && (slot.board === 'mainboard' || slot.board === 'commanders'),
+  ).length;
+  const proposedExclusions: GauntletReviewPacketReport['proposedExclusions'] = [];
+  const needsReview: GauntletReviewPacketReport['needsReview'] = [];
+  for (const candidate of inventory.candidates) {
+    // An unresolved slot might have a different name from the absent Oracle identity.
+    if (
+      unresolvedPlayableSlots > 0 ||
+      (candidate.matchState !== 'missing-one' && candidate.matchState !== 'missing-many')
+    ) {
+      needsReview.push(candidate);
+      continue;
+    }
+    const missing = candidate.missing.map((piece) =>
+      piece.mustBeCommander ? `${piece.name} (required as commander)` : piece.name,
+    );
+    proposedExclusions.push({
+      variantId: candidate.variantId,
+      role: 'excluded',
+      reason: `Exact revision cannot supply the required card(s) in sufficient quantity or required commander role: ${missing.join('; ')}`,
+    });
+  }
+  return {
+    schemaVersion: GAUNTLET_REVIEW_PACKET_REPORT_VERSION,
+    command: 'gauntlet-review-packet',
+    target: { deckId: deck.id, revisionId, functionalHash },
+    deckName: deck.name,
+    datasetDigest: dataset.digest,
+    taxonomyVersion: GAUNTLET_PILOT_TAXONOMY_VERSION,
+    unresolvedPlayableSlots,
+    proposedExclusions,
+    needsReview,
+  };
+}
+
+function printReviewPacket(packet: GauntletReviewPacketReport, json: boolean): void {
+  if (json) {
+    printJson(packet);
+    return;
+  }
+  const { target, proposedExclusions, needsReview, unresolvedPlayableSlots } = packet;
+  print(
+    [
+      `Review packet (not approved) — ${packet.deckName} · ${target.revisionId} · ${target.functionalHash}`,
+      `Dataset ${packet.datasetDigest} · ${packet.taxonomyVersion}`,
+      `  ${String(proposedExclusions.length)} suggested exclusions · ${String(needsReview.length)} candidates need individual review`,
+      ...(unresolvedPlayableSlots === 0
+        ? []
+        : [
+            `  No exclusions proposed: ${String(unresolvedPlayableSlots)} unresolved mainboard or commander slot(s) may hide required cards.`,
+          ]),
+      ...needsReview.map(formatCandidateLine),
+      'Use --json to copy accepted exclusions into an explicit review. This packet never qualifies a deck.',
+    ].join('\n'),
   );
 }
 
@@ -109,6 +191,11 @@ export function registerGauntletReadiness(program: Command, gauntlet: Command): 
     .option('--deck <id>', 'deck id (or external id) to inspect; selects its current revision')
     .option('--revision <id>', 'exact revision id to inspect (requires --deck; must own it)')
     .option('--all', 'inspect every deck at its current revision (deterministic order)', false)
+    .option(
+      '--review-packet',
+      'suggest exclusions for one exact deck without creating a review',
+      false,
+    )
     .option('--json', 'machine-readable report on stdout', false)
     .action((options) =>
       runCommand(() => {
@@ -116,13 +203,22 @@ export function registerGauntletReadiness(program: Command, gauntlet: Command): 
           deck?: string;
           revision?: string;
           all: boolean;
+          reviewPacket: boolean;
           json: boolean;
         };
         assertDeckReportSelectors(opts);
+        if (opts.reviewPacket && opts.deck === undefined) {
+          throw invalidInput('--review-packet requires --deck');
+        }
         const config = loadConfig(program.opts<{ db?: string }>().db);
         const handle = openDatabaseReadOnly(config.databasePath);
         try {
           const selections = resolveDeckReportSelections(handle, opts);
+          const [selection] = selections;
+          if (opts.reviewPacket && selection !== undefined) {
+            printReviewPacket(buildReviewPacket(handle, selection), opts.json);
+            return 0;
+          }
           const report: GauntletReadinessReport = buildReadinessReport(
             handle,
             selections,

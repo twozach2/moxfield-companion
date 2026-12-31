@@ -1,6 +1,7 @@
 import {
   forgeFocalProgressSchema,
   forgeFocalResultSchema,
+  type GauntletDiagnosticAction,
   type GauntletDiagnosticObservations,
 } from '@moxfield-companion/contracts';
 import { compareStrings } from '@moxfield-companion/domain';
@@ -29,6 +30,95 @@ const VERIFIED_ACTIONS: Record<string, true> = {
   PLAN_DRAW_FOUND: true,
 };
 const WATCHDOG_REASON = 'focal slot wall-clock watchdog expired';
+
+const NEXT_CHECKS: Partial<
+  Record<string, Pick<GauntletDiagnosticAction, 'category' | 'nextCheck'>>
+> = {
+  'setup:FUND/INSUFFICIENT_PROJECTED_MANA': {
+    category: 'mana',
+    nextCheck:
+      'Replay the position and count usable mana after reserving setup and payoff costs. If the shortfall is real, compare a mana-source or lower-cost-payoff edit in the same pod.',
+  },
+  'setup:FUND/UNSUPPORTED_COST_MODIFIER': {
+    category: 'pilot-review',
+    nextCheck:
+      'Replay the modifier against Forge’s legal cost. Check pilot support before changing the deck or interpreting this as a mana shortfall.',
+  },
+  'recast:MISSING_ENGINE_PIECE': {
+    category: 'access',
+    nextCheck:
+      'Check the piece’s zone at the rejection. Test a compatible tutor for lack of access, or recursion if the piece was removed; do not infer which from this count.',
+  },
+  'recast:MISSING_PAYOFF': {
+    category: 'access',
+    nextCheck:
+      'Replay the position to locate the payoff and check if it could be deployed. Compare a cheaper backup or recovery card only after confirming the zone and cost.',
+  },
+  'recast:CAST_RESTRICTION': {
+    category: 'interaction',
+    nextCheck:
+      'Replay with the named restriction in play. Compare an answer already in the deck, a removal or bounce edit, or a line that can win under the restriction.',
+  },
+  'recast:UNPAYABLE_ACCESS': {
+    category: 'mana',
+    nextCheck:
+      'Check whether the tutor, recovery, or cast consumed resources reserved for the finish. Compare a cheaper access route or more usable mana.',
+  },
+  'recast:INSUFFICIENT_TABLE_LIFE': {
+    category: 'life',
+    nextCheck:
+      'Compare the shots the pilot could fund with the shots required to finish the table. If the shortfall recurs, test a finish that needs fewer funded shots or pays less life.',
+  },
+};
+
+/** A bounded trace supports follow-up checks, never automatic card prescriptions. */
+export function diagnoseDeckBuilding(
+  observations: GauntletDiagnosticObservations,
+): GauntletDiagnosticAction[] {
+  const actions: GauntletDiagnosticAction[] = [];
+  for (const { planId, natural, watchdog } of observations.plans) {
+    const matching = new Map<string, GauntletDiagnosticAction>();
+    const record = (
+      source: GauntletDiagnosticAction['source'],
+      code: string,
+      card: string | null,
+      games: number,
+      cohort: 'naturalGames' | 'watchdogGames',
+    ) => {
+      const check = NEXT_CHECKS[`${source}:${code}`];
+      if (check === undefined) return;
+      const key = JSON.stringify([source, code, card]);
+      const existing = matching.get(key);
+      if (existing !== undefined) existing[cohort] = games;
+      else {
+        const action = { planId, ...check, source, code, card, naturalGames: 0, watchdogGames: 0 };
+        action[cohort] = games;
+        matching.set(key, action);
+      }
+    };
+    for (const [evidence, cohort] of [
+      [natural, 'naturalGames'],
+      [watchdog, 'watchdogGames'],
+    ] as const) {
+      for (const { stage, status, card, games } of evidence.setup) {
+        record('setup', `${stage}/${status}`, card, games, cohort);
+      }
+      for (const { kind, card, games } of evidence.recastRejections) {
+        record('recast', kind, card, games, cohort);
+      }
+    }
+    for (const action of matching.values()) actions.push(action);
+  }
+  return actions.sort(
+    (a, b) =>
+      b.naturalGames - a.naturalGames ||
+      b.watchdogGames - a.watchdogGames ||
+      compareStrings(a.planId, b.planId) ||
+      compareStrings(a.source, b.source) ||
+      compareStrings(a.code, b.code) ||
+      compareStrings(a.card ?? '', b.card ?? ''),
+  );
+}
 
 type KindCard = { kind: string; card: string };
 type Decision = KindCard & { planId: string };

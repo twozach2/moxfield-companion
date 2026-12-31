@@ -11,10 +11,12 @@ import {
   gauntletStatusDetailReportSchema,
   GAUNTLET_PILOT_TAXONOMY_VERSION,
   type GauntletReadinessReview,
+  type GauntletCompetitiveManifest,
   type GauntletPackManifest,
 } from '@moxfield-companion/contracts';
-import { nameKey, stableStringify } from '@moxfield-companion/domain';
+import { nameKey } from '@moxfield-companion/domain';
 import {
+  COMPETITIVE_ADAPTER_VERSION,
   focalRuntimeVersion,
   ForgeSimAdapter,
   parseSimOutput,
@@ -36,6 +38,16 @@ import {
   upsertDeck,
   upsertDeckMetadata,
 } from '@moxfield-companion/storage';
+import { admitCompetitiveMatch } from './competitiveMatchService.js';
+import { loadConfig } from './config.js';
+import {
+  ENGINE_BUILD,
+  ENGINE_VERSION,
+  GC_ORACLES,
+  makeFakeForgeHome,
+  syntheticVerifiedRuleset,
+} from './gauntletFixtureSupport.js';
+import { loadRuleset } from './rulesets.js';
 import { resetOutputWriters } from './io.js';
 import { cleanTempDirs, makeTempDir, runCli, stubHermeticGateDefaults } from './testSupport.js';
 
@@ -48,8 +60,6 @@ import { cleanTempDirs, makeTempDir, runCli, stubHermeticGateDefaults } from './
  * engine home — no real engine, no network, no production archive.
  */
 
-const ENGINE_VERSION = '2.0.17-SNAPSHOT';
-const ENGINE_BUILD = '2026-12-28 18:15:08';
 const RECIPES_EVIDENCE_DIGEST = 'r'.repeat(64);
 const FIXTURES_DIGEST = 'f'.repeat(64);
 const DATASET_DIGEST = 'cd16'.padEnd(64, '0');
@@ -109,24 +119,6 @@ function sha256File(file: string): string {
   return createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 }
 
-function makeFakeForgeHome(dir: string): string {
-  const home = path.join(dir, 'forge-home');
-  fs.mkdirSync(path.join(home, 'res', 'cardsfolder'), { recursive: true });
-  fs.mkdirSync(path.join(home, 'res', 'editions'), { recursive: true });
-  fs.writeFileSync(path.join(home, 'build.txt'), `${ENGINE_BUILD}\n`);
-  fs.writeFileSync(
-    path.join(home, `forge-gui-desktop-${ENGINE_VERSION}-jar-with-dependencies.jar`),
-    'fake desktop jar bytes',
-  );
-  return home;
-}
-
-const GC_ORACLES = [
-  'a0000000-0000-4000-8000-000000000001',
-  'a0000000-0000-4000-8000-000000000002',
-  'a0000000-0000-4000-8000-000000000003',
-] as const;
-const BANNED_ORACLE = 'a0000000-0000-4000-8000-0000000000ff';
 // The reviewed plan's actual pieces: the declared oracle-consultation
 // handler family executes Thassa's Oracle + Demonic Consultation, so the
 // reviewed variant requires exactly those pieces (QUAL-SCR-008).
@@ -148,52 +140,6 @@ function syntheticDeckCards(): RevisionCard[] {
       revisionCard(`Synthetic Golem ${String(index + 2)}`, golemOracle(index + 2)),
     ),
   ];
-}
-
-function syntheticVerifiedRuleset(dir: string): string {
-  const ruleset = {
-    schemaVersion: 1,
-    id: 'synthetic-verified',
-    format: 'commander',
-    effectiveDate: '2026-12-01',
-    status: 'reviewed',
-    sources: ['https://synthetic.invalid/rules'],
-    reviewer: 'synthetic reviewer',
-    reviewedAt: '2026-12-02T00:00:00.000Z',
-    brackets: Object.fromEntries(
-      ['1', '2', '3', '4', '5'].map((bracket) => [
-        bracket,
-        {
-          name: `Bracket ${bracket}`,
-          maxGameChangers: 5,
-          maxPermanentFastManaGameChangers: 1,
-          twoCardCombos: 'allowed',
-          extraTurns: 'allowed',
-          massLandDenial: 'allowed',
-        },
-      ]),
-    ),
-    gameChangers: GC_ORACLES.map((oracleId, index) => ({
-      name: `Game Changer ${index + 1}`,
-      oracleId,
-      category: null,
-    })),
-    banned: [{ name: 'Banned Synthetic Card', oracleId: BANNED_ORACLE, scope: 'everywhere' }],
-    companionOnlyBans: [],
-    categoryBans: [],
-    quantityExceptions: [],
-    playPatterns: { extraTurns: [], massLandDenial: [], twoCardCombos: [] },
-    manualReviewRequired: false,
-    notes: 'synthetic verified ruleset for CLI admission fixtures',
-    digest: '',
-  };
-  ruleset.digest = createHash('sha256')
-    .update(stableStringify({ ...ruleset, digest: '' }), 'utf8')
-    .digest('hex');
-  fs.mkdirSync(dir, { recursive: true });
-  const file = path.join(dir, `${ruleset.id}.json`);
-  fs.writeFileSync(file, JSON.stringify(ruleset, null, 2));
-  return ruleset.id;
 }
 
 function packManifest(
@@ -229,7 +175,7 @@ function reviewArtifact(
     revisionId: string;
     functionalHash: string;
     launcherSha: string;
-    recipesSha: string;
+    recipesSha: string | null;
     engineJarSha: string;
     resourcesDigest: string;
     variantId: string;
@@ -623,7 +569,11 @@ beforeEach(() => {
   vi.stubEnv('GAUNTLET_RUNS_DIR', path.join(fixture.dir, 'runs'));
   vi.stubEnv('GAUNTLET_REVIEWS_DIR', fixture.reviewsDir);
   vi.stubEnv('GAUNTLET_READINESS_EVIDENCE', fixture.evidencePath);
+  vi.stubEnv('GAUNTLET_TIME_LIMIT_PER_GAME_MS', '120000');
   vi.stubEnv('FORGE_HOME', fixture.forgeHome);
+  vi.stubEnv('FORGE_JAR', '');
+  vi.stubEnv('FORGE_AI_PROFILE', '');
+  vi.stubEnv('FORGE_AI_MC', 'off');
   vi.stubEnv('RULESETS_DIR', fixture.rulesetsDir);
   vi.stubEnv('RULESET_ID', 'synthetic-verified');
 });
@@ -715,6 +665,56 @@ function experimentRows(): Array<{ id: string; collectionMode: string | null }> 
     closeDatabase(handle);
   }
 }
+
+describe('competitive admission uses the exact review and revision at every seat', () => {
+  it('admits explicit built-in mirrors but refuses a changed review or mismatched fourth revision', () => {
+    const config = loadConfig(fixture.dbPath);
+    const { ruleset } = loadRuleset(fixture.rulesetsDir, 'synthetic-verified');
+    const artifact = reviewArtifact({
+      adapterVersion: fixture.focalAdapterVersion,
+      recipesSha: null,
+    });
+    const bytes = JSON.stringify(artifact);
+    const digest = createHash('sha256').update(bytes).digest('hex');
+    const reviewFile = path.join(fixture.reviewsDir, `${digest}.json`);
+    fs.writeFileSync(reviewFile, bytes);
+    const manifest: GauntletCompetitiveManifest = {
+      schemaVersion: 1,
+      league: 'competitive',
+      rules: { rulesetId: ruleset.id, rulesetDigest: ruleset.digest },
+      runtime: {
+        adapterVersion: COMPETITIVE_ADAPTER_VERSION,
+        engineJarSha256: fixture.engineJarSha,
+        launcherSha256: fixture.launcherSha,
+        resourcesSha256: fixture.resourcesDigest,
+        timeLimitPerGameMs: 120_000,
+      },
+      seats: [1, 2, 3, 4].map((seat) => ({
+        seat,
+        ...artifact.target,
+        pilot: {
+          arm: 'custom',
+          policyId: 'oracle-consultation',
+          monteCarlo: 'off',
+          reviewSha256: digest,
+          recipesSha256: null,
+        },
+      })),
+    };
+    const preflight = () => admitCompetitiveMatch(manifest, config, fixture.launcherJar);
+    const before = fileSha(fixture.dbPath);
+    expect(preflight().decks.map((deck) => deck.revisionId)).toEqual(
+      Array(4).fill(fixture.revisionId),
+    );
+    fs.writeFileSync(reviewFile, `${bytes}\n`);
+    expect(preflight).toThrow('review bytes do not match reviewSha256');
+    fs.writeFileSync(reviewFile, bytes);
+    manifest.seats[3] = { ...manifest.seats[3]!, revisionId: 'a-different-revision' };
+    expect(preflight).toThrow('seat 4: review is not for the exact submitted revision');
+    expect(fileSha(fixture.dbPath)).toBe(before);
+    expect(archiveCounts()).toEqual({ experiments: 0, slots: 0, packs: 0 });
+  });
+});
 
 describe('gauntlet preview is a read-only inspectable report (VAL-QUAL-012)', () => {
   it('emits a schema-valid qualified preview with pod conditions resolved against the actual pod', async () => {

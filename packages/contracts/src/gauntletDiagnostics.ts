@@ -47,6 +47,18 @@ const observationsSchema = z.strictObject({
   ),
 });
 
+const gauntletDiagnosticActionSchema = z.strictObject({
+  planId: label,
+  category: z.enum(['mana', 'life', 'access', 'interaction', 'pilot-review']),
+  source: z.enum(['setup', 'recast']),
+  code: label,
+  card: label.nullable(),
+  naturalGames: count,
+  watchdogGames: count,
+  nextCheck: label,
+});
+export type GauntletDiagnosticAction = z.infer<typeof gauntletDiagnosticActionSchema>;
+
 export const gauntletDiagnosticsReportSchema = z.strictObject({
   schemaVersion: z.literal(GAUNTLET_DIAGNOSTICS_REPORT_VERSION),
   command: z.literal('gauntlet-diagnostics'),
@@ -68,6 +80,7 @@ export const gauntletDiagnosticsReportSchema = z.strictObject({
   timeLimitPerGameMs: z.number().int().positive().nullable(),
   coverage: gauntletSlotCoverageBlockSchema,
   observations: observationsSchema,
+  actions: z.array(gauntletDiagnosticActionSchema),
   warnings: z.array(z.string()),
 });
 

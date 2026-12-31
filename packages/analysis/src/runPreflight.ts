@@ -418,6 +418,15 @@ function evaluateFocalBindingIdentities(
         'review artifact does not pin the custom recipes bytes (runtime.recipesSha256); the requested recipe file was verified against the recipes identity recorded in the loaded fixture evidence',
       );
     }
+  } else if (review.runtime.recipesSha256 === null) {
+    if (input.requestedRecipesDigest !== null) {
+      blockers.push(
+        blocker(
+          'stale-recipe',
+          'the active review binds the built-in policy without a recipe file',
+        ),
+      );
+    }
   } else if (input.requestedRecipesDigest === null) {
     blockers.push(
       blocker(

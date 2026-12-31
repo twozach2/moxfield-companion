@@ -2,6 +2,7 @@ import { z } from 'zod';
 import {
   GAUNTLET_READINESS_REPORT_VERSION,
   GAUNTLET_READINESS_REVIEW_SCHEMA_VERSION,
+  GAUNTLET_REVIEW_PACKET_REPORT_VERSION,
 } from './version.js';
 
 /**
@@ -185,13 +186,11 @@ const reviewRuntimeSchema = z.strictObject({
    */
   adapterVersion: z.string().min(1).optional(),
   /**
-   * sha256 of the exact recipes file bytes the reviewer's plan binds to,
-   * when the reviewed plan is a focal custom binding. Optional so reviews
-   * authored before collection modes existed stay valid; a qualified
-   * custom collection whose review omits it cannot verify the requested
-   * recipe bytes and the preflight says so instead of assuming a match.
+   * SHA-256 of the exact custom recipe file, or explicit null to review the
+   * built-in policy without a recipe file. Omission is legacy, not null:
+   * a qualified request must prove a legacy binding from its fixture evidence.
    */
-  recipesSha256: z.string().min(1).optional(),
+  recipesSha256: z.string().min(1).nullable().optional(),
 });
 
 /**
@@ -451,6 +450,26 @@ export const gauntletReadinessReportSchema = z.strictObject({
   warnings: z.array(z.string().min(1)),
 });
 export type GauntletReadinessReport = z.infer<typeof gauntletReadinessReportSchema>;
+
+/** Draft decisions only. The output is deliberately not a review artifact. */
+export const gauntletReviewPacketReportSchema = z.strictObject({
+  schemaVersion: z.literal(GAUNTLET_REVIEW_PACKET_REPORT_VERSION),
+  command: z.literal('gauntlet-review-packet'),
+  target: gauntletReadinessReviewSchema.shape.target,
+  deckName: z.string().min(1),
+  datasetDigest: z.string().min(1),
+  taxonomyVersion: z.string().min(1),
+  unresolvedPlayableSlots: z.number().int().nonnegative(),
+  proposedExclusions: z.array(
+    z.strictObject({
+      variantId: z.string().min(1),
+      role: z.literal('excluded'),
+      reason: z.string().min(1),
+    }),
+  ),
+  needsReview: z.array(readinessCandidateSchema),
+});
+export type GauntletReviewPacketReport = z.infer<typeof gauntletReviewPacketReportSchema>;
 
 // --- Service/reducer boundary shapes ---------------------------------------
 // The readiness service (artifact/review loading, exact-revision resolution,

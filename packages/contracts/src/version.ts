@@ -61,12 +61,13 @@ export const GAUNTLET_STANDINGS_REPORT_VERSION = 4;
 /** These formerly v1 reports now explicitly label the reference league. */
 export const GAUNTLET_BENCHMARK_REPORT_VERSION = 2;
 export const GAUNTLET_COMPARE_REPORT_VERSION = 2;
-export const GAUNTLET_DIAGNOSTICS_REPORT_VERSION = 2;
+export const GAUNTLET_DIAGNOSTICS_REPORT_VERSION = 3;
 /**
  * Version of the `gauntlet readiness` report's observable wire format.
  * New report; strict consumers parse it from version 1.
  */
 export const GAUNTLET_READINESS_REPORT_VERSION = 1;
+export const GAUNTLET_REVIEW_PACKET_REPORT_VERSION = 1;
 /**
  * Version of the local readiness review-artifact contract (the artifact's
  * own `schemaVersion` field, independent of the report wire format).

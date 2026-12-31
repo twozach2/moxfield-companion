@@ -26,10 +26,27 @@ fingerprints a proposed table. Its version 1 JSON manifest requires:
 Use lowercase 64-digit hex digests. The key binds the seat numbers, not JSON
 array order. Exact mirrors can be listed explicitly; conflicting identities for
 the same revision are refused. This isn't a trial ID or a claim that two games
-have the same deal. The command doesn't verify the referenced bytes, approve
-seats, or enqueue games. Competitive execution needs per-seat qualification
-and launcher support; future competitive evidence must stay outside reference
-standings and A/B reports.
+have the same deal. The identity command doesn't verify the referenced bytes,
+approve seats, or enqueue games.
+
+To run one competitive game, use `runtime.adapterVersion: "forge-competitive-v1"`
+and `monteCarlo: "off"` at every seat. Stock requires `policyId: "forge-default"`
+and a scoped stock review; custom requires a combo review and the policy ID
+actually selected by Forge. Copy each explicit review to
+`GAUNTLET_REVIEWS_DIR/<reviewSha256>.json` and each external recipe to
+`<recipes-dir>/<recipesSha256>.tsv`. A built-in custom binding must explicitly
+pin `runtime.recipesSha256: null` in its review; omitting the pin is not approval.
+Use fixture evidence covering the exact launcher and engine bytes in the manifest.
+
+```sh
+GAUNTLET_ENABLED=true pnpm companion --db "$archive" gauntlet competitive-match \
+  "$manifest" --launcher "$launcher" --recipes-dir "$recipes" --json
+```
+
+This command audits the four pinned revisions and rechecks every review against
+the actual pod before launch. The result names the physical winner seat or draw;
+a watchdog reports no outcome. The command does not write to the reference
+ledger or create competitive standings. One game is not a win-rate estimate.
 
 ## Lock the comparison
 
@@ -107,6 +124,17 @@ pnpm companion --db "$archive" gauntlet readiness --deck "$deck"
 Import prints the resulting revision and whether its functional hash changed.
 A successful import is neither a legality check nor pilot qualification.
 Resolve any audit failures or missing review/fixture evidence before scheduling.
+
+To prepare an explicit review, use
+`pnpm companion --db "$archive" gauntlet readiness --deck "$deck" --review-packet --json`.
+The packet pins the revision, dataset and taxonomy. Review and copy accepted
+`proposedExclusions` into the actual review's `candidates` list; each suggestion
+names the unsatisfied fixed card requirements. `needsReview` retains all other
+candidates, including complete, template-dependent and unresolved lines. An
+unresolved mainboard or commander slot prevents bulk suggestions because it
+might hide a required card. Save the packet outside `GAUNTLET_REVIEWS_DIR`:
+it is not an approval and is never accepted as a review artifact.
+
 Run `deck diff --id "$deck" --functional-only` after importing an edit to
 see the specific card changes. Use the same `--db "$archive"` for that diff.
 
@@ -290,6 +318,14 @@ are counted separately. Milestones, setup checks (including funding), and
 recast rejections count games with each observation; these bounded, latest-only
 traces cannot give first-occurrence turn distributions. Associations with
 natural wins do not establish causes.
+
+The `actions` section uses observed funding, access and restriction codes to
+suggest what to replay and which kind of revision to test if the replay
+confirms the problem. It separates natural and watchdog counts, flags
+unsupported costs for pilot review instead of recommending more lands, and
+never treats missing telemetry as a reason to change a card. Multiple checks
+can come from the same game; do not add their counts as if they were distinct
+games. Test one supported hypothesis at a time with `gauntlet compare-revisions`.
 
 ## Gate for a custom pilot
 

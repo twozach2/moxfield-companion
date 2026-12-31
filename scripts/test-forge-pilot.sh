@@ -26,7 +26,7 @@
 # tools/forge-pilot/PilotFixtures.java; packages/simulation's catalog-drift
 # test keeps them in step. Nothing here fabricates engine results.
 #
-# --game/--check-decks/--check-recipes dispatch the PilotMatch entry directly
+# --game/--competitive/--check-decks/--check-recipes dispatch PilotMatch directly
 # (no suite timeout, plain output, exit code passthrough) and never emit a
 # suite result. Provenance digests iterate portable POSIX newline reads (no
 # Bash `read -d`) and propagate every hashing failure, so damaged fixture or
@@ -68,6 +68,9 @@ elif { [ "$#" -eq 7 ] || [ "$#" -eq 8 ]; } && [ "$1" = "--game" ]; then
       *) printf '%s\n' 'Use absolute paths for deck and recipe files' >&2; exit 2 ;;
     esac
   done
+elif [ "$#" -eq 17 ] && [ "$1" = "--competitive" ]; then
+  entry=companion.forgepilot.PilotMatch
+  group=
 elif [ "$#" -ge 2 ] && [ "$1" = "--check-decks" ]; then
   entry=companion.forgepilot.PilotMatch
   group=
@@ -91,7 +94,7 @@ elif [ "$#" -ge 3 ] && [ "$1" = "--check-recipes" ]; then
   done
   set -- --check-recipes "$@"
 else
-  printf '%s\n' 'Usage: test-forge-pilot.sh [--fixtures stock-first|recast | --game stock|custom FOCAL_SEAT DECK1 DECK2 DECK3 DECK4 [RECIPE_TSV] | --check-decks DECK ... | --check-recipes RECIPE_TSV DECK ... | --build-launcher /absolute/path.jar]' >&2
+  printf '%s\n' 'Usage: test-forge-pilot.sh [--fixtures stock-first|recast | --game stock|custom FOCAL_SEAT DECK1 DECK2 DECK3 DECK4 [RECIPE_TSV] | --competitive (DECK stock|custom POLICY RECIPE_OR_EMPTY) x 4 | --check-decks DECK ... | --check-recipes RECIPE_TSV DECK ... | --build-launcher /absolute/path.jar]' >&2
   exit 2
 fi
 
@@ -207,7 +210,7 @@ if [ "$entry" = build ]; then
 fi
 
 if [ "$entry" = companion.forgepilot.PilotMatch ]; then
-  # Non-suite dispatch (--game/--check-decks/--check-recipes): run the PilotMatch
+  # Non-suite dispatch: run the PilotMatch
   # entry directly with plain output and its own exit code. No suite timeout,
   # no per-fixture catalog and no qualification report: a standalone game or
   # check must never be published as a zero-fixture suite pass.

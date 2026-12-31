@@ -1,0 +1,72 @@
+:root {
+  color-scheme: light dark;
+  --canvas: light-dark(#f5f2eb, #191d1b);
+  --panel: light-dark(#fffdf7, #242b26);
+  --ink: light-dark(#212923, #f8f6ea);
+  --muted: light-dark(#485a4d, #b8c5b9);
+  --edge: light-dark(#c6cec3, #45554a);
+  --success: light-dark(#1d623c, #9fdbb2);
+  --error: light-dark(#8a3026, #f8ad9f);
+  font:
+    16px/1.5 system-ui,
+    sans-serif;
+  color: var(--ink);
+  background: var(--canvas);
+}
+
+body {
+  margin: 0;
+}
+main {
+  max-width: 46rem;
+  margin: auto;
+  padding: clamp(2rem, 8vw, 5rem) 2rem;
+}
+header {
+  margin-bottom: 2rem;
+}
+h1 {
+  margin: 0;
+  font:
+    650 clamp(2rem, 7vw, 4rem)/1.08 Georgia,
+    serif;
+}
+h2 {
+  font-size: 1.15rem;
+  margin: 0;
+}
+p {
+  margin: 0.6rem 0 0;
+}
+.eyebrow {
+  color: var(--muted);
+  font-size: 0.82rem;
+  font-weight: 650;
+  letter-spacing: 0.12em;
+  margin: 0 0 0.8rem;
+  text-transform: uppercase;
+}
+section {
+  border: 1px solid var(--edge);
+  border-radius: 0.75rem;
+  background: var(--panel);
+  padding: 1.4rem;
+}
+.status p {
+  font-weight: 700;
+}
+.status span {
+  font-weight: 400;
+  color: var(--muted);
+  margin-inline-start: 0.4rem;
+}
+.ready {
+  color: var(--success);
+}
+.failed {
+  color: var(--error);
+}
+.explanation {
+  color: var(--muted);
+  font-size: 0.95rem;
+}

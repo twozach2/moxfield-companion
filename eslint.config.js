@@ -5,6 +5,9 @@ export default tseslint.config(
     ignores: [
       '**/dist/**',
       '**/node_modules/**',
+      'apps/web/.desktop-prep-*/**',
+      'apps/web/.desktop-stage/**',
+      'apps/web/src-tauri/target/**',
       'coverage/**',
       'data/**',
       'exports/**',

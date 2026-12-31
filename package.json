@@ -28,6 +28,7 @@
     "check:agents-md": "node scripts/check-agents-md.mjs",
     "db:migrate": "tsx apps/cli/src/index.ts db migrate",
     "companion": "tsx apps/cli/src/index.ts",
+    "desktop:dev": "pnpm build && pnpm --filter @moxfield-companion/web run build && node scripts/stage-desktop-sidecar.mjs && pnpm --filter @moxfield-companion/web run desktop:dev",
     "prepare": "husky"
   },
   "devDependencies": {

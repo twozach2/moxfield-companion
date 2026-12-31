@@ -74,6 +74,48 @@ export const gauntletCompetitiveIdentityReportSchema = z.strictObject({
   manifest: gauntletCompetitiveManifestSchema,
 });
 
+/** Terminal evidence from the separate four-seat Forge competitive runner. */
+export const forgeCompetitiveResultSchema = z.strictObject({
+  winnerSeat: z.union([z.literal(0), z.literal(1), z.literal(2), z.literal(3), z.literal(4)]),
+  turns: z.number().int().nonnegative(),
+  seats: z
+    .array(
+      z.strictObject({
+        seat: z.number().int().min(1).max(4),
+        arm: z.enum(['stock', 'custom']),
+        policyId: id,
+        plans: z.array(id),
+        decisions: z.array(z.strictObject({ planId: id, kind: id, card: z.string() })),
+      }),
+    )
+    .length(4),
+});
+
+const competitiveMatchFields = {
+  schemaVersion: z.literal(1),
+  command: z.literal('gauntlet-competitive-match'),
+  league: z.literal('competitive'),
+  matchKey: z.string().regex(/^competitive-match-v1:[0-9a-f]{64}$/),
+  manifest: gauntletCompetitiveManifestSchema,
+  wallMs: z.number().int().nonnegative(),
+};
+
+export const gauntletCompetitiveMatchReportSchema = z.discriminatedUnion('endReason', [
+  z.strictObject({
+    ...competitiveMatchFields,
+    ok: z.literal(true),
+    endReason: z.literal('natural'),
+    result: forgeCompetitiveResultSchema,
+  }),
+  z.strictObject({
+    ...competitiveMatchFields,
+    ok: z.literal(false),
+    endReason: z.literal('watchdog'),
+  }),
+]);
+
+export type ForgeCompetitiveResult = z.infer<typeof forgeCompetitiveResultSchema>;
+export type GauntletCompetitiveMatchReport = z.infer<typeof gauntletCompetitiveMatchReportSchema>;
 export type GauntletCompetitiveManifest = z.infer<typeof gauntletCompetitiveManifestSchema>;
 export type GauntletCompetitiveIdentityReport = z.infer<
   typeof gauntletCompetitiveIdentityReportSchema

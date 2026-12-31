@@ -8,22 +8,29 @@ import forge.ai.PlayerControllerAi;
 import forge.deck.Deck;
 import forge.deck.DeckSection;
 import forge.deck.io.DeckSerializer;
+import forge.game.Game;
+import forge.game.GameOutcome;
 import forge.game.GameRules;
 import forge.game.GameType;
 import forge.game.Match;
+import forge.game.player.Player;
 import forge.game.player.RegisteredPlayer;
 import forge.gui.GuiBase;
 import forge.model.FModel;
 
 import java.io.File;
 import java.nio.file.Path;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.function.IntPredicate;
 
-/** Experimental launcher for one normal shuffled Commander game, not a Gauntlet writer. */
+/** Launcher for one normal shuffled Commander game, not a Gauntlet writer. */
 public final class PilotMatch {
     private static final int POD_SIZE = 4;
+    private static final int MAX_COMPETITIVE_DECISIONS = 64;
+    private static final String STOCK_POLICY = "forge-default";
     // Commander-banned and checked against all four supplied deck lists, never a hidden zone.
     private static final String ABSENT_NAME = "Black Lotus";
     private static final ManaLoopRecipe.FileRecipes NO_RECIPES =
@@ -47,6 +54,8 @@ public final class PilotMatch {
                             deck.get(DeckSection.Commander).toNameLookup().keySet(), supplied));
                 }
                 System.out.println("PILOT_RECIPE_COVERAGE " + new Gson().toJson(coverage));
+            } else if (args.length > 0 && args[0].equals("--competitive")) {
+                playCompetitive(args);
             } else {
                 play(args);
             }
@@ -95,41 +104,169 @@ public final class PilotMatch {
                         progress.onDecision(decision);
                     }, progress, selection.stockFirst())
                     : new LobbyPlayerAi(name, Set.of());
-            lobby.setAiProfile("Default");
-            players.add(RegisteredPlayer.forCommander(decks.get(seat)).setPlayer(lobby));
+            players.add(register(decks.get(seat), lobby));
         }
 
-        var rules = new GameRules(GameType.Commander);
-        rules.setAppliedVariants(Set.of(GameType.Commander));
-        rules.setGamesPerMatch(1);
-        var match = new Match(rules, players, "Pilot smoke");
-        var game = match.createGame();
-        game.setNoGUIUser();
-        game.AI_FLAT_MONTE_CARLO = false;
-        game.AI_FLAT_MONTE_CARLO_MAX = false;
-        for (int seat = 0; seat < POD_SIZE; seat++) {
-            Class<?> expected = custom && seat == focal ? ComboPilot.class : PlayerControllerAi.class;
-            if (game.getRegisteredPlayers().get(seat).getController().getClass() != expected) {
-                throw new IllegalStateException("unexpected controller at seat " + (seat + 1));
-            }
-        }
+        var match = commanderMatch(players, "Pilot smoke");
+        var game = checkedGame(match, players, seat -> custom && seat == focal);
 
         // Use normal Forge opening hands, mulligans, play, and outcome. The
         // caller owns the watchdog; no synthetic winner or draw on timeout.
         var focalController = game.getRegisteredPlayers().get(focal).getController();
         progress.play(game, () -> match.startGame(game));
-        var outcome = game.getOutcome();
-        if (!game.isGameOver() || outcome == null) throw new IllegalStateException("no terminal outcome");
+        var outcome = terminalOutcome(game);
         String result = outcome.isDraw() ? "draw" : outcome.isWinner(players.get(focal)) ? "win" : "loss";
-        int winnerSeat = outcome.isDraw() ? 0 : players.indexOf(outcome.getWinningPlayer()) + 1;
-        if (!outcome.isDraw() && winnerSeat == 0) throw new IllegalStateException("winner is not a registered seat");
+        int winnerSeat = winningSeat(outcome, players);
         boolean oracleWin = result.equals("win") && OracleConsultationPilot.ORACLE.equals(outcome.getWinSpellEffect());
         if (focalController instanceof ComboPilot pilot) pilot.reportGameEnd();
-        var summary = new Result(focal + 1, args[0], custom ? selection.policy() : "forge-default",
+        var summary = new Result(focal + 1, args[0], custom ? selection.policy() : STOCK_POLICY,
                 result, winnerSeat, outcome.getLastTurnNumber(), oracleWin,
                 custom ? selection.planIds() : List.of(), List.copyOf(trace), progress.setupChecks(), progress.engineExits(),
                 progress.recastRejections());
         System.out.println("PILOT_RESULT " + gson.toJson(summary));
+    }
+
+    private record CompetitiveBinding(Path deck, boolean custom, String policyId, Path recipe) {
+        static CompetitiveBinding parse(String[] args, int seat) {
+            int start = 1 + 4 * seat;
+            Path deck = absolutePath(args[start], seat);
+            String arm = args[start + 1];
+            String policyId = args[start + 2];
+            String recipe = args[start + 3];
+            if (arm.equals("stock")) {
+                if (!STOCK_POLICY.equals(policyId) || !recipe.isEmpty()) {
+                    throw new IllegalArgumentException("stock seat " + (seat + 1) + " requires forge-default and no recipe");
+                }
+                return new CompetitiveBinding(deck, false, policyId, null);
+            }
+            if (!arm.equals("custom") || policyId.isBlank() || STOCK_POLICY.equals(policyId)) {
+                throw new IllegalArgumentException("invalid arm or policy for seat " + (seat + 1));
+            }
+            return new CompetitiveBinding(deck, true, policyId, recipe.isEmpty() ? null : absolutePath(recipe, seat));
+        }
+
+        private static Path absolutePath(String argument, int seat) {
+            Path path = Path.of(argument);
+            if (!path.isAbsolute()) {
+                throw new IllegalArgumentException("seat " + (seat + 1) + " requires absolute deck and recipe paths");
+            }
+            return path;
+        }
+    }
+
+    private record CompetitiveSeat(int seat, String arm, String policyId, List<String> plans,
+                                   List<ComboPilot.Decision> decisions) {}
+
+    private record CompetitiveResult(int winnerSeat, int turns, List<CompetitiveSeat> seats) {}
+
+    private static void playCompetitive(String[] args) throws java.io.IOException {
+        if (args.length != 1 + 4 * POD_SIZE) {
+            throw new IllegalArgumentException("expected --competitive followed by four groups: DECK stock|custom POLICY RECIPE_OR_EMPTY");
+        }
+        var bindings = new ArrayList<CompetitiveBinding>(POD_SIZE);
+        for (int seat = 0; seat < POD_SIZE; seat++) bindings.add(CompetitiveBinding.parse(args, seat));
+
+        initialize();
+        var decks = new ArrayList<Deck>(POD_SIZE);
+        for (int seat = 0; seat < POD_SIZE; seat++) decks.add(loadDeck(bindings.get(seat).deck().toString(), seat));
+        var players = new ArrayList<RegisteredPlayer>(POD_SIZE);
+        var planIds = new ArrayList<List<String>>(POD_SIZE);
+        var traces = new ArrayList<ArrayDeque<ComboPilot.Decision>>(POD_SIZE);
+        boolean consultation = false;
+        for (int seat = 0; seat < POD_SIZE; seat++) {
+            var binding = bindings.get(seat);
+            var deck = decks.get(seat);
+            String name = "Seat " + (seat + 1);
+            if (!binding.custom()) {
+                players.add(register(deck, new LobbyPlayerAi(name, Set.of())));
+                planIds.add(List.of());
+                traces.add(null);
+                continue;
+            }
+            var selection = selectPlans(deck.getMain().toNameLookup().keySet(),
+                    deck.get(DeckSection.Commander).toNameLookup().keySet(),
+                    binding.recipe() == null ? NO_RECIPES : ManaLoopRecipe.loadFile(binding.recipe()));
+            if (binding.recipe() != null && !selection.hasRecipeMatch()) {
+                throw new IllegalArgumentException("no supplied recipe matches seat " + (seat + 1));
+            }
+            var ids = selection.planIds();
+            if (ids.isEmpty()) throw new IllegalArgumentException("no combo plan matches seat " + (seat + 1));
+            String selectedPolicy = selection.policy();
+            if (!binding.policyId().equals(selectedPolicy)) {
+                throw new IllegalArgumentException("policy mismatch for seat " + (seat + 1) + ": selected " + selectedPolicy);
+            }
+            consultation |= selection.plans().stream().anyMatch(plan -> plan.plan().equals(OracleConsultationPilot.PLAN));
+            var trace = new ArrayDeque<ComboPilot.Decision>(MAX_COMPETITIVE_DECISIONS);
+            players.add(register(deck, ComboPilot.focalSeat(name, selection.plans(), selection.mana(), decision -> {
+                if (trace.size() == MAX_COMPETITIVE_DECISIONS) trace.removeFirst();
+                trace.addLast(decision);
+            }, null, selection.stockFirst())));
+            planIds.add(ids);
+            traces.add(trace);
+        }
+        if (consultation) validateConsultationName(decks);
+
+        var match = commanderMatch(players, "Competitive pod");
+        var game = checkedGame(match, players, seat -> bindings.get(seat).custom());
+        var controllers = game.getRegisteredPlayers().stream().map(Player::getController).toList();
+        // The caller owns the watchdog. Only a terminal Forge outcome yields a result.
+        match.startGame(game);
+        var outcome = terminalOutcome(game);
+        var seats = new ArrayList<CompetitiveSeat>(POD_SIZE);
+        for (int seat = 0; seat < POD_SIZE; seat++) {
+            var binding = bindings.get(seat);
+            if (controllers.get(seat) instanceof ComboPilot pilot) pilot.reportGameEnd();
+            var trace = traces.get(seat);
+            seats.add(new CompetitiveSeat(seat + 1, binding.custom() ? "custom" : "stock", binding.policyId(),
+                    planIds.get(seat), trace == null ? List.of() : List.copyOf(trace)));
+        }
+        var result = new CompetitiveResult(winningSeat(outcome, players), outcome.getLastTurnNumber(), seats);
+        System.out.println("PILOT_COMPETITIVE_RESULT " + new Gson().toJson(result));
+    }
+
+    private static RegisteredPlayer register(Deck deck, LobbyPlayerAi lobby) {
+        lobby.setAiProfile("Default");
+        return RegisteredPlayer.forCommander(deck).setPlayer(lobby);
+    }
+
+    private static Match commanderMatch(List<RegisteredPlayer> players, String title) {
+        var rules = new GameRules(GameType.Commander);
+        rules.setAppliedVariants(Set.of(GameType.Commander));
+        rules.setGamesPerMatch(1);
+        return new Match(rules, players, title);
+    }
+
+    private static Game checkedGame(Match match, List<RegisteredPlayer> players, IntPredicate custom) {
+        var game = match.createGame();
+        game.setNoGUIUser();
+        game.AI_FLAT_MONTE_CARLO = false;
+        game.AI_FLAT_MONTE_CARLO_MAX = false;
+        for (int seat = 0; seat < POD_SIZE; seat++) {
+            var player = game.getRegisteredPlayers().get(seat);
+            if (player.getRegisteredPlayer() != players.get(seat)) {
+                throw new IllegalStateException("unexpected registration at seat " + (seat + 1));
+            }
+            var controller = player.getController();
+            Class<?> expected = custom.test(seat) ? ComboPilot.class : PlayerControllerAi.class;
+            if (controller.getClass() != expected || controller.getPlayer() != player
+                    || controller.getLobbyPlayer() != players.get(seat).getPlayer()) {
+                throw new IllegalStateException("unexpected controller at seat " + (seat + 1));
+            }
+        }
+        return game;
+    }
+
+    private static GameOutcome terminalOutcome(Game game) {
+        var outcome = game.getOutcome();
+        if (!game.isGameOver() || outcome == null) throw new IllegalStateException("no terminal outcome");
+        return outcome;
+    }
+
+    private static int winningSeat(GameOutcome outcome, List<RegisteredPlayer> players) {
+        if (outcome.isDraw()) return 0;
+        int seat = players.indexOf(outcome.getWinningPlayer()) + 1;
+        if (seat == 0) throw new IllegalStateException("winner is not a registered seat");
+        return seat;
     }
 
     record RecipeCoverage(int deckIndex, List<String> builtInPlans, List<String> matchingRecipes,

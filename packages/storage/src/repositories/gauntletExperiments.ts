@@ -404,19 +404,25 @@ export function claimNextBatch(
       seatOrderJson: string;
       pending: number;
     }>(sql`
+        WITH eligible AS MATERIALIZED (
+          SELECT e.id, e.priority,
+                 (SELECT COUNT(*) FROM gauntlet_experiment_slots r
+                   WHERE r.experiment_id = e.id AND r.state = 'resolved') AS resolved
+          FROM gauntlet_experiments e
+          WHERE e.status = 'active'
+            AND e.pilot_profile = ${options.pilotProfile}
+            AND e.pilot_mc = ${options.pilotMc}
+            ${options.adapterVersion === undefined ? sql`` : sql`AND e.adapter_version = ${options.adapterVersion}`}
+            AND EXISTS (SELECT 1 FROM gauntlet_experiment_slots p
+              WHERE p.experiment_id = e.id AND p.state = 'pending')
+        )
         SELECT s.experiment_id AS experimentId, s.scenario_id AS scenarioId,
                s.seat_order_json AS seatOrderJson, COUNT(*) AS pending
         FROM gauntlet_experiment_slots s
-        JOIN gauntlet_experiments e ON e.id = s.experiment_id
-        WHERE s.state = 'pending' AND e.status = 'active'
-          AND e.pilot_profile = ${options.pilotProfile}
-          AND e.pilot_mc = ${options.pilotMc}
-          ${options.adapterVersion === undefined ? sql`` : sql`AND e.adapter_version = ${options.adapterVersion}`}
+        JOIN eligible e ON e.id = s.experiment_id
+        WHERE s.state = 'pending'
         GROUP BY s.experiment_id, s.scenario_id, s.seat_order_json
-        ORDER BY e.priority DESC,
-          (SELECT COUNT(*) FROM gauntlet_experiment_slots r
-             WHERE r.experiment_id = e.id AND r.state = 'resolved') ASC,
-          pending DESC,
+        ORDER BY e.priority DESC, e.resolved ASC, pending DESC,
           s.experiment_id, s.scenario_id, s.seat_order_json
         LIMIT 1
       `)[0];

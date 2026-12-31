@@ -16,6 +16,8 @@ import {
 } from '@moxfield-companion/storage';
 import {
   gauntletReadinessReportSchema,
+  gauntletReadinessReviewSchema,
+  gauntletReviewPacketReportSchema,
   GAUNTLET_PILOT_TAXONOMY_VERSION,
   type GauntletReadinessReview,
 } from '@moxfield-companion/contracts';
@@ -426,6 +428,86 @@ afterEach(() => {
 });
 
 const run = runCli;
+
+it.each([false, true])(
+  'suggests exclusions only with a resolved playable surface (alias unresolved: %s)',
+  async (unresolved) => {
+    const isolated = seedReadinessFixture('mfc-review-packet-', false);
+    try {
+      const handle = openDatabase(isolated.dbPath);
+      try {
+        const importer = createComboDatasetImporter(handle.db, {
+          source: 'spellbook',
+          version: '7.7.2',
+          datasetTimestamp: '2026-12-20T14:10:51.204144+00:00',
+          digest: DATASET_DIGEST,
+          sourceUrl: 'https://json.commanderspellbook.com/variants.json.gz',
+        });
+        const oracle = { name: "Thassa's Oracle", oracleId: ORACLE_THASSA };
+        const consultation = { name: 'Demonic Consultation', oracleId: ORACLE_CONSULT };
+        importer.addVariant(
+          comboVariant('missing', '100', [oracle, { name: 'Sol Ring', oracleId: ORACLE_SOLRING }]),
+        );
+        importer.addVariant(comboVariant('complete', '200', [oracle, consultation]));
+        importer.addVariant({
+          ...comboVariant('template', '300', [oracle, consultation]),
+          requires: [
+            {
+              templateId: 7,
+              name: 'Another permanent',
+              scryfallQuery: null,
+              quantity: 1,
+              zoneLocations: ['B'],
+              mustBeCommander: false,
+            },
+          ],
+        });
+        importer.addVariant(
+          comboVariant('unknown', '400', [
+            oracle,
+            { name: 'Unresolved dataset entry', oracleId: null },
+          ]),
+        );
+        importer.finish();
+        if (unresolved)
+          insertRevisionCards(handle.db, isolated.revA0, [
+            revisionCard('Unknown import alias', null),
+          ]);
+      } finally {
+        closeDatabase(handle);
+      }
+      const result = await run(
+        isolated.dbPath,
+        readinessArgs(isolated.deckA, ['--revision', isolated.revA0, '--review-packet', '--json']),
+      );
+      expect(result.exitCode, result.err).toBe(0);
+      const packet = gauntletReviewPacketReportSchema.parse(JSON.parse(result.out));
+      expect(packet.target).toEqual({
+        deckId: isolated.deckA,
+        revisionId: isolated.revA0,
+        functionalHash: isolated.hashA0,
+      });
+      expect(packet.datasetDigest).toBe(DATASET_DIGEST);
+      expect(packet.unresolvedPlayableSlots).toBe(unresolved ? 1 : 0);
+      if (unresolved) {
+        expect(packet.proposedExclusions).toEqual([]);
+      } else {
+        expect(packet.proposedExclusions).toMatchObject([
+          { variantId: 'missing', role: 'excluded' },
+        ]);
+        expect(packet.proposedExclusions[0]?.reason).toContain('Sol Ring');
+      }
+      expect(packet.needsReview.map((candidate) => candidate.variantId).sort()).toEqual(
+        unresolved
+          ? ['complete', 'missing', 'template', 'unknown']
+          : ['complete', 'template', 'unknown'],
+      );
+      expect(gauntletReadinessReviewSchema.safeParse(packet).success).toBe(false);
+    } finally {
+      fs.rmSync(isolated.dir, { recursive: true, force: true });
+    }
+  },
+);
 
 describe('gauntlet readiness selectors and stability (VAL-QUAL-007)', () => {
   it('selects the current revision for --deck and reports its exact hash', async () => {

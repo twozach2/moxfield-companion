@@ -158,7 +158,7 @@ Options:
 
 ### `companion gauntlet`
 
-Commander reference benchmarks and competitive match design (GAUNTLET-PLAN.md)
+Commander reference benchmarks and competitive matches (GAUNTLET-PLAN.md)
 
 ### `companion gauntlet doctor`
 
@@ -246,6 +246,7 @@ Options:
 - `--deck <id>` — deck id (or external id) to inspect; selects its current revision
 - `--revision <id>` — exact revision id to inspect (requires --deck; must own it)
 - `--all` — inspect every deck at its current revision (deterministic order)
+- `--review-packet` — suggest exclusions for one exact deck without creating a review
 - `--json` — machine-readable report on stdout
 
 ### `companion gauntlet proposals`
@@ -300,6 +301,16 @@ Fingerprint a proposed four-seat competitive match; does not qualify or run it
 
 Options:
 
+- `--json` — machine-readable report on stdout
+
+### `companion gauntlet competitive-match`
+
+Run one game with four independently reviewed pilots, outside the reference ledger
+
+Options:
+
+- `--launcher <jar>` — compiled competitive Forge launcher
+- `--recipes-dir <directory>` — directory of exact recipes named <sha256>.tsv
 - `--json` — machine-readable report on stdout
 
 ### `companion gauntlet diagnostics`

@@ -2,6 +2,10 @@
 node_modules/
 dist/
 *.tsbuildinfo
+apps/web/.desktop-prep-*/
+apps/web/.desktop-stage/
+apps/web/src-tauri/binaries/
+apps/web/src-tauri/target/
 
 # Local data: database, raw cache, and private exports are never committed
 data/*

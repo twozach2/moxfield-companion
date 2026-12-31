@@ -54,10 +54,15 @@ jobs:
       - name: Generated docs are current
         run: pnpm docs:check
 
+      - name: Desktop sidecar tests
+        run: pnpm --filter @moxfield-companion/api test
+
       - name: Test (coverage thresholds enforced)
+        id: tests
         run: pnpm test:coverage
 
       - name: Upload test report
+        if: ${{ !cancelled() && (steps.tests.outcome == 'success' || steps.tests.outcome == 'failure') }}
         uses: actions/upload-artifact@v4
         with:
           name: junit-report
